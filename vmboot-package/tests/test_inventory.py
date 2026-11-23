@@ -1,0 +1,57 @@
+import tomllib
+from pathlib import Path
+
+from vmboot.inventory import load_inventory
+from vmboot.render import render_bootstrap_env, render_vm_env
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def inventory():
+    return load_inventory(ROOT / "vm" / "inventory.toml")
+
+
+def test_image_tag_matches_package_version():
+    pyproject = tomllib.loads((ROOT / "vmboot-package" / "pyproject.toml").read_text())
+    version = pyproject["project"]["version"]
+    lab = inventory().lab
+    assert lab.vmboot_image.endswith(f":{version}")
+    assert lab.vmboot_source == "ghcr"
+
+
+def test_admin_env_uses_vm_hostnames():
+    inv = inventory()
+    text = render_vm_env(inv, inv.vm("admin-macbook"))
+    assert "TS_HOSTNAME=stratum-admin-macbook" in text
+    assert "TS_TAG=stratum-admin" in text
+    assert "KOMODO_HOST=https://stratum-admin-macbook.labnet-01.ts.net" in text
+    assert "PERIPHERY_CORE_ADDRESS=ws://127.0.0.1:9120" in text
+    assert "stratum-dev-macbook" in text
+    assert "stratum-uat-macbook" in text
+    assert "stratum-uat-desktop" in text
+
+
+def test_dev_env_dials_admin_on_the_tailnet():
+    inv = inventory()
+    text = render_vm_env(inv, inv.vm("dev-macbook"))
+    assert "STRATUM_ROLE=dev" in text
+    assert "PERIPHERY_CORE_ADDRESS=ws://stratum-admin-macbook.labnet-01.ts.net:9120" in text
+    assert "KOMODO_HOST" not in text
+
+
+def test_bootstrap_env_carries_the_image():
+    text = render_bootstrap_env(inventory())
+    assert "VMBOOT_SOURCE=ghcr" in text
+    assert "VMBOOT_IMAGE=ghcr.io/pyt3r/stratum-platform/vmboot:0.1.0" in text
+    assert "GHCR_USER=pyt3r" in text
+
+
+def test_vagrantfiles_follow_the_inventory():
+    inv = inventory()
+    for vm in inv.vms:
+        text = (ROOT / "vm" / vm.name / "Vagrantfile").read_text()
+        assert f'name: "{vm.name}"' in text
+        assert f"sync: :{vm.sync}" in text
+    common = (ROOT / "vm" / "shared" / "common.rb").read_text()
+    assert 'lab("box")' in common
+    assert 'lab("vmboot_image")' in common
