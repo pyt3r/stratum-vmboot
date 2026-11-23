@@ -61,6 +61,10 @@ def test_create_group_brings_admin_up_before_the_others(tmp_path):
     Lab(tmp_path, runner=runner, platform="darwin").create_group("macbook")
     ups = [Path(call["cwd"]).name for call in runner.calls if call["args"][:2] == ["vagrant", "up"]]
     assert ups == ["admin-macbook", "dev-macbook", "uat-macbook"]
+    rsynced = [
+        Path(call["cwd"]).name for call in runner.calls if call["args"][:2] == ["vagrant", "rsync"]
+    ]
+    assert rsynced == ["admin-macbook", "uat-macbook"]
     syncs = [call for call in runner.calls if "sync-stacks" in call["args"][-1]]
     assert len(syncs) == 1
 
