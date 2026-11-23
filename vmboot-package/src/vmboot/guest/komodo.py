@@ -1,0 +1,342 @@
+"""Komodo Core client. HTTP goes through the caller's transport."""
+
+import json
+import os
+import urllib.error
+import urllib.request
+
+from vmboot.errors import VmbootError
+
+KOMODO_URL = "http://127.0.0.1:9120"
+
+
+def unwrap(obj):
+    if isinstance(obj, dict) and "data" in obj:
+        return obj["data"]
+    return obj
+
+
+def as_list(obj):
+    obj = unwrap(obj)
+    if isinstance(obj, dict):
+        obj = obj.get("accounts") or [obj]
+    if not isinstance(obj, list):
+        return []
+    return obj
+
+
+def oid(item):
+    if not isinstance(item, dict):
+        return ""
+    for key in ("id", "_id"):
+        value = item.get(key)
+        if isinstance(value, str) and value:
+            return value
+        if isinstance(value, dict) and value.get("$oid"):
+            return value["$oid"]
+    return ""
+
+
+def error_text(obj):
+    if not isinstance(obj, dict):
+        return "bad"
+    err = obj.get("error")
+    if isinstance(err, dict):
+        return err.get("error") or "bad"
+    return err or "bad"
+
+
+def jwt_from(obj):
+    if not isinstance(obj, dict):
+        return ""
+    data = obj.get("data") if isinstance(obj.get("data"), dict) else None
+    if obj.get("jwt"):
+        return obj["jwt"]
+    if data:
+        return data.get("jwt", "") or ""
+    return ""
+
+
+def private_key_from(obj):
+    if isinstance(obj, dict):
+        return obj.get("private_key") or ""
+    return ""
+
+
+def registry_id_from(obj, domain, user):
+    for item in as_list(obj):
+        if isinstance(item, dict) and item.get("domain") == domain and item.get("username") == user:
+            return oid(item)
+    return ""
+
+
+def registry_body(domain, user, token, account_id):
+    account = {"domain": domain, "username": user, "token": token}
+    if account_id:
+        return {"id": account_id, "account": account}
+    return {"account": account}
+
+
+def api_ok(obj, expect, domain):
+    if not isinstance(obj, dict):
+        return "bad"
+    if obj.get("error"):
+        return error_text(obj)
+    data = obj.get("data") if isinstance(obj.get("data"), dict) else {}
+    if expect == "domain":
+        if obj.get("domain") == domain or data.get("domain") == domain:
+            return "ok"
+        return "bad"
+    if obj.get("name") or data.get("name"):
+        return "ok"
+    return "bad"
+
+
+def count_of(obj):
+    obj = unwrap(obj)
+    if isinstance(obj, list):
+        return len(obj)
+    return 0
+
+
+def names_of(obj):
+    found = {}
+    for item in as_list(obj):
+        if isinstance(item, dict) and item.get("name"):
+            found[item["name"]] = item.get("id") or ""
+    return found
+
+
+def stack_plan(servers, stacks, stack_names, guests, root):
+    rows = []
+    for guest in guests:
+        server_id = servers.get(guest) or ""
+        role = guest.removeprefix("stratum-")
+        for name in stack_names:
+            stack_name = f"{name}-{role}"
+            rows.append(
+                (
+                    stack_name,
+                    stacks.get(stack_name) or "",
+                    server_id,
+                    f"{root}/{name}",
+                    name,
+                    guest,
+                )
+            )
+    return rows
+
+
+def stack_body(stack_name, stack_id, server_id, run_dir, project_name, domain, user):
+    config = {
+        "server_id": server_id,
+        "files_on_host": True,
+        "run_directory": run_dir,
+        "file_paths": ["compose.yaml"],
+        "project_name": project_name,
+        "registry_provider": domain,
+        "registry_account": user,
+    }
+    if stack_id:
+        return {"id": stack_id, "config": config}
+    return {"name": stack_name, "config": config}
+
+
+def _loads(text):
+    if text is None or not str(text).strip():
+        return None
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        return None
+
+
+class KomodoClient:
+    def __init__(self, transport, domain, user, url=KOMODO_URL, sleep=None, attempts=30):
+        self.transport = transport
+        self.domain = domain
+        self.user = user
+        self.url = url.rstrip("/")
+        self.sleep = sleep or (lambda _seconds: None)
+        self.attempts = attempts
+
+    def _request(self, method, path, body, jwt=""):
+        headers = {"Content-Type": "application/json"}
+        if jwt:
+            headers["authorization"] = f"Bearer {jwt}"
+        payload = json.dumps(body) if body is not None else ""
+        try:
+            text = self.transport.request(method, f"{self.url}{path}", payload, headers)
+        except OSError:
+            return None
+        return _loads(text)
+
+    def login(self, username, password):
+        if not username or not password:
+            return ""
+        body = {"username": username, "password": password}
+        for _ in range(self.attempts):
+            token = jwt_from(self._request("POST", "/auth/login/LoginLocalUser", body))
+            if token:
+                return token
+            self.sleep(1)
+        return ""
+
+    def onboarding_count(self, jwt):
+        return count_of(self._request("POST", "/read/ListOnboardingKeys", {}, jwt))
+
+    def create_onboarding_key(self, jwt, existing):
+        if not jwt:
+            print(
+                "Komodo Core did not accept the admin login. "
+                "The guest is up. Fix the account and run this again."
+            )
+            return ""
+        if existing and self.onboarding_count(jwt) != 0:
+            return ""
+        obj = self._request(
+            "POST",
+            "/write/CreateOnboardingKey",
+            {"name": "stratum-guests", "expires": 0, "privileged": True},
+            jwt,
+        )
+        key = private_key_from(obj)
+        if not key:
+            print(
+                "Komodo Core did not return an onboarding key. "
+                "The guest is up. Run this again after Core is healthy."
+            )
+            return ""
+        print("Created the Komodo onboarding key.")
+        return key
+
+    def ensure_registry(self, jwt, token):
+        if not token or token == "replace-with-github-pat":
+            print("secrets/ghcr-pat is empty, so the Komodo GHCR provider was not configured.")
+            return
+        if not jwt:
+            print(
+                "Komodo Core did not accept the admin login, "
+                "so the GHCR provider was not configured."
+            )
+            return
+        listed = self._request(
+            "POST",
+            "/read/ListImageRegistryAccounts",
+            {"domain": self.domain, "username": self.user},
+            jwt,
+        )
+        account_id = registry_id_from(listed, self.domain, self.user)
+        body = registry_body(self.domain, self.user, token, account_id)
+        if account_id:
+            print(f"Updating Komodo registry {self.domain}.")
+            path = "/write/UpdateImageRegistryAccount"
+        else:
+            print(f"Creating Komodo registry {self.domain}.")
+            path = "/write/CreateImageRegistryAccount"
+        result = api_ok(self._request("POST", path, body, jwt), "domain", self.domain)
+        if result != "ok":
+            print(f"Could not configure the Komodo GHCR provider. {result}")
+            print("The guest is up. Run this again after Core is healthy.")
+
+    def list_named(self, jwt, path):
+        return names_of(self._request("POST", path, {}, jwt))
+
+    def wait_for_servers(self, jwt, guests):
+        for _ in range(self.attempts):
+            present = self.list_named(jwt, "/read/ListServers")
+            if all(guest in present for guest in guests):
+                return True
+            self.sleep(2)
+        print("Timed out waiting for the Komodo servers.")
+        return False
+
+    def ensure_stacks(self, jwt, stack_names, guests, root):
+        if not jwt:
+            print("Komodo Core did not accept the admin login, so the stacks were not configured.")
+            return
+        servers = self.list_named(jwt, "/read/ListServers")
+        stacks = self.list_named(jwt, "/read/ListStacks")
+        for stack_name, stack_id, server_id, run_dir, project, guest in stack_plan(
+            servers, stacks, stack_names, guests, root
+        ):
+            if not server_id:
+                print(
+                    f"Komodo does not have {guest} yet, so stack {stack_name} was not configured."
+                )
+                continue
+            body = stack_body(
+                stack_name, stack_id, server_id, run_dir, project, self.domain, self.user
+            )
+            if stack_id:
+                print(f"Updating Komodo stack {stack_name}.")
+                path = "/write/UpdateStack"
+            else:
+                print(f"Creating Komodo stack {stack_name}.")
+                path = "/write/CreateStack"
+            result = api_ok(self._request("POST", path, body, jwt), "name", self.domain)
+            if result != "ok":
+                print(f"Could not configure Komodo stack {stack_name}. {result}")
+
+
+class DockerNetworkTransport:
+    """Re-run this image on the Komodo container's network and do the HTTP there."""
+
+    def __init__(self, runner, image, container_id):
+        self.runner = runner
+        self.image = image
+        self.container_id = container_id
+
+    def request(self, method, url, body, headers):
+        if not self.container_id:
+            raise VmbootError("Komodo container id is empty.")
+        payload = json.dumps({"method": method, "url": url, "body": body, "headers": headers})
+        result = self.runner.run(
+            [
+                "docker",
+                "run",
+                "--rm",
+                "-i",
+                f"--network=container:{self.container_id}",
+                self.image,
+                "internal",
+                "http",
+            ],
+            input=payload,
+        )
+        if result.code != 0:
+            return ""
+        _status, _sep, response = result.out.partition("\n")
+        return response
+
+
+def serve_http(raw):
+    request = json.loads(raw or "{}")
+    data = request.get("body") or None
+    if isinstance(data, str):
+        data = data.encode()
+    req = urllib.request.Request(
+        request["url"],
+        data=data,
+        headers=request.get("headers") or {},
+        method=request.get("method") or "POST",
+    )
+    try:
+        with urllib.request.urlopen(req) as response:
+            body = response.read()
+            status = response.status
+    except urllib.error.HTTPError as exc:
+        status = exc.code
+        body = exc.read()
+    except urllib.error.URLError:
+        return 1
+    os.write(1, f"{status}\n".encode())
+    os.write(1, body)
+    return 0
+
+
+def file_nonempty(path):
+    try:
+        return 0 if os.path.getsize(path) > 0 else 1
+    except OSError:
+        return 1

@@ -1,0 +1,134 @@
+from pathlib import Path
+
+import pytest
+from vmboot.errors import VmbootError
+from vmboot.guest.roles import GuestPaths, sync_guest_stacks, update_guest
+from vmboot.inventory import load_inventory
+from vmboot.render import render_vm_env
+from vmboot.run import Result
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+class FakeRunner:
+    def __init__(self, ps="tailscale Up\n"):
+        self.calls = []
+        self.ps = ps
+
+    def run(self, args, *, input=None, cwd=None, env=None, check=False):
+        self.calls.append({"args": list(args), "input": input, "env": env})
+        if args[:2] == ["docker", "compose"] and "-q" in args:
+            result = Result(0, "cid\n", "")
+        elif args[:2] == ["docker", "compose"] and "ps" in args:
+            result = Result(0, self.ps, "")
+        else:
+            result = Result(0, "", "")
+        if check and result.code != 0:
+            raise VmbootError("failed")
+        return result
+
+
+class FakeTransport:
+    def __init__(self):
+        self.urls = []
+
+    def request(self, method, url, body, headers):
+        self.urls.append(url)
+        if url.endswith("/auth/login/LoginLocalUser"):
+            return '{"jwt":"token"}'
+        if url.endswith("/read/ListOnboardingKeys"):
+            return "[]"
+        if url.endswith("/write/CreateOnboardingKey"):
+            return '{"private_key":"priv"}'
+        if url.endswith("/read/ListImageRegistryAccounts"):
+            return "[]"
+        if url.endswith("/write/CreateImageRegistryAccount"):
+            return '{"domain":"ghcr.io"}'
+        if url.endswith("/read/ListServers"):
+            return '[{"name":"stratum-dev-macbook","id":"s1"}]'
+        if url.endswith("/read/ListStacks"):
+            return "[]"
+        if url.endswith("/write/CreateStack"):
+            return '{"name":"hello-dev-macbook"}'
+        return "{}"
+
+
+def guest_paths(tmp_path, vm_name):
+    inventory = load_inventory(ROOT / "vm" / "inventory.toml")
+    paths = GuestPaths(
+        work=tmp_path / "work",
+        generated=tmp_path / "generated",
+        secrets=tmp_path / "secrets",
+        ghcr_pat=tmp_path / "ghcr-pat",
+        komodo=tmp_path / "komodo",
+        stage_key=tmp_path / "stage",
+        return_key=tmp_path / "return",
+    )
+    paths.generated.mkdir()
+    paths.secrets.mkdir()
+    paths.work.mkdir()
+    (paths.work / "docker-admin").mkdir()
+    (paths.generated / "vm.env").write_text(render_vm_env(inventory, inventory.vm(vm_name)))
+    (paths.secrets / "tailscale.env").write_text("TS_AUTHKEY=tskey-client-secret\n")
+    return paths
+
+
+def test_admin_update_mints_a_key_and_starts_the_hub(tmp_path):
+    paths = guest_paths(tmp_path, "admin-macbook")
+    (paths.secrets / "komodo.env").write_text(
+        "KOMODO_DATABASE_PASSWORD=db\nKOMODO_INIT_ADMIN_PASSWORD=pw\n"
+    )
+    stacks = paths.work / "stacks"
+    stacks.mkdir()
+    (stacks / "list").write_text("stacks/hello/compose.yaml\n")
+    hello = stacks / "hello"
+    hello.mkdir()
+    (hello / "compose.yaml").write_text("name: hello\n")
+    runner = FakeRunner()
+    transport = FakeTransport()
+    assert update_guest(paths, runner, transport=transport, attempts=1) == 0
+    hub = [
+        call
+        for call in runner.calls
+        if call["args"][:2] == ["docker", "compose"] and "--profile" in call["args"]
+    ]
+    assert hub and "hub" in hub[0]["args"]
+    assert paths.return_key.read_text().strip() == "priv"
+    assert "KOMODO_ONBOARDING_KEY=priv" in (paths.secrets / "komodo.env").read_text()
+    assert any(url.endswith("/write/CreateOnboardingKey") for url in transport.urls)
+    auth = [
+        call["env"]["TS_AUTHKEY"]
+        for call in runner.calls
+        if call["env"] and "TS_AUTHKEY" in call["env"]
+    ]
+    assert auth[0] == "tskey-client-secret?ephemeral=false"
+
+
+def test_dev_update_sends_a_staged_key_once(tmp_path):
+    paths = guest_paths(tmp_path, "dev-macbook")
+    paths.stage_key.write_text("staged-key\n")
+    runner = FakeRunner()
+    assert update_guest(paths, runner, attempts=1) == 0
+    assert not paths.stage_key.exists()
+    periphery = [call for call in runner.calls if call["args"][-1] == "periphery"]
+    assert periphery[-1]["env"]["PERIPHERY_ONBOARDING_KEY"] == "staged-key"
+    assert not any("--profile" in call["args"] for call in runner.calls)
+
+
+def test_tailscale_must_stay_up(tmp_path):
+    paths = guest_paths(tmp_path, "dev-macbook")
+    runner = FakeRunner(ps="tailscale Restarting\n")
+    with pytest.raises(VmbootError, match="Tailscale did not stay up"):
+        update_guest(paths, runner, attempts=1)
+
+
+def test_sync_stacks_is_admin_only(tmp_path):
+    paths = guest_paths(tmp_path, "uat-macbook")
+    with pytest.raises(VmbootError, match="admin guest"):
+        sync_guest_stacks(paths, FakeRunner(), attempts=1)
+
+
+def test_wrong_vm_name_is_refused(tmp_path):
+    paths = guest_paths(tmp_path, "dev-macbook")
+    with pytest.raises(VmbootError, match="not admin-macbook"):
+        update_guest(paths, FakeRunner(), expect_vm="admin-macbook", attempts=1)

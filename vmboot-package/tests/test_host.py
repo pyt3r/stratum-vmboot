@@ -1,0 +1,170 @@
+import shutil
+from pathlib import Path
+
+import pytest
+from vmboot.errors import VmbootError
+from vmboot.host.hook import session_start
+from vmboot.host.ops import Lab, ordered
+from vmboot.host.remote import remote_args
+from vmboot.host.tasks import tasks_text
+from vmboot.inventory import load_inventory
+from vmboot.run import Result
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+class FakeRunner:
+    def __init__(self, handler):
+        self.calls = []
+        self.handler = handler
+
+    def run(self, args, *, input=None, cwd=None, env=None, check=False):
+        self.calls.append({"args": list(args), "input": input, "cwd": cwd})
+        result = self.handler(list(args), input, cwd)
+        if check and result.code != 0:
+            raise VmbootError(result.err or result.out or "failed")
+        return result
+
+
+def copy_tree(tmp_path):
+    vm = tmp_path / "vm"
+    vm.mkdir()
+    shutil.copy(ROOT / "vm" / "inventory.toml", vm / "inventory.toml")
+    shutil.copytree(ROOT / "vm" / "secrets-template", vm / "secrets-template")
+    inventory = load_inventory(vm / "inventory.toml")
+    for item in inventory.vms:
+        (vm / item.name).mkdir(parents=True)
+    return inventory
+
+
+def status(state):
+    return Result(0, f"1,default,state,{state}\n", "")
+
+
+def test_order_starts_with_admin_and_stops_with_admin():
+    inventory = load_inventory(ROOT / "vm" / "inventory.toml")
+    create = [vm.name for vm in ordered(inventory.group("macbook"), "create")]
+    stop = [vm.name for vm in ordered(inventory.group("macbook"), "stop")]
+    assert create == ["admin-macbook", "dev-macbook", "uat-macbook"]
+    assert stop == ["uat-macbook", "dev-macbook", "admin-macbook"]
+
+
+def test_create_group_brings_admin_up_before_the_others(tmp_path):
+    copy_tree(tmp_path)
+
+    def handler(args, _input, _cwd):
+        if args[:3] == ["vagrant", "status", "--machine-readable"]:
+            return status("running")
+        return Result(0, "", "")
+
+    runner = FakeRunner(handler)
+    Lab(tmp_path, runner=runner, platform="darwin").create_group("macbook")
+    ups = [Path(call["cwd"]).name for call in runner.calls if call["args"][:2] == ["vagrant", "up"]]
+    assert ups == ["admin-macbook", "dev-macbook", "uat-macbook"]
+    syncs = [call for call in runner.calls if "sync-stacks" in call["args"][-1]]
+    assert len(syncs) == 1
+
+
+def test_stop_group_halts_admin_last(tmp_path):
+    copy_tree(tmp_path)
+    runner = FakeRunner(lambda args, _input, _cwd: status("running"))
+    Lab(tmp_path, runner=runner, platform="darwin").stop_group("macbook")
+    halts = [
+        Path(call["cwd"]).name for call in runner.calls if call["args"][:2] == ["vagrant", "halt"]
+    ]
+    assert halts == ["uat-macbook", "dev-macbook", "admin-macbook"]
+
+
+def test_desktop_group_relays_the_key_and_checks_the_tailnet(tmp_path):
+    copy_tree(tmp_path)
+    secret = tmp_path / "secrets" / "vms" / "admin-macbook"
+    secret.mkdir(parents=True)
+    (secret / "komodo.env").write_text("KOMODO_ONBOARDING_KEY=relay-key\n")
+
+    def handler(args, _input, _cwd):
+        if args[0] == "tailscale":
+            return Result(0, "stratum-admin-macbook active\n", "")
+        if args[:3] == ["vagrant", "status", "--machine-readable"]:
+            return status("running")
+        return Result(0, "", "")
+
+    runner = FakeRunner(handler)
+    Lab(tmp_path, runner=runner, platform="darwin").create_group("desktop")
+    ssh = [call for call in runner.calls if call["args"][0] == "ssh"]
+    assert len(ssh) == 1
+    assert "create --group desktop --key-stdin" in ssh[0]["args"][-1]
+    assert ssh[0]["input"] == "relay-key\n"
+    assert any(call["args"][0] == "tailscale" for call in runner.calls)
+
+
+def test_desktop_group_refuses_when_admin_is_off_the_tailnet(tmp_path):
+    copy_tree(tmp_path)
+    runner = FakeRunner(lambda *_args: Result(0, "no peers\n", ""))
+    with pytest.raises(VmbootError, match="not on the tailnet"):
+        Lab(tmp_path, runner=runner, platform="darwin").start_group("desktop")
+
+
+def test_update_refuses_a_missing_vm(tmp_path):
+    copy_tree(tmp_path)
+    runner = FakeRunner(lambda *_args: status("not_created"))
+    with pytest.raises(VmbootError, match="does not exist"):
+        Lab(tmp_path, runner=runner, platform="darwin").update("dev-macbook")
+
+
+def test_remote_command_quotes_the_repo():
+    args = remote_args("desktop", "/home/lab/Projects/stratum-platform", ["create", "uat-desktop"])
+    assert args[0] == "ssh"
+    assert args[1] == "desktop"
+    assert "cd /home/lab/Projects/stratum-platform &&" in args[2]
+    assert ".venv/bin/vmboot host create uat-desktop" in args[2]
+
+
+def test_open_uses_vagrant_locally_and_ssh_for_the_desktop(tmp_path):
+    copy_tree(tmp_path)
+    lab = Lab(tmp_path, runner=FakeRunner(lambda *_args: Result(0, "", "")), platform="darwin")
+    assert lab.open_argv("dev-macbook")[:2] == ["vagrant", "ssh"]
+    remote = lab.open_argv("uat-desktop")
+    assert remote[:3] == ["ssh", "-t", "desktop"]
+    assert "vagrant ssh" in remote[-1]
+
+
+def test_session_start_starts_a_stopped_admin_and_does_not_create(tmp_path):
+    copy_tree(tmp_path)
+    seen = {"state": "poweroff"}
+
+    def handler(args, _input, _cwd):
+        if args[:3] == ["vagrant", "status", "--machine-readable"]:
+            return status(seen["state"])
+        return Result(0, "", "")
+
+    runner = FakeRunner(handler)
+    lab = Lab(tmp_path, runner=runner, platform="darwin")
+
+    def finder(name):
+        return f"/usr/bin/{name}"
+
+    assert session_start(lab, finder) == 0
+    ups = [call["args"] for call in runner.calls if call["args"][:2] == ["vagrant", "up"]]
+    assert ups == [["vagrant", "up", "--no-provision"]]
+    seen["state"] = "not_created"
+    runner.calls.clear()
+    assert session_start(lab, finder) == 0
+    assert not [call for call in runner.calls if call["args"][:2] == ["vagrant", "up"]]
+
+
+def test_session_start_on_the_desktop_does_not_start_admin(tmp_path):
+    copy_tree(tmp_path)
+    runner = FakeRunner(lambda *_args: status("poweroff"))
+    lab = Lab(tmp_path, runner=runner, platform="linux")
+    assert session_start(lab, lambda name: f"/usr/bin/{name}") == 0
+    assert not [call for call in runner.calls if call["args"][:2] == ["vagrant", "up"]]
+
+
+def test_tasks_file_matches_the_inventory():
+    inventory = load_inventory(ROOT / "vm" / "inventory.toml")
+    text = (ROOT / ".vscode" / "tasks.json").read_text()
+    assert text == tasks_text(inventory)
+    assert "folderOpen" not in text
+    assert "Create All macbook" in text
+    assert "Create All desktop" in text
+    assert "Install Lab Tools" in text

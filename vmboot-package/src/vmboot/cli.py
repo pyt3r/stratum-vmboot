@@ -1,0 +1,141 @@
+"""vmboot host, guest, and the in-network HTTP helper."""
+
+import argparse
+import sys
+
+from vmboot.errors import VmbootError
+from vmboot.guest.komodo import file_nonempty, serve_http
+from vmboot.guest.roles import GuestPaths, sync_guest_stacks, update_guest
+from vmboot.host.hook import install_tools, session_start
+from vmboot.host.ops import Lab
+from vmboot.host.tasks import write_tasks
+from vmboot.inventory import find_root, load_inventory
+from vmboot.run import Runner
+from vmboot.secrets import prepare
+
+
+def _lab():
+    return Lab(find_root())
+
+
+def _key_from_stdin(enabled):
+    if not enabled:
+        return ""
+    return sys.stdin.read().strip()
+
+
+def _target(lab, action, args):
+    key = _key_from_stdin(args.key_stdin)
+    if args.group:
+        method = getattr(lab, f"{action}_group")
+        if action in {"create", "update"}:
+            return method(args.group, onboarding_key=key)
+        return method(args.group)
+    if not args.name:
+        raise VmbootError("Name a VM, or pass --group.")
+    method = getattr(lab, action)
+    if action in {"create", "update"}:
+        return method(args.name, onboarding_key=key)
+    return method(args.name)
+
+
+def _add_target(parser):
+    parser.add_argument("name", nargs="?")
+    parser.add_argument("--group")
+    parser.add_argument("--key-stdin", action="store_true")
+
+
+def _build_parser():
+    parser = argparse.ArgumentParser(prog="vmboot")
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    host = commands.add_parser("host")
+    host_commands = host.add_subparsers(dest="host_command", required=True)
+    for name in ("create", "delete", "start", "stop", "update"):
+        _add_target(host_commands.add_parser(name))
+    for name in ("open", "open-browser"):
+        sub = host_commands.add_parser(name)
+        sub.add_argument("name")
+    host_commands.add_parser("view")
+    host_commands.add_parser("install-tools")
+    host_commands.add_parser("sync-stacks")
+    hook = host_commands.add_parser("hook")
+    hook.add_argument("hook_name")
+    tasks = host_commands.add_parser("tasks")
+    tasks.add_argument("tasks_command")
+    tasks.add_argument("--check", action="store_true")
+    secrets = host_commands.add_parser("secrets")
+    secrets.add_argument("secrets_command")
+
+    guest = commands.add_parser("guest")
+    guest_commands = guest.add_subparsers(dest="guest_command", required=True)
+    update = guest_commands.add_parser("update")
+    update.add_argument("--vm", required=True)
+    guest_commands.add_parser("sync-stacks")
+
+    internal = commands.add_parser("internal")
+    internal_commands = internal.add_subparsers(dest="internal_command", required=True)
+    internal_commands.add_parser("http")
+    nonempty = internal_commands.add_parser("nonempty")
+    nonempty.add_argument("path")
+    return parser
+
+
+def main(argv=None):
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+    try:
+        return _dispatch(args)
+    except VmbootError as exc:
+        print(exc, file=sys.stderr)
+        return 1
+    except OSError as exc:
+        print(exc, file=sys.stderr)
+        return 1
+
+
+def _dispatch(args):
+    if args.command == "internal":
+        if args.internal_command == "http":
+            return serve_http(sys.stdin.read())
+        return file_nonempty(args.path)
+    if args.command == "guest":
+        paths = GuestPaths()
+        runner = Runner()
+        if args.guest_command == "update":
+            return update_guest(paths, runner, expect_vm=args.vm)
+        return sync_guest_stacks(paths, runner)
+    lab = _lab()
+    command = args.host_command
+    if command in {"create", "delete", "start", "stop", "update"}:
+        return _target(lab, command, args)
+    if command == "open":
+        return lab.open(args.name)
+    if command == "open-browser":
+        return lab.open_browser(args.name)
+    if command == "view":
+        return lab.view()
+    if command == "install-tools":
+        return install_tools(lab.runner)
+    if command == "sync-stacks":
+        return lab.sync_stacks()
+    if command == "hook":
+        if args.hook_name != "session-start":
+            raise VmbootError(f"Unknown hook {args.hook_name}.")
+        return session_start(lab)
+    if command == "tasks":
+        if args.tasks_command != "write":
+            raise VmbootError(f"Unknown tasks command {args.tasks_command}.")
+        root = find_root()
+        write_tasks(root, load_inventory(root / "vm" / "inventory.toml"), check=args.check)
+        return 0
+    if command == "secrets":
+        if args.secrets_command != "migrate":
+            raise VmbootError(f"Unknown secrets command {args.secrets_command}.")
+        prepare(find_root())
+        return 0
+    raise VmbootError(f"Unknown command {command}.")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,135 @@
+"""The lab inventory. Hostnames and tags are derived so the VMs cannot drift."""
+
+import tomllib
+from dataclasses import dataclass
+from pathlib import Path
+
+from vmboot.errors import VmbootError
+
+ROLES = {"admin", "uat", "dev"}
+SYNCS = {"copy", "mount"}
+
+
+@dataclass(frozen=True)
+class LabInfo:
+    tailnet: str
+    vmboot_image: str
+    vmboot_source: str
+    box: str
+    box_version: str
+    ghcr_domain: str
+    ghcr_user: str
+    core_vm: str
+
+
+@dataclass(frozen=True)
+class Host:
+    name: str
+    platform: str
+    ssh: str = ""
+    repo: str = ""
+
+
+@dataclass(frozen=True)
+class Vm:
+    name: str
+    role: str
+    host: str
+    order: int
+    sync: str
+    urls: tuple = ()
+
+    @property
+    def hostname(self):
+        return f"stratum-{self.name}"
+
+    @property
+    def tag(self):
+        return f"stratum-{self.role}"
+
+
+@dataclass(frozen=True)
+class Inventory:
+    lab: LabInfo
+    hosts: dict
+    vms: tuple
+
+    def vm(self, name):
+        for item in self.vms:
+            if item.name == name:
+                return item
+        raise VmbootError(f"Unknown VM {name}.")
+
+    def host_for_platform(self, platform):
+        for host in self.hosts.values():
+            if host.platform == platform:
+                return host
+        return None
+
+    def group(self, name):
+        if name not in self.hosts:
+            raise VmbootError(f"Unknown host group {name}.")
+        return [item for item in self.vms if item.host == name]
+
+
+def load_inventory(path):
+    path = Path(path)
+    if not path.is_file():
+        raise VmbootError(f"Missing {path}.")
+    with path.open("rb") as handle:
+        data = tomllib.load(handle)
+    raw_lab = data.get("lab") or {}
+    try:
+        lab = LabInfo(
+            tailnet=raw_lab["tailnet"],
+            vmboot_image=raw_lab["vmboot_image"],
+            vmboot_source=raw_lab["vmboot_source"],
+            box=raw_lab["box"],
+            box_version=raw_lab["box_version"],
+            ghcr_domain=raw_lab["ghcr_domain"],
+            ghcr_user=raw_lab["ghcr_user"],
+            core_vm=raw_lab["core_vm"],
+        )
+    except KeyError as exc:
+        raise VmbootError(f"inventory lab is missing {exc.args[0]}.") from exc
+    if lab.vmboot_source not in {"ghcr", "mount"}:
+        raise VmbootError("vmboot_source must be ghcr or mount.")
+    hosts = {}
+    for name, raw in (data.get("hosts") or {}).items():
+        hosts[name] = Host(
+            name=name,
+            platform=raw["platform"],
+            ssh=raw.get("ssh", ""),
+            repo=raw.get("repo", ""),
+        )
+    vms = []
+    for raw in data.get("vms") or []:
+        vm = Vm(
+            name=raw["name"],
+            role=raw["role"],
+            host=raw["host"],
+            order=int(raw["order"]),
+            sync=raw["sync"],
+            urls=tuple(raw.get("urls") or ()),
+        )
+        if vm.role not in ROLES:
+            raise VmbootError(f"{vm.name} has unknown role {vm.role}.")
+        if vm.sync not in SYNCS:
+            raise VmbootError(f"{vm.name} has unknown sync {vm.sync}.")
+        if vm.host not in hosts:
+            raise VmbootError(f"{vm.name} is on unknown host {vm.host}.")
+        vms.append(vm)
+    names = [item.name for item in vms]
+    if len(names) != len(set(names)):
+        raise VmbootError("VM names must be unique.")
+    if lab.core_vm not in names:
+        raise VmbootError(f"core_vm {lab.core_vm} is not a VM.")
+    return Inventory(lab=lab, hosts=hosts, vms=tuple(vms))
+
+
+def find_root(start=None):
+    current = Path(start or Path.cwd()).resolve()
+    for candidate in (current, *current.parents):
+        if (candidate / "vm" / "inventory.toml").is_file():
+            return candidate
+    raise VmbootError("vm/inventory.toml was not found from the working directory.")

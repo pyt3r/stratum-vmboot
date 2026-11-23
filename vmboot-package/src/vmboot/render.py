@@ -1,0 +1,50 @@
+"""Rendered guest env. vm.env is not hand-edited."""
+
+from pathlib import Path
+
+from vmboot.envfile import dump
+
+
+def render_vm_env(inventory, vm):
+    tailnet = inventory.lab.tailnet
+    core = inventory.vm(inventory.lab.core_vm)
+    values = {
+        "STRATUM_ROLE": vm.role,
+        "STRATUM_VM": vm.name,
+        "TS_HOSTNAME": vm.hostname,
+        "TS_TAG": vm.tag,
+        "TS_TAILNET": tailnet,
+    }
+    if vm.role == "admin":
+        others = [item for item in inventory.vms if item.role != "admin"]
+        values["PERIPHERY_CORE_ADDRESS"] = "ws://127.0.0.1:9120"
+        values["KOMODO_DATABASE_USERNAME"] = "admin"
+        values["KOMODO_INIT_ADMIN_USERNAME"] = "admin"
+        values["KOMODO_FIRST_SERVER_NAME"] = vm.hostname
+        values["KOMODO_HOST"] = f"https://{vm.hostname}.{tailnet}.ts.net"
+        values["KOMODO_STACK_SERVERS"] = ",".join(item.hostname for item in others)
+        values["DOZZLE_REMOTE_AGENT"] = ",".join(
+            f"{item.hostname}.{tailnet}.ts.net:7007" for item in others
+        )
+    else:
+        values["PERIPHERY_CORE_ADDRESS"] = f"ws://{core.hostname}.{tailnet}.ts.net:9120"
+    return dump(values)
+
+
+def render_bootstrap_env(inventory):
+    return dump(
+        {
+            "VMBOOT_SOURCE": inventory.lab.vmboot_source,
+            "VMBOOT_IMAGE": inventory.lab.vmboot_image,
+            "GHCR_DOMAIN": inventory.lab.ghcr_domain,
+            "GHCR_USER": inventory.lab.ghcr_user,
+        }
+    )
+
+
+def write_generated(root, inventory, vm):
+    dest = Path(root) / "vm" / vm.name / ".generated"
+    dest.mkdir(parents=True, exist_ok=True)
+    (dest / "vm.env").write_text(render_vm_env(inventory, vm))
+    (dest / "bootstrap.env").write_text(render_bootstrap_env(inventory))
+    return dest
