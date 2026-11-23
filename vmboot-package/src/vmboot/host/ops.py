@@ -53,7 +53,7 @@ class Lab:
         return Vagrant(self.runner, self.root / "vm" / vm.name)
 
     def prepare(self, vm):
-        prepare(self.root)
+        prepare(self.root, self.inventory.lab.core_vm)
         write_generated(self.root, self.inventory, vm)
 
     def create(self, name, *, onboarding_key=""):
@@ -136,8 +136,7 @@ class Lab:
             return 0
         result = vg.ssh("sudo vmboot guest sync-stacks")
         if result.code != 0:
-            detail = (result.err or result.out).strip()
-            raise VmbootError(detail or "Komodo stack sync failed.")
+            raise VmbootError(result.detail("Komodo stack sync failed."))
         return 0
 
     def open_argv(self, name):
@@ -298,8 +297,7 @@ class Lab:
     def _ensure_image(self, vg):
         result = vg.ssh("sudo bash -lc " + shlex.quote(IMAGE_SCRIPT))
         if result.code != 0:
-            detail = (result.err or result.out).strip()
-            raise VmbootError(detail or "Could not prepare the vmboot image.")
+            raise VmbootError(result.detail("Could not prepare the vmboot image."))
 
     def _preflight(self, host_name):
         admin = self.inventory.vm(self.inventory.lab.core_vm)
@@ -333,8 +331,7 @@ class Lab:
         print(f"Running {' '.join(args)} on {host.name}.")
         result = run_remote(self.runner, host.ssh, host.repo, args, stdin)
         if result.code != 0:
-            detail = (result.err or result.out).strip()
-            raise VmbootError(detail or f"{' '.join(args)} failed on {host.name}.")
+            raise VmbootError(result.detail(f"{' '.join(args)} failed on {host.name}."))
         return 0
 
     def _open_url(self, url):

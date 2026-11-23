@@ -3,19 +3,8 @@
 import secrets
 from pathlib import Path
 
-from vmboot.envfile import load, upsert, write
+from vmboot.envfile import load, upsert
 
-RETIRED = {
-    "BESZEL_TOKEN",
-    "BESZEL_KEY",
-    "PORTAINER_USERNAME",
-    "PORTAINER_PASSWORD",
-}
-OLD_DIRS = {
-    "stratum-vm-admin": "admin-macbook",
-    "stratum-vm-dev": "dev-macbook",
-    "stratum-vm-uat": "uat-macbook",
-}
 KOMODO_PASSWORDS = ("KOMODO_DATABASE_PASSWORD", "KOMODO_INIT_ADMIN_PASSWORD")
 
 
@@ -45,7 +34,7 @@ def _example_destination(root, example):
     return secrets_dir(root) / relative.parent / name
 
 
-def seed(root):
+def seed(root, core_vm):
     root = Path(root)
     created = []
     for example in sorted(template_dir(root).rglob("*.example")):
@@ -55,13 +44,12 @@ def seed(root):
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_text(example.read_text())
         created.append(dest)
-    _fill_komodo_passwords(root)
-    chmod_tree(secrets_dir(root))
+    _fill_komodo_passwords(root, core_vm)
     return created
 
 
-def _fill_komodo_passwords(root):
-    path = secrets_dir(root) / "vms" / "admin-macbook" / "komodo.env"
+def _fill_komodo_passwords(root, core_vm):
+    path = secrets_dir(root) / "vms" / core_vm / "komodo.env"
     if not path.is_file():
         return
     values = load(path)
@@ -72,49 +60,10 @@ def _fill_komodo_passwords(root):
         upsert(path, key, secrets.token_hex(24))
         changed = True
     if changed:
-        print("Filled empty Komodo passwords in secrets/vms/admin-macbook/komodo.env.")
+        print(f"Filled empty Komodo passwords in secrets/vms/{core_vm}/komodo.env.")
 
 
-def _split(values):
-    tailscale = {}
-    komodo = {}
-    for key, value in values.items():
-        if key in RETIRED:
-            continue
-        if key.startswith("TS_"):
-            tailscale[key] = value
-        else:
-            komodo[key] = value
-    return tailscale, komodo
-
-
-def migrate(root):
-    """Move the Lima env files into secrets/vms/<name>/. Existing new files win."""
-    root = Path(root)
-    moved = []
-    for old_name, vm_name in OLD_DIRS.items():
-        old = secrets_dir(root) / old_name / "docker-admin.env"
-        if not old.is_file():
-            continue
-        tailscale, komodo = _split(load(old))
-        vm_dir = secrets_dir(root) / "vms" / vm_name
-        vm_dir.mkdir(parents=True, exist_ok=True)
-        tail_path = vm_dir / "tailscale.env"
-        if not tail_path.exists() and tailscale:
-            write(tail_path, tailscale)
-            moved.append(tail_path)
-        if komodo:
-            komodo_path = vm_dir / "komodo.env"
-            if not komodo_path.exists():
-                write(komodo_path, komodo)
-                moved.append(komodo_path)
-        old.unlink()
-        print(f"Moved secrets/{old_name}/docker-admin.env to secrets/vms/{vm_name}/.")
+def prepare(root, core_vm):
+    created = seed(root, core_vm)
     chmod_tree(secrets_dir(root))
-    return moved
-
-
-def prepare(root):
-    migrate(root)
-    seed(root)
-    chmod_tree(secrets_dir(root))
+    return created

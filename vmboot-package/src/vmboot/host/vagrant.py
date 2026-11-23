@@ -25,8 +25,7 @@ class Vagrant:
     def status(self):
         result = self._run(["vagrant", "status", "--machine-readable"], check=False)
         if result.code != 0:
-            detail = (result.err or result.out).strip()
-            raise VmbootError(detail or f"vagrant status failed in {self.directory}")
+            raise VmbootError(result.detail(f"vagrant status failed in {self.directory}"))
         return parse_status(result.out)
 
     def up(self, *, provision=True, provision_with=None):

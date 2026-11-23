@@ -30,19 +30,6 @@ def dump(values):
     return "\n".join(lines) + "\n"
 
 
-def write(path, values):
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(dump(values))
-
-
-def merge(*parts):
-    values = {}
-    for part in parts:
-        values.update(part)
-    return values
-
-
 def upsert(path, key, value):
     path = Path(path)
     lines = path.read_text().splitlines() if path.is_file() else []
@@ -55,23 +42,6 @@ def upsert(path, key, value):
         kept.append(line)
     kept.append(f"{key}={value}")
     path.parent.mkdir(parents=True, exist_ok=True)
-    text = "\n".join(kept)
-    if kept:
-        text += "\n"
-    path.write_text(text)
-
-
-def strip_keys(path, keys):
-    path = Path(path)
-    if not path.is_file():
-        return
-    kept = []
-    for line in path.read_text().splitlines():
-        body = line.split("#", 1)[0].strip()
-        key = body.split("=", 1)[0].strip() if "=" in body else ""
-        if key in keys:
-            continue
-        kept.append(line)
     text = "\n".join(kept)
     if kept:
         text += "\n"

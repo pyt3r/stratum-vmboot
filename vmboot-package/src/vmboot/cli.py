@@ -11,7 +11,6 @@ from vmboot.host.ops import Lab
 from vmboot.host.tasks import write_tasks
 from vmboot.inventory import find_root, load_inventory
 from vmboot.run import Runner
-from vmboot.secrets import prepare
 
 
 def _lab():
@@ -64,8 +63,6 @@ def _build_parser():
     tasks = host_commands.add_parser("tasks")
     tasks.add_argument("tasks_command")
     tasks.add_argument("--check", action="store_true")
-    secrets = host_commands.add_parser("secrets")
-    secrets.add_argument("secrets_command")
 
     guest = commands.add_parser("guest")
     guest_commands = guest.add_subparsers(dest="guest_command", required=True)
@@ -128,11 +125,6 @@ def _dispatch(args):
             raise VmbootError(f"Unknown tasks command {args.tasks_command}.")
         root = find_root()
         write_tasks(root, load_inventory(root / "vm" / "inventory.toml"), check=args.check)
-        return 0
-    if command == "secrets":
-        if args.secrets_command != "migrate":
-            raise VmbootError(f"Unknown secrets command {args.secrets_command}.")
-        prepare(find_root())
         return 0
     raise VmbootError(f"Unknown command {command}.")
 
