@@ -42,7 +42,7 @@ def test_dev_env_dials_admin_on_the_tailnet():
 def test_bootstrap_env_carries_the_image():
     text = render_bootstrap_env(inventory())
     assert "VMBOOT_SOURCE=ghcr" in text
-    assert "VMBOOT_IMAGE=ghcr.io/pyt3r/stratum-platform/vmboot:0.1.0" in text
+    assert "VMBOOT_IMAGE=ghcr.io/pyt3r/stratum-platform/vmboot:0.1.1" in text
     assert "GHCR_USER=pyt3r" in text
 
 

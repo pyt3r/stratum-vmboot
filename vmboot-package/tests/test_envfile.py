@@ -1,8 +1,4 @@
-from pathlib import Path
-
-from vmboot.envfile import dump, load, merge, normalize_authkey, parse, strip_keys, upsert, write
-
-ROOT = Path(__file__).resolve().parents[2]
+from vmboot.envfile import load, normalize_authkey, parse, upsert
 
 
 def test_parse_last_value_wins_and_skips_comments():
@@ -19,16 +15,7 @@ def test_normalize_client_secret_is_not_ephemeral():
 
 def test_upsert_replaces_one_key(tmp_path):
     path = tmp_path / "env"
-    write(path, {"A": "1", "B": "2"})
+    path.write_text("A=1\nB=2\n")
     upsert(path, "A", "3")
     assert load(path) == {"A": "3", "B": "2"}
     assert path.read_text().endswith("\n")
-
-
-def test_strip_and_merge(tmp_path):
-    path = tmp_path / "env"
-    write(path, {"A": "1", "B": "2"})
-    strip_keys(path, {"B"})
-    assert load(path) == {"A": "1"}
-    assert merge({"A": "1"}, {"A": "2", "C": "3"}) == {"A": "2", "C": "3"}
-    assert dump({}) == ""

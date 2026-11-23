@@ -12,6 +12,14 @@ class Result:
     out: str
     err: str
 
+    def detail(self, fallback=""):
+        parts = []
+        for part in (self.out, self.err):
+            text = (part or "").strip()
+            if text and text not in parts:
+                parts.append(text)
+        return "\n".join(parts) or fallback
+
 
 class Runner:
     def run(self, args, *, input=None, cwd=None, env=None, check=False):
@@ -26,6 +34,5 @@ class Runner:
         )
         result = Result(completed.returncode, completed.stdout, completed.stderr)
         if check and result.code != 0:
-            detail = (result.err or result.out).strip()
-            raise VmbootError(detail or f"{args[0]} failed")
+            raise VmbootError(result.detail(f"{args[0]} failed"))
         return result
