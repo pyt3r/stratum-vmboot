@@ -66,6 +66,8 @@ class Lab:
         print(f"Creating {vm.name}.")
         vg = self.vagrant_for(vm)
         vg.up(provision_with="bootstrap")
+        if vm.sync == "copy":
+            vg.rsync()
         self._upload_pat(vm, vg)
         self._stage_if_needed(vm, vg, onboarding_key)
         vg.provision("vmboot")
