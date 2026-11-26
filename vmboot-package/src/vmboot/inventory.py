@@ -6,7 +6,7 @@ from pathlib import Path
 
 from vmboot.errors import VmbootError
 
-ROLES = {"admin", "uat", "dev"}
+ROLES = {"admin", "uat", "dev", "registry"}
 SYNCS = {"copy", "mount"}
 
 
@@ -20,6 +20,11 @@ class LabInfo:
     ghcr_domain: str
     ghcr_user: str
     core_vm: str
+    registry_vm: str
+
+    @property
+    def registry_url(self):
+        return f"https://stratum-{self.registry_vm}.{self.tailnet}.ts.net"
 
 
 @dataclass(frozen=True)
@@ -38,6 +43,7 @@ class Vm:
     order: int
     sync: str
     urls: tuple = ()
+    box: str = ""
 
     @property
     def hostname(self):
@@ -89,6 +95,7 @@ def load_inventory(path):
             ghcr_domain=raw_lab["ghcr_domain"],
             ghcr_user=raw_lab["ghcr_user"],
             core_vm=raw_lab["core_vm"],
+            registry_vm=raw_lab["registry_vm"],
         )
     except KeyError as exc:
         raise VmbootError(f"inventory lab is missing {exc.args[0]}.") from exc
@@ -111,6 +118,7 @@ def load_inventory(path):
             order=int(raw["order"]),
             sync=raw["sync"],
             urls=tuple(raw.get("urls") or ()),
+            box=raw.get("box") or "",
         )
         if vm.role not in ROLES:
             raise VmbootError(f"{vm.name} has unknown role {vm.role}.")
@@ -124,6 +132,8 @@ def load_inventory(path):
         raise VmbootError("VM names must be unique.")
     if lab.core_vm not in names:
         raise VmbootError(f"core_vm {lab.core_vm} is not a VM.")
+    if lab.registry_vm not in names:
+        raise VmbootError(f"registry_vm {lab.registry_vm} is not a VM.")
     return Inventory(lab=lab, hosts=hosts, vms=tuple(vms))
 
 

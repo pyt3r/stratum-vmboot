@@ -1,5 +1,6 @@
 """Vagrant commands for one VM directory."""
 
+import os
 from pathlib import Path
 
 from vmboot.errors import VmbootError
@@ -19,8 +20,12 @@ class Vagrant:
         self.runner = runner
         self.directory = str(Path(directory))
 
-    def _run(self, args, *, input=None, check=True):
-        return self.runner.run(args, cwd=self.directory, input=input, check=check)
+    def _run(self, args, *, input=None, check=True, env=None):
+        merged = None
+        if env is not None:
+            merged = os.environ.copy()
+            merged.update(env)
+        return self.runner.run(args, cwd=self.directory, input=input, check=check, env=merged)
 
     def status(self):
         result = self._run(["vagrant", "status", "--machine-readable"], check=False)
@@ -28,13 +33,13 @@ class Vagrant:
             raise VmbootError(result.detail(f"vagrant status failed in {self.directory}"))
         return parse_status(result.out)
 
-    def up(self, *, provision=True, provision_with=None):
+    def up(self, *, provision=True, provision_with=None, env=None):
         args = ["vagrant", "up"]
         if not provision:
             args.append("--no-provision")
         elif provision_with:
             args.extend(["--provision-with", provision_with])
-        self._run(args)
+        self._run(args, env=env)
 
     def halt(self):
         self._run(["vagrant", "halt"])
@@ -53,6 +58,9 @@ class Vagrant:
 
     def upload(self, source, destination):
         self._run(["vagrant", "upload", str(source), destination])
+
+    def package(self, output):
+        self._run(["vagrant", "package", "--output", str(output)])
 
     def validate(self):
         self._run(["vagrant", "validate"])

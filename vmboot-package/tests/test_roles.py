@@ -115,6 +115,26 @@ def test_dev_update_sends_a_staged_key_once(tmp_path):
     assert not any("--profile" in call["args"] for call in runner.calls)
 
 
+def test_registry_update_starts_the_box_server(tmp_path, monkeypatch):
+    monkeypatch.setenv("VMBOOT_IMAGE", "vmboot:test")
+    paths = guest_paths(tmp_path, "registry-macbook")
+    runner = FakeRunner()
+    assert update_guest(paths, runner, attempts=1) == 0
+    store = [
+        call
+        for call in runner.calls
+        if call["args"][:2] == ["docker", "run"] and "/srv/stratum-boxes" in call["args"]
+    ]
+    assert store and store[0]["args"][store[0]["args"].index("--entrypoint") + 1] == "mkdir"
+    registry = [
+        call
+        for call in runner.calls
+        if "--profile" in call["args"] and "registry" in call["args"] and "boxes" in call["args"]
+    ]
+    assert registry
+    assert any(call["args"][-1] == "periphery" for call in runner.calls)
+
+
 def test_tailscale_must_stay_up(tmp_path):
     paths = guest_paths(tmp_path, "dev-macbook")
     runner = FakeRunner(ps="tailscale Restarting\n")
