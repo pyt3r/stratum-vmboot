@@ -6,6 +6,7 @@ import sys
 from vmboot.errors import VmbootError
 from vmboot.guest.komodo import file_nonempty, serve_http
 from vmboot.guest.roles import GuestPaths, sync_guest_stacks, update_guest
+from vmboot.host.boxes import Boxes
 from vmboot.host.hook import install_tools, session_start
 from vmboot.host.ops import Lab
 from vmboot.host.tasks import write_tasks
@@ -63,6 +64,11 @@ def _build_parser():
     tasks = host_commands.add_parser("tasks")
     tasks.add_argument("tasks_command")
     tasks.add_argument("--check", action="store_true")
+    box = host_commands.add_parser("box")
+    box_commands = box.add_subparsers(dest="box_command", required=True)
+    box_commands.add_parser("mirror-base")
+    package = box_commands.add_parser("package")
+    package.add_argument("layer")
 
     guest = commands.add_parser("guest")
     guest_commands = guest.add_subparsers(dest="guest_command", required=True)
@@ -126,6 +132,15 @@ def _dispatch(args):
         root = find_root()
         write_tasks(root, load_inventory(root / "vm" / "inventory.toml"), check=args.check)
         return 0
+    if command == "box":
+        boxes = Boxes(lab)
+        if args.box_command == "mirror-base":
+            return boxes.mirror_base()
+        if args.box_command == "package":
+            if args.layer == "base":
+                return boxes.package("base")
+            return boxes.package("vm", args.layer)
+        raise VmbootError(f"Unknown box command {args.box_command}.")
     raise VmbootError(f"Unknown command {command}.")
 
 

@@ -151,6 +151,28 @@ def _onboarding_for_periphery(paths, runner, image):
     return ""
 
 
+def _ensure_box_store(runner, image):
+    if not image:
+        raise VmbootError("VMBOOT_IMAGE is empty.")
+    result = runner.run(
+        [
+            "docker",
+            "run",
+            "--rm",
+            "-v",
+            "/srv:/srv",
+            "--entrypoint",
+            "mkdir",
+            image,
+            "-p",
+            "/srv/stratum-boxes",
+        ],
+        check=False,
+    )
+    if result.code != 0:
+        raise VmbootError(result.detail("Could not create /srv/stratum-boxes."))
+
+
 def _guests(vm_env):
     return [
         item.strip() for item in vm_env.get("KOMODO_STACK_SERVERS", "").split(",") if item.strip()
@@ -217,6 +239,9 @@ def update_guest(paths, runner, *, expect_vm="", transport=None, sleep=None, att
             f"The auth key must be allowed to assign tag:{tag}. "
             "Paste a reusable key that includes that tag, then run this again."
         )
+    if role == "registry":
+        _ensure_box_store(runner, image)
+        stack.run(["--profile", "registry", "up", "-d", "boxes"])
     listed = stack.run(["ps"], check=False)
     if listed.out:
         print(listed.out, end="" if listed.out.endswith("\n") else "\n")

@@ -1,8 +1,12 @@
+import hashlib
+import json
 import shutil
+from datetime import date
 from pathlib import Path
 
 import pytest
 from vmboot.errors import VmbootError
+from vmboot.host.boxes import Boxes
 from vmboot.host.hook import session_start
 from vmboot.host.ops import Lab, ordered
 from vmboot.host.remote import remote_args
@@ -19,7 +23,7 @@ class FakeRunner:
         self.handler = handler
 
     def run(self, args, *, input=None, cwd=None, env=None, check=False):
-        self.calls.append({"args": list(args), "input": input, "cwd": cwd})
+        self.calls.append({"args": list(args), "input": input, "cwd": cwd, "env": env})
         result = self.handler(list(args), input, cwd)
         if check and result.code != 0:
             raise VmbootError(result.err or result.out or "failed")
@@ -45,8 +49,8 @@ def test_order_starts_with_admin_and_stops_with_admin():
     inventory = load_inventory(ROOT / "vm" / "inventory.toml")
     create = [vm.name for vm in ordered(inventory.group("macbook"), "create")]
     stop = [vm.name for vm in ordered(inventory.group("macbook"), "stop")]
-    assert create == ["admin-macbook", "dev-macbook", "uat-macbook"]
-    assert stop == ["uat-macbook", "dev-macbook", "admin-macbook"]
+    assert create == ["admin-macbook", "registry-macbook", "dev-macbook", "uat-macbook"]
+    assert stop == ["uat-macbook", "dev-macbook", "registry-macbook", "admin-macbook"]
 
 
 def test_create_group_brings_admin_up_before_the_others(tmp_path):
@@ -60,11 +64,11 @@ def test_create_group_brings_admin_up_before_the_others(tmp_path):
     runner = FakeRunner(handler)
     Lab(tmp_path, runner=runner, platform="darwin").create_group("macbook")
     ups = [Path(call["cwd"]).name for call in runner.calls if call["args"][:2] == ["vagrant", "up"]]
-    assert ups == ["admin-macbook", "dev-macbook", "uat-macbook"]
+    assert ups == ["admin-macbook", "registry-macbook", "dev-macbook", "uat-macbook"]
     rsynced = [
         Path(call["cwd"]).name for call in runner.calls if call["args"][:2] == ["vagrant", "rsync"]
     ]
-    assert rsynced == ["admin-macbook", "uat-macbook"]
+    assert rsynced == ["admin-macbook", "registry-macbook", "uat-macbook"]
     syncs = [call for call in runner.calls if "sync-stacks" in call["args"][-1]]
     assert len(syncs) == 1
 
@@ -76,7 +80,7 @@ def test_stop_group_halts_admin_last(tmp_path):
     halts = [
         Path(call["cwd"]).name for call in runner.calls if call["args"][:2] == ["vagrant", "halt"]
     ]
-    assert halts == ["uat-macbook", "dev-macbook", "admin-macbook"]
+    assert halts == ["uat-macbook", "dev-macbook", "registry-macbook", "admin-macbook"]
 
 
 def test_desktop_group_relays_the_key_and_checks_the_tailnet(tmp_path):
@@ -172,3 +176,115 @@ def test_tasks_file_matches_the_inventory():
     assert "Create All macbook" in text
     assert "Create All desktop" in text
     assert "Install Lab Tools" in text
+    assert "Mirror Base Box" in text
+    assert "Package & Push Base" in text
+    assert "Package & Push VM uat-macbook" in text
+    assert "Package & Push VM registry-macbook" not in text
+
+
+def _box_handler(catalogs):
+    def handler(args, input, cwd):
+        if args[:3] == ["vagrant", "status", "--machine-readable"]:
+            return status("running")
+        if args[:3] == ["vagrant", "box", "repackage"]:
+            (Path(cwd) / "package.box").write_bytes(b"mirrored")
+            return Result(0, "", "")
+        if args[:2] == ["vagrant", "package"]:
+            output = Path(args[args.index("--output") + 1])
+            output.parent.mkdir(parents=True, exist_ok=True)
+            output.write_bytes(b"boxed")
+            return Result(0, "", "")
+        if args[:3] == ["vagrant", "ssh", "-c"] and args[3].startswith("cat "):
+            raw = args[3].removeprefix("cat ").strip()
+            if len(raw) >= 2 and raw[0] == raw[-1] == "'":
+                raw = raw[1:-1]
+            body = catalogs.get(raw, "")
+            if not body:
+                return Result(1, "", "missing")
+            return Result(0, body, "")
+        if args[:3] == ["vagrant", "ssh", "-c"] and "tee" in args[3]:
+            catalogs["written"] = input
+            return Result(0, "", "")
+        return Result(0, "", "")
+
+    return handler
+
+
+def test_mirror_base_repackages_and_uploads(tmp_path):
+    copy_tree(tmp_path)
+    catalogs = {}
+    runner = FakeRunner(_box_handler(catalogs))
+    lab = Lab(tmp_path, runner=runner, platform="darwin")
+    assert Boxes(lab).mirror_base() == 0
+    repackage = next(
+        call for call in runner.calls if call["args"][:3] == ["vagrant", "box", "repackage"]
+    )
+    assert repackage["args"][3:] == ["bento/ubuntu-24.04", "virtualbox", "202510.26.0"]
+    upload = next(call for call in runner.calls if call["args"][:2] == ["vagrant", "upload"])
+    assert upload["args"][3] == ("/srv/stratum-boxes/bento/ubuntu-24.04/202510.26.0/virtualbox.box")
+    written = json.loads(catalogs["written"])
+    assert written["versions"][-1]["version"] == "202510.26.0"
+    checksum = written["versions"][-1]["providers"][0]["checksum"]
+    assert checksum == hashlib.sha256(b"mirrored").hexdigest()
+    assert "description" not in written
+
+
+def test_package_base_bumps_the_catalog_and_uploads(tmp_path):
+    copy_tree(tmp_path)
+    current = json.dumps(
+        {
+            "name": "stratum/base",
+            "description": "Parent: bento/ubuntu-24.04",
+            "versions": [{"version": "2026.1126.1", "providers": []}],
+        }
+    )
+    catalogs = {"/srv/stratum-boxes/stratum/base/catalog.json": current}
+    runner = FakeRunner(_box_handler(catalogs))
+    lab = Lab(tmp_path, runner=runner, platform="darwin")
+    assert Boxes(lab, today=date(2026, 11, 26)).package("base") == 0
+    packaged = [
+        call["args"][call["args"].index("--output") + 1]
+        for call in runner.calls
+        if call["args"][:2] == ["vagrant", "package"]
+    ]
+    expected = tmp_path / "build" / "boxes" / "stratum-base-2026.1126.2.box"
+    assert packaged == [str(expected)]
+    upload = next(call for call in runner.calls if call["args"][:2] == ["vagrant", "upload"])
+    assert upload["args"][3].endswith("/stratum/base/2026.1126.2/virtualbox.box")
+    up = next(call for call in runner.calls if call["args"][:2] == ["vagrant", "up"])
+    assert up["env"]["STRATUM_BUILD_LAYER"] == "base"
+    assert up["env"]["STRATUM_BUILD_PARENT"] == "bento/ubuntu-24.04"
+    assert up["env"]["STRATUM_BUILD_HUB"] == "0"
+    assert up["env"]["STRATUM_BUILD_PARENT_URL"].endswith("/bento/ubuntu-24.04/catalog.json")
+    written = json.loads(catalogs["written"])
+    assert [item["version"] for item in written["versions"]] == ["2026.1126.1", "2026.1126.2"]
+    provider = written["versions"][-1]["providers"][0]
+    assert provider["name"] == "virtualbox"
+    assert provider["architecture"] == "amd64"
+    assert provider["checksum_type"] == "sha256"
+    assert provider["checksum"] == hashlib.sha256(b"boxed").hexdigest()
+    assert provider["url"] == (
+        "https://stratum-registry-macbook.labnet-01.ts.net/stratum/base/2026.1126.2/virtualbox.box"
+    )
+    assert written["description"] == "Parent: bento/ubuntu-24.04"
+    destroys = [call for call in runner.calls if call["args"][:2] == ["vagrant", "destroy"]]
+    assert len(destroys) == 2
+
+
+def test_package_admin_pulls_the_hub_profile(tmp_path):
+    copy_tree(tmp_path)
+    runner = FakeRunner(_box_handler({}))
+    lab = Lab(tmp_path, runner=runner, platform="darwin")
+    assert Boxes(lab, today=date(2026, 11, 26)).package("vm", "admin-macbook") == 0
+    up = next(call for call in runner.calls if call["args"][:2] == ["vagrant", "up"])
+    assert up["env"]["STRATUM_BUILD_LAYER"] == "vm"
+    assert up["env"]["STRATUM_BUILD_HUB"] == "1"
+    assert up["env"]["STRATUM_BUILD_PARENT"] == "stratum/base"
+
+
+def test_package_refuses_a_stopped_registry(tmp_path):
+    copy_tree(tmp_path)
+    runner = FakeRunner(lambda args, _input, _cwd: status("poweroff"))
+    lab = Lab(tmp_path, runner=runner, platform="darwin")
+    with pytest.raises(VmbootError, match="not running"):
+        Boxes(lab).package("base")

@@ -42,8 +42,26 @@ def test_dev_env_dials_admin_on_the_tailnet():
 def test_bootstrap_env_carries_the_image():
     text = render_bootstrap_env(inventory())
     assert "VMBOOT_SOURCE=ghcr" in text
-    assert "VMBOOT_IMAGE=ghcr.io/pyt3r/stratum-platform/vmboot:0.1.1" in text
+    assert "VMBOOT_IMAGE=ghcr.io/pyt3r/stratum-platform/vmboot:0.1.2" in text
     assert "GHCR_USER=pyt3r" in text
+
+
+def test_registry_is_a_catalog_and_not_a_stack_server():
+    inv = inventory()
+    assert inv.lab.registry_vm == "registry-macbook"
+    assert inv.lab.registry_url == "https://stratum-registry-macbook.labnet-01.ts.net"
+    assert inv.vm("registry-macbook").role == "registry"
+    admin = render_vm_env(inv, inv.vm("admin-macbook"))
+    for line in admin.splitlines():
+        if line.startswith("KOMODO_STACK_SERVERS="):
+            assert "registry" not in line
+            assert "stratum-dev-macbook" in line
+        if line.startswith("DOZZLE_REMOTE_AGENT="):
+            assert "stratum-registry-macbook.labnet-01.ts.net:7007" in line
+    guest = render_vm_env(inv, inv.vm("registry-macbook"))
+    assert "STRATUM_ROLE=registry" in guest
+    assert "ROUTES_FILE=routes-registry.Caddyfile" in guest
+    assert "PERIPHERY_CORE_ADDRESS=ws://stratum-admin-macbook.labnet-01.ts.net:9120" in guest
 
 
 def test_vagrantfiles_follow_the_inventory():
@@ -55,3 +73,5 @@ def test_vagrantfiles_follow_the_inventory():
     common = (ROOT / "vm" / "shared" / "common.rb").read_text()
     assert 'lab("box")' in common
     assert 'lab("vmboot_image")' in common
+    assert "box_url" in common
+    assert "def self.builder" in common

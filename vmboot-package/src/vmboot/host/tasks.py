@@ -32,7 +32,19 @@ def render_tasks(inventory):
     tasks = [
         _task("View VMs", ["host", "view"], _presentation(focus=True)),
         _task("Install Lab Tools", ["host", "install-tools"], _presentation()),
+        _task("Mirror Base Box", ["host", "box", "mirror-base"], _presentation()),
+        _task("Package & Push Base", ["host", "box", "package", "base"], _presentation()),
     ]
+    for vm in inventory.vms:
+        if vm.role == "registry":
+            continue
+        tasks.append(
+            _task(
+                f"Package & Push VM {vm.name}",
+                ["host", "box", "package", vm.name],
+                _presentation(),
+            )
+        )
     for vm in inventory.vms:
         tasks.append(_task(f"Create VM {vm.name}", ["host", "create", vm.name], _presentation()))
         tasks.append(_task(f"Delete VM {vm.name}", ["host", "delete", vm.name], _presentation()))
