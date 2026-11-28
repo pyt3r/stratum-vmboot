@@ -47,18 +47,35 @@ def render_tasks(inventory):
         )
     tasks.append(
         _task(
-            "Package & Push vmboot Python",
+            "Package & Push Python (all)",
             ["host", "publish", "python"],
             _presentation(),
         )
     )
     tasks.append(
         _task(
-            "Package & Push vmboot Image",
+            "Package & Push Images (all)",
             ["host", "publish", "image"],
             _presentation(),
         )
     )
+    registry_host = inventory.vm(inventory.lab.registry_vm).host
+    for vm in inventory.vms:
+        if vm.role == "uat" and vm.host == registry_host:
+            tasks.append(
+                _task(
+                    f"Build & Create VM {vm.name}",
+                    ["host", "release", vm.name],
+                    _presentation(),
+                )
+            )
+            tasks.append(
+                _task(
+                    f"Build & Update VM {vm.name}",
+                    ["host", "refresh", vm.name],
+                    _presentation(),
+                )
+            )
     for vm in inventory.vms:
         tasks.append(_task(f"Create VM {vm.name}", ["host", "create", vm.name], _presentation()))
         tasks.append(_task(f"Delete VM {vm.name}", ["host", "delete", vm.name], _presentation()))

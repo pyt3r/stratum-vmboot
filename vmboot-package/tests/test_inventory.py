@@ -18,8 +18,13 @@ def test_image_tag_matches_package_version():
     version = pyproject["project"]["version"]
     lab = inventory().lab
     assert lab.vmboot_image.endswith(f":{version}")
-    assert lab.vmboot_registry_image.endswith(f":{version}")
+    assert lab.vmboot_registry_image.endswith("/vmboot:latest")
     assert lab.vmboot_source == "registry"
+    assert [item.name for item in inventory().python] == ["stratum-package", "vmboot-package"]
+    hello = next(item for item in inventory().images if item.name == "hello")
+    assert (hello.context, hello.package) == ("web/hello", "stratum-package")
+    vmboot = next(item for item in inventory().images if item.name == "vmboot")
+    assert (vmboot.context, vmboot.package) == ("vmboot-package", "vmboot-package")
 
 
 def test_admin_env_uses_vm_hostnames():
@@ -51,7 +56,7 @@ def test_bootstrap_env_carries_the_image():
     dev = render_bootstrap_env(inv, inv.vm("dev-macbook"))
     assert "VMBOOT_SOURCE=registry" in dev
     assert (
-        "VMBOOT_IMAGE=stratum-registry-macbook.labnet-01.ts.net/stratum-platform/vmboot:0.1.3"
+        "VMBOOT_IMAGE=stratum-registry-macbook.labnet-01.ts.net/stratum-platform/vmboot:latest"
         in dev
     )
 
@@ -104,10 +109,10 @@ def test_vagrantfiles_follow_the_inventory():
     assert dev.box_version == ""
     uat = inv.vm("uat-macbook")
     assert uat.box == "stratum/uat-macbook"
-    assert uat.box_version == "2026.1128.1"
+    assert uat.box_version == ""
     desktop = inv.vm("uat-desktop")
     assert desktop.box == "stratum/uat-desktop"
-    assert desktop.box_version == "2026.1128.1"
+    assert desktop.box_version == ""
     assert inv.vm("registry-macbook").box == ""
     assert inv.vm("registry-macbook").box_version == ""
     assert inv.vm("admin-macbook").box_version == ""

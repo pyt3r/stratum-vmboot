@@ -1,25 +1,66 @@
-"""Build the vmboot wheel and image, then publish them on the registry."""
+"""Build lab wheels and images, then publish them on the registry."""
 
+import re
 import shlex
+import shutil
 import tomllib
+from datetime import UTC, datetime
 from pathlib import Path
 
 from vmboot.errors import VmbootError
 
-PACKAGE = "vmboot-package"
-IMAGE_REPO = "stratum-platform/vmboot"
-MANIFEST_ACCEPT = (
-    "application/vnd.docker.distribution.manifest.v2+json, "
-    "application/vnd.oci.image.manifest.v1+json, "
-    "application/vnd.oci.image.index.v1+json"
+_VERSION_LINE = re.compile(r'^(version\s*=\s*)"[^"]*"', re.MULTILINE)
+_STAGE_IGNORE = shutil.ignore_patterns(
+    "__pycache__", "*.pyc", ".pytest_cache", ".ruff_cache", "dist", ".venv"
 )
 
 
-def package_version(root):
-    path = Path(root) / PACKAGE / "pyproject.toml"
+def utc_stamp(moment=None):
+    moment = moment or datetime.now(UTC)
+    return moment.strftime("%Y%m%d%H%M%S")
+
+
+def dev_version(base, stamp):
+    if not str(stamp).isdigit():
+        raise VmbootError(f"Invalid version stamp {stamp}.")
+    return f"{base}.dev{stamp}"
+
+
+def read_version(path):
+    path = Path(path)
+    if not path.is_file():
+        raise VmbootError(f"Missing {path}.")
     with path.open("rb") as handle:
         data = tomllib.load(handle)
-    return data["project"]["version"]
+    try:
+        return data["project"]["version"]
+    except KeyError as exc:
+        raise VmbootError(f"{path} has no project version.") from exc
+
+
+def rewrite_version(path, version):
+    path = Path(path)
+    text = path.read_text()
+    updated, count = _VERSION_LINE.subn(rf'\1"{version}"', text, count=1)
+    if count != 1:
+        raise VmbootError(f"{path} has no project version.")
+    path.write_text(updated)
+
+
+def stage_package(root, package, stamp):
+    root = Path(root)
+    source = root / package
+    project = source / "pyproject.toml"
+    if not project.is_file():
+        raise VmbootError(f"Missing {project}.")
+    dest = root / "build" / "stage" / package
+    if dest.exists():
+        shutil.rmtree(dest)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(source, dest, ignore=_STAGE_IGNORE)
+    version = dev_version(read_version(dest / "pyproject.toml"), stamp)
+    rewrite_version(dest / "pyproject.toml", version)
+    return dest, version
 
 
 def _matches_version(name, version):
@@ -30,16 +71,30 @@ class Publisher:
     def __init__(self, lab):
         self.lab = lab
 
-    def python(self):
-        version = package_version(self.lab.root)
-        remote_dir = f"/srv/stratum-packages/{PACKAGE}"
-        vg = self.lab.registry()
-        if self._remote_has_version(vg, remote_dir, version):
-            raise VmbootError(f"{PACKAGE} {version} is already on the registry.")
-        out_dir = self.lab.root / "build" / PACKAGE / version
+    def python(self, name="", stamp=""):
+        entries = self._selected(self.lab.inventory.python, name, "python")
+        stamp = stamp or utc_stamp()
+        for entry in entries:
+            self._python_one(entry.name, stamp)
+        return 0
+
+    def image(self, name="", stamp=""):
+        self._require_docker()
+        entries = self._selected(self.lab.inventory.images, name, "image")
+        stamp = stamp or utc_stamp()
+        for entry in entries:
+            self._image_one(entry, stamp)
+        return 0
+
+    def dependents(self, package):
+        return tuple(item for item in self.lab.inventory.images if item.package == package)
+
+    def _python_one(self, package, stamp):
+        _stage, version = stage_package(self.lab.root, package, stamp)
+        out_dir = self.lab.root / "build" / package / version
         self.lab.runner.run(
-            ["uv", "build", "--package", PACKAGE, "--out-dir", str(out_dir)],
-            cwd=self.lab.root,
+            ["uv", "build", "--out-dir", str(out_dir)],
+            cwd=_stage,
             check=True,
         )
         if not out_dir.is_dir():
@@ -55,6 +110,8 @@ class Publisher:
         wheels = [path for path in built if path.suffix == ".whl"]
         if not wheels:
             raise VmbootError(f"uv build did not write a wheel for {version}.")
+        remote_dir = f"/srv/stratum-packages/{package}"
+        vg = self.lab.registry()
         quoted = shlex.quote(remote_dir)
         made = vg.ssh(
             f"sudo mkdir -p {quoted} && sudo chown vagrant:vagrant {quoted}",
@@ -66,63 +123,59 @@ class Publisher:
             vg.upload(path, f"{remote_dir}/{path.name}")
         opened = vg.ssh(f"sudo chmod -R a+rX {quoted}", check=False)
         if opened.code != 0:
-            raise VmbootError(opened.detail(f"Could not publish {PACKAGE}."))
-        print(f"Published {PACKAGE} {version}.")
-        return 0
+            raise VmbootError(opened.detail(f"Could not publish {package}."))
+        print(f"Published {package} {version}.")
 
-    def image(self):
-        info = self.lab.runner.run(["docker", "info"], check=False)
-        if info.code != 0:
-            raise VmbootError("Start OrbStack.")
-        version = package_version(self.lab.root)
+    def _image_one(self, spec, stamp):
+        base = read_version(self.lab.root / spec.package / "pyproject.toml")
+        version = dev_version(base, stamp)
+        if spec.context == spec.package:
+            context, version = stage_package(self.lab.root, spec.package, stamp)
+            build_args = []
+        else:
+            context = self.lab.root / spec.context
+            index = self.lab.inventory.lab.pypi_url
+            build_args = [
+                "--build-arg",
+                f"PACKAGE_VERSION={version}",
+                "--build-arg",
+                f"AZURE_INDEX_URL={index}",
+            ]
         host = self.lab.inventory.lab.registry_host
-        tag = f"{host}/{IMAGE_REPO}:{version}"
-        url = f"{self.lab.inventory.lab.registry_url}/v2/{IMAGE_REPO}/manifests/{version}"
-        if self._manifest_exists(url):
-            raise VmbootError(f"{tag} is already on the registry.")
+        tag = f"{host}/stratum-platform/{spec.name}:{version}"
+        latest = f"{host}/stratum-platform/{spec.name}:latest"
         self.lab.runner.run(
             [
                 "docker",
                 "build",
                 "--platform",
                 "linux/amd64",
+                *build_args,
                 "-t",
                 tag,
-                str(self.lab.root / PACKAGE),
+                "-t",
+                latest,
+                str(context),
             ],
             check=True,
             stream=True,
         )
         self.lab.runner.run(["docker", "push", tag], check=True, stream=True)
+        self.lab.runner.run(["docker", "push", latest], check=True, stream=True)
         print(f"Published {tag}.")
-        print(f'vmboot_registry_image = "{tag}"')
-        return 0
+        print(f"Published {latest}.")
 
-    def _remote_has_version(self, vg, remote_dir, version):
-        directory = shlex.quote(remote_dir)
-        wheel = shlex.quote(f"*-{version}-*")
-        sdist = shlex.quote(f"*-{version}.tar.gz")
-        script = (
-            f"if [ -d {directory} ]; then "
-            f"find {directory} -type f \\( -name {wheel} -o -name {sdist} \\) -print -quit; "
-            f"fi"
-        )
-        result = vg.ssh(script, check=False)
-        if result.code != 0:
-            raise VmbootError(result.detail(f"Could not read {remote_dir}."))
-        return bool(result.out.strip())
+    def _selected(self, entries, name, kind):
+        if not name:
+            if not entries:
+                raise VmbootError(f"inventory has no {kind} entries.")
+            return entries
+        found = tuple(item for item in entries if item.name == name)
+        if not found:
+            raise VmbootError(f"Unknown {kind} {name}.")
+        return found
 
-    def _manifest_exists(self, url):
-        result = self.lab.runner.run(
-            [
-                "curl",
-                "-fsI",
-                "-o",
-                "/dev/null",
-                "-H",
-                f"Accept: {MANIFEST_ACCEPT}",
-                url,
-            ],
-            check=False,
-        )
-        return result.code == 0
+    def _require_docker(self):
+        info = self.lab.runner.run(["docker", "info"], check=False)
+        if info.code != 0:
+            raise VmbootError("Start OrbStack.")

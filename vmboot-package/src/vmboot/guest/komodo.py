@@ -268,7 +268,7 @@ class KomodoClient:
         print("Timed out waiting for the Komodo servers.")
         return False
 
-    def ensure_stacks(self, jwt, stack_names, guests, root):
+    def ensure_stacks(self, jwt, stack_names, guests, root, redeploy=False):
         if not jwt:
             print("Komodo Core did not accept the admin login, so the stacks were not configured.")
             return
@@ -295,9 +295,16 @@ class KomodoClient:
             if result != "ok":
                 print(f"Could not configure Komodo stack {stack_name}. {result}")
                 continue
-            self._deploy_stack(jwt, stack_name)
+            self._deploy_stack(jwt, stack_name, redeploy=redeploy)
 
-    def _deploy_stack(self, jwt, stack_name):
+    def _deploy_stack(self, jwt, stack_name, redeploy=False):
+        if redeploy:
+            print(f"Redeploying Komodo stack {stack_name}.")
+            result = self._request("POST", "/execute/DeployStack", {"stack": stack_name}, jwt)
+            failure = _call_failure(result)
+            if failure:
+                print(f"Could not deploy Komodo stack {stack_name}. {failure}")
+            return
         print(f"Deploying Komodo stack {stack_name}.")
         result = self._request(
             "POST",
