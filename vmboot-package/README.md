@@ -26,14 +26,20 @@ make lint
 
 The host is `https://stratum-registry-macbook.<tailnet>.ts.net`. Docker only accepts a registry at the host root, so an image is named `stratum-registry-macbook.<tailnet>.ts.net/stratum-platform/vmboot:<version>`.
 
-`vmboot_source` chooses where a guest gets this package. `registry` makes every guest except the registry itself pull `vmboot_registry_image`. The registry guest pulls `vmboot_image` from GHCR, because it cannot pull from itself before it is running. `mount` builds the image from the synced `vmboot-package/` tree. `ghcr` pulls `vmboot_image`. The tag has to match the version in `pyproject.toml`.
+`vmboot_source` chooses where a guest gets this package. `registry` makes every guest except the registry itself pull `vmboot_registry_image`, which is `vmboot:latest` on the lab registry. The registry guest pulls `vmboot_image` from GHCR, because it cannot pull from itself before it is running. That GHCR tag stays pinned to the version in `pyproject.toml`. `mount` builds the image from the synced `vmboot-package/` tree. `ghcr` pulls `vmboot_image`.
 
 ```bash
 vmboot host publish python
+vmboot host publish python stratum-package
 vmboot host publish image
+vmboot host publish image hello
+vmboot host release uat-macbook
+vmboot host refresh uat-macbook
 ```
 
-`publish python` reads that version, builds the wheel, and uploads it over Vagrant SSH. `publish image` needs a local Docker engine (start OrbStack when `docker info` fails), builds `linux/amd64`, and pushes it. Both refuse when that version is already on the registry. The image command prints the `vmboot_registry_image` pin.
+`[[python]]` and `[[images]]` in `vm/inventory.toml` name what those commands build. One publish run stamps every artifact `<pyproject version>.dev<UTC>`, for example `0.1.6.dev20261128130512`. The stamp is written into a copy under `build/stage/<package>/`, and the checkout's `pyproject.toml` stays as it is. Wheels go to `/srv/stratum-packages/<package>/`. Images are pushed as that dev tag and as `:latest`. `vmboot` is built from its staged copy. `hello` is built from `web/hello` with `PACKAGE_VERSION` set to the `stratum-package` dev version and `AZURE_INDEX_URL` set to the lab index. A version already on the registry is published again. `publish image` needs a local Docker engine. Start OrbStack when `docker info` fails. With no name, `publish python` and `publish image` build every inventory entry.
+
+`vmboot host release <vm>` starts the admin and registry VMs when they are stopped, publishes every Python package and image, mirrors `bento/ubuntu-24.04` and packages `stratum/base` when those catalogs are missing, packages `stratum/<vm>`, updates that box when it is already installed on this machine, and creates the VM. `vmboot host refresh <vm>` starts the same two guests, publishes `stratum-package` and the images that depend on it, and tells Komodo to redeploy stacks on that guest so it pulls `:latest`. Refresh fails when that VM has not been created.
 
 ```bash
 vmboot host box mirror-base
@@ -41,6 +47,6 @@ vmboot host box package base
 vmboot host box package uat-macbook
 ```
 
-Run `mirror-base`, then `package base`, then `package <vm>`; `package` refuses when the parent box is not on the registry. `mirror-base` republishes the pinned `bento/ubuntu-24.04` box at `box_version`. `package base` builds `stratum/base` in `vm/builder`: that box plus `vm/shared/bootstrap.sh`. `package <vm>` builds `stratum/<vm>` from `stratum/base` plus `docker compose pull` for that guest. Admin also pulls the hub profile. The builder is destroyed after `vagrant package`. It does not receive secrets, Tailscale state, or the GHCR token. Layer versions are `YYYY.MMDD.N`, taken from the catalog already on the registry. The parent version recorded in the catalog is `box_version` for the base layer and the newest `stratum/base` version for a VM. Promotion is a manual edit: bump `box_version` for the UAT VM in `vm/inventory.toml`.
+Run `mirror-base`, then `package base`, then `package <vm>`; `package` refuses when the parent box is not on the registry. `mirror-base` republishes the pinned `bento/ubuntu-24.04` box at `box_version`. `package base` builds `stratum/base` in `vm/builder`: that box plus `vm/shared/bootstrap.sh`. `package <vm>` builds `stratum/<vm>` from `stratum/base` plus `docker compose pull` for that guest. Admin also pulls the hub profile. The builder is destroyed after `vagrant package`. It does not receive secrets, Tailscale state, or the GHCR token. Layer versions are `YYYY.MMDD.N`, taken from the catalog already on the registry. The parent version recorded in the catalog is `box_version` for the base layer and the newest `stratum/base` version for a VM. `stratum/*` guests leave `box_version` unset and float to the newest catalog version. `release` points an already installed box at `<boxes_url>/<box>/catalog.json` and then runs `vagrant box update`. Vagrant stores that URL on the first install, so the rewrite is what makes the update fetch the lab catalog.
 
-Other guests set `box_url` to `<boxes_url>/<box>/catalog.json`, and `boxes_url` is `<registry_url>/boxes`. A VM can set `box` in `vm/inventory.toml` to boot from `stratum/base` or `stratum/<vm>` instead of the lab box. Leave `box_version` empty to float to the latest catalog version. The registry guest itself keeps the public box name. Deleting `registry-macbook` deletes the boxes, packages, and images on its disk.
+Other guests set `box_url` to `<boxes_url>/<box>/catalog.json`, and `boxes_url` is `<registry_url>/boxes`. A VM can set `box` in `vm/inventory.toml` to boot from `stratum/base` or `stratum/<vm>` instead of the lab box. The registry guest itself keeps the public box name. Deleting `registry-macbook` deletes the boxes, packages, and images on its disk.

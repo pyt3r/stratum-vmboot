@@ -202,6 +202,44 @@ def test_sync_stacks_can_target_one_server(tmp_path):
     assert transport.creates == ["hello-dev-macbook"]
 
 
+def test_sync_stacks_redeploy_uses_deploy_stack(tmp_path):
+    paths = guest_paths(tmp_path, "admin-macbook")
+    _stack_list(paths)
+
+    class Transport:
+        def __init__(self):
+            self.urls = []
+
+        def request(self, method, url, body, headers):
+            self.urls.append(url)
+            if url.endswith("/auth/login/LoginLocalUser"):
+                return '{"jwt":"token"}'
+            if url.endswith("/read/ListServers"):
+                return '[{"name":"stratum-uat-macbook","id":"s1"}]'
+            if url.endswith("/read/ListStacks"):
+                return "[]"
+            if url.endswith("/write/CreateStack"):
+                return '{"name":"hello"}'
+            if "DeployStack" in url:
+                return '{"success":true}'
+            return "{}"
+
+    transport = Transport()
+    assert (
+        sync_guest_stacks(
+            paths,
+            FakeRunner(),
+            transport=transport,
+            attempts=1,
+            server="stratum-uat-macbook",
+            redeploy=True,
+        )
+        == 0
+    )
+    deploys = [url.rsplit("/", 1)[-1] for url in transport.urls if "Deploy" in url]
+    assert deploys == ["DeployStack"]
+
+
 def test_sync_stacks_ignores_an_unknown_server(tmp_path, capsys):
     paths = guest_paths(tmp_path, "admin-macbook")
     _stack_list(paths)

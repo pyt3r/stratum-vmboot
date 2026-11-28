@@ -81,10 +81,10 @@ class Scripted:
         return "{}"
 
 
-def _ensure(routes, guests):
+def _ensure(routes, guests, redeploy=False):
     transport = Scripted(routes)
     client = KomodoClient(transport, "ghcr.io", "pyt3r", attempts=1)
-    client.ensure_stacks("jwt", ["hello"], guests, "/etc/komodo/stacks")
+    client.ensure_stacks("jwt", ["hello"], guests, "/etc/komodo/stacks", redeploy=redeploy)
     return transport
 
 
@@ -158,3 +158,17 @@ def test_ensure_stacks_falls_back_when_ifchanged_is_rejected():
         ["stratum-dev-macbook"],
     )
     assert [url.rsplit("/", 1)[-1] for url in _deploy_urls(failed)] == ["DeployStackIfChanged"]
+
+
+def test_ensure_stacks_redeploy_calls_deploy_stack():
+    transport = _ensure(
+        [
+            ("/read/ListServers", '[{"name":"stratum-dev-macbook","id":"s1"}]'),
+            ("/read/ListStacks", '[{"name":"hello-dev-macbook","id":"stack-1"}]'),
+            ("/write/UpdateStack", '{"name":"hello-dev-macbook"}'),
+            ("/execute/DeployStack", '{"success":true}'),
+        ],
+        ["stratum-dev-macbook"],
+        redeploy=True,
+    )
+    assert _deploy_urls(transport) == ["http://127.0.0.1:9120/execute/DeployStack"]

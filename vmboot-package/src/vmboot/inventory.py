@@ -56,6 +56,18 @@ class Host:
 
 
 @dataclass(frozen=True)
+class PythonPackage:
+    name: str
+
+
+@dataclass(frozen=True)
+class ImageBuild:
+    name: str
+    context: str
+    package: str
+
+
+@dataclass(frozen=True)
 class Vm:
     name: str
     role: str
@@ -80,6 +92,8 @@ class Inventory:
     lab: LabInfo
     hosts: dict
     vms: tuple
+    python: tuple
+    images: tuple
 
     def vm(self, name):
         for item in self.vms:
@@ -159,7 +173,46 @@ def load_inventory(path):
         raise VmbootError(f"core_vm {lab.core_vm} is not a VM.")
     if lab.registry_vm not in names:
         raise VmbootError(f"registry_vm {lab.registry_vm} is not a VM.")
-    return Inventory(lab=lab, hosts=hosts, vms=tuple(vms))
+    return Inventory(
+        lab=lab,
+        hosts=hosts,
+        vms=tuple(vms),
+        python=_load_python(data),
+        images=_load_images(data),
+    )
+
+
+def _load_named(data, key):
+    rows = []
+    seen = set()
+    for raw in data.get(key) or []:
+        try:
+            name = raw["name"]
+        except KeyError as exc:
+            raise VmbootError(f"inventory {key} is missing name.") from exc
+        if not name or name in seen:
+            raise VmbootError(f"Invalid {key} entry {name}.")
+        seen.add(name)
+        rows.append(raw)
+    return rows
+
+
+def _load_python(data):
+    return tuple(PythonPackage(name=raw["name"]) for raw in _load_named(data, "python"))
+
+
+def _load_images(data):
+    rows = []
+    for raw in _load_named(data, "images"):
+        try:
+            context = raw["context"]
+            package = raw["package"]
+        except KeyError as exc:
+            raise VmbootError(f"inventory images is missing {exc.args[0]}.") from exc
+        if not context or not package:
+            raise VmbootError(f"Image {raw['name']} needs a context and a package.")
+        rows.append(ImageBuild(name=raw["name"], context=context, package=package))
+    return tuple(rows)
 
 
 def machine_dir(root, name):

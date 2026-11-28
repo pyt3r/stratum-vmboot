@@ -152,7 +152,7 @@ class Lab:
     def delete_group(self, group):
         return self._simple_group("delete", group)
 
-    def sync_stacks(self, server=""):
+    def sync_stacks(self, server="", redeploy=False):
         admin = self.inventory.vm(self.inventory.lab.core_vm)
         if not self.is_local(admin):
             return 0
@@ -163,6 +163,8 @@ class Lab:
         command = "sudo vmboot guest sync-stacks"
         if server:
             command += " --server " + shlex.quote(server)
+        if redeploy:
+            command += " --redeploy"
         result = vg.ssh(command)
         if server and result.code != 0 and _guest_lacks_server_flag(result):
             print("The guest vmboot has no --server flag, so every stack server was synced.")

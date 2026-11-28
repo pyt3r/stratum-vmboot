@@ -9,6 +9,7 @@ from vmboot.guest.roles import GuestPaths, sync_guest_stacks, update_guest
 from vmboot.host.boxes import Boxes
 from vmboot.host.hook import install_tools, session_start
 from vmboot.host.ops import Lab
+from vmboot.host.pipeline import Pipeline
 from vmboot.host.publish import Publisher
 from vmboot.host.tasks import write_tasks
 from vmboot.inventory import find_root, load_inventory
@@ -59,8 +60,12 @@ def _build_parser():
         sub.add_argument("name")
     host_commands.add_parser("view")
     host_commands.add_parser("install-tools")
+    for name in ("release", "refresh"):
+        sub = host_commands.add_parser(name)
+        sub.add_argument("name")
     sync_host = host_commands.add_parser("sync-stacks")
     sync_host.add_argument("--server", default="")
+    sync_host.add_argument("--redeploy", action="store_true")
     hook = host_commands.add_parser("hook")
     hook.add_argument("hook_name")
     tasks = host_commands.add_parser("tasks")
@@ -68,8 +73,9 @@ def _build_parser():
     tasks.add_argument("--check", action="store_true")
     publish = host_commands.add_parser("publish")
     publish_commands = publish.add_subparsers(dest="publish_command", required=True)
-    publish_commands.add_parser("python")
-    publish_commands.add_parser("image")
+    for name in ("python", "image"):
+        sub = publish_commands.add_parser(name)
+        sub.add_argument("name", nargs="?")
     box = host_commands.add_parser("box")
     box_commands = box.add_subparsers(dest="box_command", required=True)
     box_commands.add_parser("mirror-base")
@@ -82,6 +88,7 @@ def _build_parser():
     update.add_argument("--vm", required=True)
     sync_guest = guest_commands.add_parser("sync-stacks")
     sync_guest.add_argument("--server", default="")
+    sync_guest.add_argument("--redeploy", action="store_true")
 
     internal = commands.add_parser("internal")
     internal_commands = internal.add_subparsers(dest="internal_command", required=True)
@@ -114,7 +121,7 @@ def _dispatch(args):
         runner = Runner()
         if args.guest_command == "update":
             return update_guest(paths, runner, expect_vm=args.vm)
-        return sync_guest_stacks(paths, runner, server=args.server)
+        return sync_guest_stacks(paths, runner, server=args.server, redeploy=args.redeploy)
     lab = _lab()
     command = args.host_command
     if command in {"create", "delete", "start", "stop", "update"}:
@@ -128,7 +135,11 @@ def _dispatch(args):
     if command == "install-tools":
         return install_tools(lab.runner)
     if command == "sync-stacks":
-        return lab.sync_stacks(server=args.server)
+        return lab.sync_stacks(server=args.server, redeploy=args.redeploy)
+    if command == "release":
+        return Pipeline(lab).release(args.name)
+    if command == "refresh":
+        return Pipeline(lab).refresh(args.name)
     if command == "hook":
         if args.hook_name != "session-start":
             raise VmbootError(f"Unknown hook {args.hook_name}.")
@@ -142,9 +153,9 @@ def _dispatch(args):
     if command == "publish":
         publisher = Publisher(lab)
         if args.publish_command == "python":
-            return publisher.python()
+            return publisher.python(args.name or "")
         if args.publish_command == "image":
-            return publisher.image()
+            return publisher.image(args.name or "")
         raise VmbootError(f"Unknown publish command {args.publish_command}.")
     if command == "box":
         boxes = Boxes(lab)

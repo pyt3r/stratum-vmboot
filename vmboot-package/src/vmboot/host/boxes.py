@@ -109,9 +109,12 @@ class Boxes:
         dest = self.lab.root / "build" / "boxes" / f"{name.replace('/', '-')}-{version}.box"
         self._build(env, dest)
         self.push(name, version, dest, f"{parent} {parent_version}")
-        if layer == "vm":
-            print(f"Bump box_version to {version} for {vm_name} in vm/inventory.toml to pin it.")
         return 0
+
+    def published(self, name):
+        _require_name(name)
+        catalog = self._read_catalog(self.lab.registry(), name)
+        return bool(_catalog_versions(catalog))
 
     def push(self, name, version, path, parent):
         _require_name(name)
