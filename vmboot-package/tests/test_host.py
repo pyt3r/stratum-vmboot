@@ -229,6 +229,11 @@ def test_mirror_base_repackages_and_uploads(tmp_path):
     assert "description" not in written
 
 
+def _builder_calls(runner, root):
+    builder = str(root / "vm" / "builder")
+    return [call for call in runner.calls if call["cwd"] == builder]
+
+
 def test_package_base_bumps_the_catalog_and_uploads(tmp_path):
     copy_tree(tmp_path)
     current = json.dumps(
@@ -238,7 +243,16 @@ def test_package_base_bumps_the_catalog_and_uploads(tmp_path):
             "versions": [{"version": "2026.1126.1", "providers": []}],
         }
     )
-    catalogs = {"/srv/stratum-boxes/stratum/base/catalog.json": current}
+    parent = json.dumps(
+        {
+            "name": "bento/ubuntu-24.04",
+            "versions": [{"version": "202510.26.0", "providers": []}],
+        }
+    )
+    catalogs = {
+        "/srv/stratum-boxes/stratum/base/catalog.json": current,
+        "/srv/stratum-boxes/bento/ubuntu-24.04/catalog.json": parent,
+    }
     runner = FakeRunner(_box_handler(catalogs))
     lab = Lab(tmp_path, runner=runner, platform="darwin")
     assert Boxes(lab, today=date(2026, 11, 26)).package("base") == 0
@@ -251,9 +265,13 @@ def test_package_base_bumps_the_catalog_and_uploads(tmp_path):
     assert packaged == [str(expected)]
     upload = next(call for call in runner.calls if call["args"][:2] == ["vagrant", "upload"])
     assert upload["args"][3].endswith("/stratum/base/2026.1126.2/virtualbox.box")
-    up = next(call for call in runner.calls if call["args"][:2] == ["vagrant", "up"])
+    builder = _builder_calls(runner, tmp_path)
+    assert [call["args"][1] for call in builder] == ["destroy", "up", "package", "destroy"]
+    for call in builder:
+        assert call["env"]["STRATUM_BUILD_PARENT"] == "bento/ubuntu-24.04"
+        assert call["env"]["STRATUM_BUILD_PARENT_VERSION"] == "202510.26.0"
+    up = next(call for call in builder if call["args"][:2] == ["vagrant", "up"])
     assert up["env"]["STRATUM_BUILD_LAYER"] == "base"
-    assert up["env"]["STRATUM_BUILD_PARENT"] == "bento/ubuntu-24.04"
     assert up["env"]["STRATUM_BUILD_HUB"] == "0"
     assert up["env"]["STRATUM_BUILD_PARENT_URL"].endswith("/bento/ubuntu-24.04/catalog.json")
     written = json.loads(catalogs["written"])
@@ -266,20 +284,46 @@ def test_package_base_bumps_the_catalog_and_uploads(tmp_path):
     assert provider["url"] == (
         "https://stratum-registry-macbook.labnet-01.ts.net/stratum/base/2026.1126.2/virtualbox.box"
     )
-    assert written["description"] == "Parent: bento/ubuntu-24.04"
+    assert written["description"] == "Parent: bento/ubuntu-24.04 202510.26.0"
     destroys = [call for call in runner.calls if call["args"][:2] == ["vagrant", "destroy"]]
     assert len(destroys) == 2
 
 
 def test_package_admin_pulls_the_hub_profile(tmp_path):
     copy_tree(tmp_path)
-    runner = FakeRunner(_box_handler({}))
+    parent = json.dumps(
+        {
+            "name": "stratum/base",
+            "versions": [
+                {"version": "2026.1126.2", "providers": []},
+                {"version": "2026.1126.10", "providers": []},
+                {"version": "2026.1126.1", "providers": []},
+            ],
+        }
+    )
+    catalogs = {"/srv/stratum-boxes/stratum/base/catalog.json": parent}
+    runner = FakeRunner(_box_handler(catalogs))
     lab = Lab(tmp_path, runner=runner, platform="darwin")
     assert Boxes(lab, today=date(2026, 11, 26)).package("vm", "admin-macbook") == 0
-    up = next(call for call in runner.calls if call["args"][:2] == ["vagrant", "up"])
+    builder = _builder_calls(runner, tmp_path)
+    assert [call["args"][1] for call in builder] == ["destroy", "up", "package", "destroy"]
+    for call in builder:
+        assert call["env"]["STRATUM_BUILD_PARENT"] == "stratum/base"
+        assert call["env"]["STRATUM_BUILD_PARENT_VERSION"] == "2026.1126.10"
+    up = next(call for call in builder if call["args"][:2] == ["vagrant", "up"])
     assert up["env"]["STRATUM_BUILD_LAYER"] == "vm"
     assert up["env"]["STRATUM_BUILD_HUB"] == "1"
-    assert up["env"]["STRATUM_BUILD_PARENT"] == "stratum/base"
+    written = json.loads(catalogs["written"])
+    assert written["description"] == "Parent: stratum/base 2026.1126.10"
+
+
+def test_package_refuses_when_the_parent_is_missing(tmp_path):
+    copy_tree(tmp_path)
+    runner = FakeRunner(_box_handler({}))
+    lab = Lab(tmp_path, runner=runner, platform="darwin")
+    with pytest.raises(VmbootError, match="Run vmboot host box package base first"):
+        Boxes(lab, today=date(2026, 11, 26)).package("vm", "uat-macbook")
+    assert not [call for call in runner.calls if call["args"][:2] == ["vagrant", "up"]]
 
 
 def test_package_refuses_a_stopped_registry(tmp_path):

@@ -75,3 +75,4 @@ def test_vagrantfiles_follow_the_inventory():
     assert 'lab("vmboot_image")' in common
     assert "box_url" in common
     assert "def self.builder" in common
+    assert "STRATUM_BUILD_PARENT_VERSION" in common
