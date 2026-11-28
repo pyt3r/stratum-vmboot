@@ -16,15 +16,19 @@ def parse_status(text):
 
 
 class Vagrant:
-    def __init__(self, runner, directory):
+    def __init__(self, runner, directory, env=None):
         self.runner = runner
         self.directory = str(Path(directory))
+        self.env = env
 
     def _run(self, args, *, input=None, check=True, env=None):
         merged = None
-        if env is not None:
+        if self.env is not None or env is not None:
             merged = os.environ.copy()
-            merged.update(env)
+            if self.env is not None:
+                merged.update(self.env)
+            if env is not None:
+                merged.update(env)
         return self.runner.run(args, cwd=self.directory, input=input, check=check, env=merged)
 
     def status(self):

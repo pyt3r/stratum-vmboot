@@ -33,6 +33,24 @@ def _require_version(version):
         raise VmbootError(f"Invalid box version {version}.")
 
 
+def _version_key(version):
+    parts = []
+    for part in version.split("."):
+        if part.isdigit():
+            parts.append((0, int(part)))
+        else:
+            parts.append((1, part))
+    return parts
+
+
+def _catalog_versions(catalog):
+    return [
+        str(item.get("version"))
+        for item in catalog.get("versions") or []
+        if item.get("version")
+    ]
+
+
 class Boxes:
     def __init__(self, lab, *, today=None):
         self.lab = lab
@@ -79,17 +97,20 @@ class Boxes:
         else:
             raise VmbootError(f"Unknown layer {layer}.")
         _require_name(name)
-        version = self._next_version(self._read_catalog(self._registry(), name))
+        registry = self._registry()
+        version = self._next_version(self._read_catalog(registry, name))
+        parent_version = self._parent_version(layer, self._read_catalog(registry, parent))
         print(f"Packaging {name} {version}.")
         env = {
             "STRATUM_BUILD_PARENT": parent,
             "STRATUM_BUILD_PARENT_URL": f"{lab.registry_url}/{parent}/catalog.json",
+            "STRATUM_BUILD_PARENT_VERSION": parent_version,
             "STRATUM_BUILD_LAYER": build_layer,
             "STRATUM_BUILD_HUB": "1" if hub else "0",
         }
         dest = self.lab.root / "build" / "boxes" / f"{name.replace('/', '-')}-{version}.box"
         self._build(env, dest)
-        self.push(name, version, dest, parent)
+        self.push(name, version, dest, f"{parent} {parent_version}")
         return 0
 
     def push(self, name, version, path, parent):
@@ -178,13 +199,26 @@ class Boxes:
                 best = max(best, int(suffix))
         return f"{prefix}{best + 1}"
 
+    def _parent_version(self, layer, catalog):
+        versions = _catalog_versions(catalog)
+        if not versions:
+            if layer == "base":
+                command = "vmboot host box mirror-base"
+            else:
+                command = "vmboot host box package base"
+            parent = catalog.get("name") or "parent"
+            raise VmbootError(f"{parent} is not on the registry. Run {command} first.")
+        if layer == "base":
+            return self.lab.inventory.lab.box_version
+        return max(versions, key=_version_key)
+
     def _build(self, env, output):
         output = Path(output)
         output.parent.mkdir(parents=True, exist_ok=True)
-        builder = Vagrant(self.lab.runner, self.lab.root / "vm" / "builder")
+        builder = Vagrant(self.lab.runner, self.lab.root / "vm" / "builder", env=env)
         builder.destroy()
         try:
-            builder.up(env=env)
+            builder.up()
             builder.package(output)
             if not output.is_file():
                 raise VmbootError(f"vagrant package did not write {output}.")
