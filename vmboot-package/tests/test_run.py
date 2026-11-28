@@ -1,4 +1,6 @@
-from vmboot.run import Result
+import sys
+
+from vmboot.run import Result, Runner
 
 
 def test_detail_keeps_stdout_when_stderr_is_also_set():
@@ -9,3 +11,11 @@ def test_detail_keeps_stdout_when_stderr_is_also_set():
 
 def test_detail_uses_the_fallback_when_both_streams_are_empty():
     assert Result(1, "", "").detail("vagrant failed") == "vagrant failed"
+
+
+def test_stream_prints_as_the_command_runs(capfd):
+    result = Runner().run([sys.executable, "-c", "print('box-download')"], stream=True)
+    assert result.code == 0
+    assert result.out == ""
+    assert result.err == ""
+    assert "box-download" in capfd.readouterr().out

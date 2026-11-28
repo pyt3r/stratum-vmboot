@@ -92,6 +92,23 @@ def api_ok(obj, expect, domain):
     return "bad"
 
 
+def _endpoint_missing(obj):
+    if not isinstance(obj, dict):
+        return True
+    if not obj.get("error"):
+        return False
+    text = error_text(obj).lower()
+    return "not found" in text or "unknown" in text
+
+
+def _call_failure(obj):
+    if not isinstance(obj, dict):
+        return "bad"
+    if obj.get("error"):
+        return error_text(obj)
+    return ""
+
+
 def count_of(obj):
     obj = unwrap(obj)
     if isinstance(obj, list):
@@ -277,6 +294,22 @@ class KomodoClient:
             result = api_ok(self._request("POST", path, body, jwt), "name", self.domain)
             if result != "ok":
                 print(f"Could not configure Komodo stack {stack_name}. {result}")
+                continue
+            self._deploy_stack(jwt, stack_name)
+
+    def _deploy_stack(self, jwt, stack_name):
+        print(f"Deploying Komodo stack {stack_name}.")
+        result = self._request(
+            "POST",
+            "/execute/DeployStackIfChanged",
+            {"stack": stack_name},
+            jwt,
+        )
+        if _endpoint_missing(result):
+            result = self._request("POST", "/execute/DeployStack", {"stack": stack_name}, jwt)
+        failure = _call_failure(result)
+        if failure:
+            print(f"Could not deploy Komodo stack {stack_name}. {failure}")
 
 
 class DockerNetworkTransport:

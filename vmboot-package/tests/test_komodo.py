@@ -1,4 +1,7 @@
+import json
+
 from vmboot.guest.komodo import (
+    KomodoClient,
     api_ok,
     count_of,
     jwt_from,
@@ -63,3 +66,95 @@ def test_stack_plan_uses_the_hostname_suffix():
     )
     assert updated["id"] == "id-1"
     assert "name" not in updated
+
+
+class Scripted:
+    def __init__(self, routes):
+        self.routes = routes
+        self.calls = []
+
+    def request(self, method, url, body, headers):
+        self.calls.append((url, json.loads(body) if body else None))
+        for suffix, payload in self.routes:
+            if url.endswith(suffix):
+                return payload
+        return "{}"
+
+
+def _ensure(routes, guests):
+    transport = Scripted(routes)
+    client = KomodoClient(transport, "ghcr.io", "pyt3r", attempts=1)
+    client.ensure_stacks("jwt", ["hello"], guests, "/etc/komodo/stacks")
+    return transport
+
+
+def _deploy_urls(transport):
+    return [url for url, _body in transport.calls if "/execute/Deploy" in url]
+
+
+def test_ensure_stacks_deploys_after_create_or_update():
+    created = _ensure(
+        [
+            ("/read/ListServers", '[{"name":"stratum-dev-macbook","id":"s1"}]'),
+            ("/read/ListStacks", "[]"),
+            ("/write/CreateStack", '{"name":"hello-dev-macbook"}'),
+            ("/execute/DeployStackIfChanged", '{"success":true}'),
+        ],
+        ["stratum-dev-macbook"],
+    )
+    assert _deploy_urls(created) == ["http://127.0.0.1:9120/execute/DeployStackIfChanged"]
+    assert created.calls[-1][1] == {"stack": "hello-dev-macbook"}
+    updated = _ensure(
+        [
+            ("/read/ListServers", '[{"name":"stratum-dev-macbook","id":"s1"}]'),
+            ("/read/ListStacks", '[{"name":"hello-dev-macbook","id":"stack-1"}]'),
+            ("/write/UpdateStack", '{"name":"hello-dev-macbook"}'),
+            ("/execute/DeployStackIfChanged", '{"success":true}'),
+        ],
+        ["stratum-dev-macbook"],
+    )
+    assert any(url.endswith("/write/UpdateStack") for url, _body in updated.calls)
+    assert _deploy_urls(updated) == ["http://127.0.0.1:9120/execute/DeployStackIfChanged"]
+
+
+def test_ensure_stacks_does_not_deploy_a_missing_server():
+    transport = _ensure(
+        [
+            ("/read/ListServers", '[{"name":"stratum-dev-macbook","id":"s1"}]'),
+            ("/read/ListStacks", "[]"),
+            ("/write/CreateStack", '{"name":"hello-dev-macbook"}'),
+            ("/execute/DeployStackIfChanged", '{"success":true}'),
+        ],
+        ["stratum-dev-macbook", "stratum-uat-macbook"],
+    )
+    deployed = [
+        body["stack"] for url, body in transport.calls if url.endswith("DeployStackIfChanged")
+    ]
+    assert deployed == ["hello-dev-macbook"]
+
+
+def test_ensure_stacks_falls_back_when_ifchanged_is_rejected():
+    rejected = _ensure(
+        [
+            ("/read/ListServers", '[{"name":"stratum-dev-macbook","id":"s1"}]'),
+            ("/read/ListStacks", "[]"),
+            ("/write/CreateStack", '{"name":"hello-dev-macbook"}'),
+            ("/execute/DeployStackIfChanged", '{"error":"not found"}'),
+            ("/execute/DeployStack", '{"success":true}'),
+        ],
+        ["stratum-dev-macbook"],
+    )
+    assert [url.rsplit("/", 1)[-1] for url in _deploy_urls(rejected)] == [
+        "DeployStackIfChanged",
+        "DeployStack",
+    ]
+    failed = _ensure(
+        [
+            ("/read/ListServers", '[{"name":"stratum-dev-macbook","id":"s1"}]'),
+            ("/read/ListStacks", "[]"),
+            ("/write/CreateStack", '{"name":"hello-dev-macbook"}'),
+            ("/execute/DeployStackIfChanged", '{"error":"compose failed"}'),
+        ],
+        ["stratum-dev-macbook"],
+    )
+    assert [url.rsplit("/", 1)[-1] for url in _deploy_urls(failed)] == ["DeployStackIfChanged"]
