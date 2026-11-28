@@ -37,7 +37,7 @@ def copy_tree(tmp_path):
     shutil.copytree(ROOT / "vm" / "secrets-template", vm / "secrets-template")
     inventory = load_inventory(vm / "inventory.toml")
     for item in inventory.vms:
-        (vm / item.name).mkdir(parents=True)
+        (vm / "machines" / item.name).mkdir(parents=True)
     return inventory
 
 

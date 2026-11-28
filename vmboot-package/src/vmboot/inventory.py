@@ -44,6 +44,7 @@ class Vm:
     sync: str
     urls: tuple = ()
     box: str = ""
+    box_version: str = ""
 
     @property
     def hostname(self):
@@ -119,6 +120,7 @@ def load_inventory(path):
             sync=raw["sync"],
             urls=tuple(raw.get("urls") or ()),
             box=raw.get("box") or "",
+            box_version=raw.get("box_version") or "",
         )
         if vm.role not in ROLES:
             raise VmbootError(f"{vm.name} has unknown role {vm.role}.")
@@ -135,6 +137,10 @@ def load_inventory(path):
     if lab.registry_vm not in names:
         raise VmbootError(f"registry_vm {lab.registry_vm} is not a VM.")
     return Inventory(lab=lab, hosts=hosts, vms=tuple(vms))
+
+
+def machine_dir(root, name):
+    return Path(root) / "vm" / "machines" / name
 
 
 def find_root(start=None):
