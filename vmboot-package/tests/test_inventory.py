@@ -67,7 +67,7 @@ def test_registry_is_a_catalog_and_not_a_stack_server():
 def test_vagrantfiles_follow_the_inventory():
     inv = inventory()
     for vm in inv.vms:
-        text = (ROOT / "vm" / vm.name / "Vagrantfile").read_text()
+        text = (ROOT / "vm" / "machines" / vm.name / "Vagrantfile").read_text()
         assert f'name: "{vm.name}"' in text
         assert f"sync: :{vm.sync}" in text
     common = (ROOT / "vm" / "shared" / "common.rb").read_text()
@@ -76,3 +76,18 @@ def test_vagrantfiles_follow_the_inventory():
     assert "box_url" in common
     assert "def self.builder" in common
     assert "STRATUM_BUILD_PARENT_VERSION" in common
+    assert "def self.guest_dir" in common
+    assert "def self.bootstrap_path" in common
+    assert "def self.vm_field" in common
+    dev = inv.vm("dev-macbook")
+    assert dev.box == "stratum/dev-macbook"
+    assert dev.box_version == ""
+    uat = inv.vm("uat-macbook")
+    assert uat.box == "stratum/uat-macbook"
+    assert uat.box_version == "2026.1128.1"
+    desktop = inv.vm("uat-desktop")
+    assert desktop.box == "stratum/uat-desktop"
+    assert desktop.box_version == "2026.1128.1"
+    assert inv.vm("registry-macbook").box == ""
+    assert inv.vm("registry-macbook").box_version == ""
+    assert inv.vm("admin-macbook").box_version == ""

@@ -111,6 +111,10 @@ class Boxes:
         dest = self.lab.root / "build" / "boxes" / f"{name.replace('/', '-')}-{version}.box"
         self._build(env, dest)
         self.push(name, version, dest, f"{parent} {parent_version}")
+        if layer == "vm":
+            print(
+                f"Bump box_version to {version} for {vm_name} in vm/inventory.toml to pin it."
+            )
         return 0
 
     def push(self, name, version, path, parent):

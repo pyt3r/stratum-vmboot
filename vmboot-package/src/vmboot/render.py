@@ -1,8 +1,7 @@
 """Rendered guest env. vm.env is not hand-edited."""
 
-from pathlib import Path
-
 from vmboot.envfile import dump
+from vmboot.inventory import machine_dir
 
 
 def render_vm_env(inventory, vm):
@@ -46,7 +45,7 @@ def render_bootstrap_env(inventory):
 
 
 def write_generated(root, inventory, vm):
-    dest = Path(root) / "vm" / vm.name / ".generated"
+    dest = machine_dir(root, vm.name) / ".generated"
     dest.mkdir(parents=True, exist_ok=True)
     (dest / "vm.env").write_text(render_vm_env(inventory, vm))
     (dest / "bootstrap.env").write_text(render_bootstrap_env(inventory))

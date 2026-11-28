@@ -9,7 +9,7 @@ from vmboot.envfile import load, upsert
 from vmboot.errors import VmbootError
 from vmboot.host.remote import run_remote
 from vmboot.host.vagrant import Vagrant
-from vmboot.inventory import load_inventory
+from vmboot.inventory import load_inventory, machine_dir
 from vmboot.render import write_generated
 from vmboot.run import Runner
 from vmboot.secrets import prepare
@@ -50,7 +50,7 @@ class Lab:
         return current is not None and vm.host == current.name
 
     def vagrant_for(self, vm):
-        return Vagrant(self.runner, self.root / "vm" / vm.name)
+        return Vagrant(self.runner, machine_dir(self.root, vm.name))
 
     def prepare(self, vm):
         prepare(self.root, self.inventory.lab.core_vm)
@@ -156,7 +156,7 @@ class Lab:
         vm = self.inventory.vm(name)
         argv = self.open_argv(name)
         if self.is_local(vm):
-            os.chdir(self.root / "vm" / vm.name)
+            os.chdir(machine_dir(self.root, vm.name))
         os.execvp(argv[0], argv)
 
     def open_browser(self, name):
@@ -319,7 +319,7 @@ class Lab:
             )
 
     def _remote_vm_dir(self, host, vm):
-        return self.root.__class__(host.repo) / "vm" / vm.name
+        return machine_dir(self.root.__class__(host.repo), vm.name)
 
     def _remote(self, vm, args, key):
         return self._remote_host(self.inventory.hosts[vm.host], args, key)
