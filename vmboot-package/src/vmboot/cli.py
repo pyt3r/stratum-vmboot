@@ -9,6 +9,7 @@ from vmboot.guest.roles import GuestPaths, sync_guest_stacks, update_guest
 from vmboot.host.boxes import Boxes
 from vmboot.host.hook import install_tools, session_start
 from vmboot.host.ops import Lab
+from vmboot.host.publish import Publisher
 from vmboot.host.tasks import write_tasks
 from vmboot.inventory import find_root, load_inventory
 from vmboot.run import Runner
@@ -65,6 +66,10 @@ def _build_parser():
     tasks = host_commands.add_parser("tasks")
     tasks.add_argument("tasks_command")
     tasks.add_argument("--check", action="store_true")
+    publish = host_commands.add_parser("publish")
+    publish_commands = publish.add_subparsers(dest="publish_command", required=True)
+    publish_commands.add_parser("python")
+    publish_commands.add_parser("image")
     box = host_commands.add_parser("box")
     box_commands = box.add_subparsers(dest="box_command", required=True)
     box_commands.add_parser("mirror-base")
@@ -134,6 +139,13 @@ def _dispatch(args):
         root = find_root()
         write_tasks(root, load_inventory(root / "vm" / "inventory.toml"), check=args.check)
         return 0
+    if command == "publish":
+        publisher = Publisher(lab)
+        if args.publish_command == "python":
+            return publisher.python()
+        if args.publish_command == "image":
+            return publisher.image()
+        raise VmbootError(f"Unknown publish command {args.publish_command}.")
     if command == "box":
         boxes = Boxes(lab)
         if args.box_command == "mirror-base":

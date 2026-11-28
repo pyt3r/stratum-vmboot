@@ -33,11 +33,12 @@ def render_vm_env(inventory, vm):
     return dump(values)
 
 
-def render_bootstrap_env(inventory):
+def render_bootstrap_env(inventory, vm):
+    source, image = inventory.lab.vmboot_for(vm)
     return dump(
         {
-            "VMBOOT_SOURCE": inventory.lab.vmboot_source,
-            "VMBOOT_IMAGE": inventory.lab.vmboot_image,
+            "VMBOOT_SOURCE": source,
+            "VMBOOT_IMAGE": image,
             "GHCR_DOMAIN": inventory.lab.ghcr_domain,
             "GHCR_USER": inventory.lab.ghcr_user,
         }
@@ -48,5 +49,5 @@ def write_generated(root, inventory, vm):
     dest = machine_dir(root, vm.name) / ".generated"
     dest.mkdir(parents=True, exist_ok=True)
     (dest / "vm.env").write_text(render_vm_env(inventory, vm))
-    (dest / "bootstrap.env").write_text(render_bootstrap_env(inventory))
+    (dest / "bootstrap.env").write_text(render_bootstrap_env(inventory, vm))
     return dest

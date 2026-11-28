@@ -45,6 +45,20 @@ def render_tasks(inventory):
                 _presentation(),
             )
         )
+    tasks.append(
+        _task(
+            "Package & Push vmboot Python",
+            ["host", "publish", "python"],
+            _presentation(),
+        )
+    )
+    tasks.append(
+        _task(
+            "Package & Push vmboot Image",
+            ["host", "publish", "image"],
+            _presentation(),
+        )
+    )
     for vm in inventory.vms:
         tasks.append(_task(f"Create VM {vm.name}", ["host", "create", vm.name], _presentation()))
         tasks.append(_task(f"Delete VM {vm.name}", ["host", "delete", vm.name], _presentation()))

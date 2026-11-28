@@ -1,8 +1,9 @@
 """Remove stale Tailscale nodes so a guest can keep its hostname.
 
 Tailscale appends -1, -2, or -N when that hostname is already on the tailnet.
-Create deletes every matching node, including one that is still connected, before
-the guest joins. Update deletes only offline matches and renames a -N node back.
+Delete removes every matching node, including one that is still connected.
+Create runs that delete first. After the guest joins, create and update remove
+only offline matches and rename a connected -N node back.
 """
 
 import json

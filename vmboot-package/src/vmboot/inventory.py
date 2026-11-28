@@ -15,6 +15,7 @@ class LabInfo:
     tailnet: str
     vmboot_image: str
     vmboot_source: str
+    vmboot_registry_image: str
     box: str
     box_version: str
     ghcr_domain: str
@@ -23,8 +24,27 @@ class LabInfo:
     registry_vm: str
 
     @property
+    def registry_host(self):
+        return f"stratum-{self.registry_vm}.{self.tailnet}.ts.net"
+
+    @property
     def registry_url(self):
-        return f"https://stratum-{self.registry_vm}.{self.tailnet}.ts.net"
+        return f"https://{self.registry_host}"
+
+    @property
+    def boxes_url(self):
+        return f"{self.registry_url}/boxes"
+
+    @property
+    def pypi_url(self):
+        return f"{self.registry_url}/pypi/simple/"
+
+    def vmboot_for(self, vm):
+        if self.vmboot_source == "registry" and vm.name == self.registry_vm:
+            return "ghcr", self.vmboot_image
+        if self.vmboot_source == "registry":
+            return "registry", self.vmboot_registry_image
+        return self.vmboot_source, self.vmboot_image
 
 
 @dataclass(frozen=True)
@@ -91,6 +111,7 @@ def load_inventory(path):
             tailnet=raw_lab["tailnet"],
             vmboot_image=raw_lab["vmboot_image"],
             vmboot_source=raw_lab["vmboot_source"],
+            vmboot_registry_image=raw_lab.get("vmboot_registry_image") or "",
             box=raw_lab["box"],
             box_version=raw_lab["box_version"],
             ghcr_domain=raw_lab["ghcr_domain"],
@@ -100,8 +121,10 @@ def load_inventory(path):
         )
     except KeyError as exc:
         raise VmbootError(f"inventory lab is missing {exc.args[0]}.") from exc
-    if lab.vmboot_source not in {"ghcr", "mount"}:
-        raise VmbootError("vmboot_source must be ghcr or mount.")
+    if lab.vmboot_source not in {"ghcr", "mount", "registry"}:
+        raise VmbootError("vmboot_source must be ghcr, mount, or registry.")
+    if lab.vmboot_source == "registry" and not lab.vmboot_registry_image:
+        raise VmbootError("vmboot_registry_image is required when vmboot_source is registry.")
     hosts = {}
     for name, raw in (data.get("hosts") or {}).items():
         hosts[name] = Host(

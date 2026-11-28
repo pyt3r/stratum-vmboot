@@ -68,6 +68,15 @@ class Lab:
     def vagrant_for(self, vm):
         return Vagrant(self.runner, machine_dir(self.root, vm.name))
 
+    def registry(self):
+        vm = self.inventory.vm(self.inventory.lab.registry_vm)
+        if not self.is_local(vm):
+            raise VmbootError(f"{vm.name} is not on this machine.")
+        vg = self.vagrant_for(vm)
+        if vg.status() != "running":
+            raise VmbootError(f"{vm.name} is not running. Run Start VM {vm.name}.")
+        return vg
+
     def prepare(self, vm):
         prepare(self.root, self.inventory.lab.core_vm)
         write_generated(self.root, self.inventory, vm)
@@ -76,12 +85,9 @@ class Lab:
         vm = self.inventory.vm(name)
         if not self.is_local(vm):
             return self._remote_action(vm, "create", onboarding_key, sync)
+        self.delete(name)
         self.prepare(vm)
         vg = self.vagrant_for(vm)
-        if vg.status() != "not_created":
-            print(f"Deleting existing {vm.name}.")
-            vg.destroy()
-        self._tailnet(vm, drop_connected=True)
         print(f"Creating {vm.name}.")
         vg.up(provision_with="bootstrap")
         if vm.sync == "copy":
@@ -254,9 +260,10 @@ class Lab:
         if action == "delete":
             if status == "not_created":
                 print(f"{vm.name} does not exist.")
-                return 0
-            print(f"Deleting {vm.name}.")
-            vg.destroy()
+            else:
+                print(f"Deleting {vm.name}.")
+                vg.destroy()
+            self._tailnet(vm, drop_connected=True)
             return 0
         if status == "not_created":
             raise VmbootError(f"{vm.name} does not exist. Run Create VM {vm.name}.")

@@ -1,3 +1,3 @@
 """Host and guest control for the Stratum lab VMs."""
 
-__version__ = "0.1.2"
+__version__ = "0.1.3"

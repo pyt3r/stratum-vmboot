@@ -12,6 +12,7 @@ from vmboot.errors import VmbootError
 from vmboot.host.boxes import Boxes
 from vmboot.host.hook import session_start
 from vmboot.host.ops import Lab, ordered
+from vmboot.host.publish import Publisher
 from vmboot.host.remote import remote_args
 from vmboot.host.tailnet import Tailnet, client_id_from
 from vmboot.host.tasks import tasks_text
@@ -226,6 +227,10 @@ def test_tasks_file_matches_the_inventory():
     assert "Package & Push Base" in text
     assert "Package & Push VM uat-macbook" in text
     assert "Package & Push VM registry-macbook" not in text
+    assert "Package & Push vmboot Python" in text
+    assert "Package & Push vmboot Image" in text
+    assert "host publish python" in text
+    assert "host publish image" in text
 
 
 def _box_handler(catalogs):
@@ -319,7 +324,7 @@ def test_package_base_bumps_the_catalog_and_uploads(tmp_path):
     up = next(call for call in builder if call["args"][:2] == ["vagrant", "up"])
     assert up["env"]["STRATUM_BUILD_LAYER"] == "base"
     assert up["env"]["STRATUM_BUILD_HUB"] == "0"
-    assert up["env"]["STRATUM_BUILD_PARENT_URL"].endswith("/bento/ubuntu-24.04/catalog.json")
+    assert "/boxes/bento/ubuntu-24.04/catalog.json" in up["env"]["STRATUM_BUILD_PARENT_URL"]
     written = json.loads(catalogs["written"])
     assert [item["version"] for item in written["versions"]] == ["2026.1126.1", "2026.1126.2"]
     provider = written["versions"][-1]["providers"][0]
@@ -328,7 +333,8 @@ def test_package_base_bumps_the_catalog_and_uploads(tmp_path):
     assert provider["checksum_type"] == "sha256"
     assert provider["checksum"] == hashlib.sha256(b"boxed").hexdigest()
     assert provider["url"] == (
-        "https://stratum-registry-macbook.labnet-01.ts.net/stratum/base/2026.1126.2/virtualbox.box"
+        "https://stratum-registry-macbook.labnet-01.ts.net"
+        "/boxes/stratum/base/2026.1126.2/virtualbox.box"
     )
     assert written["description"] == "Parent: bento/ubuntu-24.04 202510.26.0"
     destroys = [call for call in runner.calls if call["args"][:2] == ["vagrant", "destroy"]]
@@ -391,6 +397,39 @@ class RecordingTailnet:
 def _states(cwd, mapping):
     name = Path(cwd).name if cwd else ""
     return status(mapping.get(name, "not_created"))
+
+
+def test_delete_removes_a_tailscale_node_when_the_guest_is_gone(tmp_path):
+    copy_tree(tmp_path)
+    tailnet = RecordingTailnet()
+    runner = FakeRunner(lambda args, _input, _cwd: status("not_created"))
+    lab = Lab(tmp_path, runner=runner, platform="darwin", tailnet=tailnet)
+    assert lab.delete("uat-macbook") == 0
+    assert tailnet.calls == [{"vm": "uat-macbook", "tailnet": "labnet-01", "drop_connected": True}]
+    assert not [call for call in runner.calls if call["args"][:2] == ["vagrant", "destroy"]]
+
+
+def test_delete_destroys_the_guest_before_its_tailscale_node(tmp_path):
+    copy_tree(tmp_path)
+    order = []
+    tailnet = RecordingTailnet()
+
+    def handler(args, _input, cwd):
+        if args[:2] == ["vagrant", "destroy"]:
+            order.append("destroy")
+        if args[:3] == ["vagrant", "status", "--machine-readable"]:
+            return _states(cwd, {"uat-macbook": "poweroff"})
+        return Result(0, "", "")
+
+    def cleanup(*args, **kwargs):
+        order.append(("tailnet", kwargs["drop_connected"]))
+        return RecordingTailnet.cleanup(tailnet, *args, **kwargs)
+
+    tailnet.cleanup = cleanup
+    runner = FakeRunner(handler)
+    lab = Lab(tmp_path, runner=runner, platform="darwin", tailnet=tailnet)
+    assert lab.delete("uat-macbook") == 0
+    assert order == ["destroy", ("tailnet", True)]
 
 
 def test_create_replaces_an_existing_guest_before_it_joins(tmp_path):
@@ -633,6 +672,107 @@ def test_cleanup_api_error_does_not_raise(tmp_path):
         raise urllib.error.URLError("down")
 
     Tailnet(opener=explode).cleanup(tmp_path, vm, "labnet-01", drop_connected=True)
+
+
+def _package_project(root, version="0.1.3"):
+    package = root / "vmboot-package"
+    package.mkdir()
+    (package / "pyproject.toml").write_text(
+        f'[project]\nname = "vmboot-package"\nversion = "{version}"\n'
+    )
+
+
+def test_publish_python_refuses_an_existing_version(tmp_path):
+    copy_tree(tmp_path)
+    _package_project(tmp_path)
+
+    def handler(args, _input, _cwd):
+        if args[:3] == ["vagrant", "status", "--machine-readable"]:
+            return status("running")
+        if args[:3] == ["vagrant", "ssh", "-c"] and "find " in args[3]:
+            return Result(0, "vmboot_package-0.1.3-py3-none-any.whl\n", "")
+        return Result(0, "", "")
+
+    runner = FakeRunner(handler)
+    with pytest.raises(VmbootError, match="already on the registry"):
+        Publisher(Lab(tmp_path, runner=runner, platform="darwin")).python()
+    assert not [call for call in runner.calls if call["args"][:2] == ["uv", "build"]]
+
+
+def test_publish_python_builds_and_uploads(tmp_path, capsys):
+    copy_tree(tmp_path)
+    _package_project(tmp_path)
+
+    def handler(args, _input, _cwd):
+        if args[:2] == ["uv", "build"]:
+            out = Path(args[args.index("--out-dir") + 1])
+            out.mkdir(parents=True, exist_ok=True)
+            (out / "vmboot_package-0.1.3-py3-none-any.whl").write_bytes(b"wheel")
+            (out / "vmboot_package-0.1.3.tar.gz").write_bytes(b"sdist")
+            return Result(0, "", "")
+        if args[:3] == ["vagrant", "status", "--machine-readable"]:
+            return status("running")
+        return Result(0, "", "")
+
+    runner = FakeRunner(handler)
+    assert Publisher(Lab(tmp_path, runner=runner, platform="darwin")).python() == 0
+    build = next(call for call in runner.calls if call["args"][:2] == ["uv", "build"])
+    assert build["cwd"] == tmp_path
+    uploads = [
+        call["args"][3] for call in runner.calls if call["args"][:2] == ["vagrant", "upload"]
+    ]
+    assert uploads == [
+        "/srv/stratum-packages/vmboot-package/vmboot_package-0.1.3-py3-none-any.whl",
+        "/srv/stratum-packages/vmboot-package/vmboot_package-0.1.3.tar.gz",
+    ]
+    assert any("chmod -R a+rX" in call["args"][-1] for call in runner.calls)
+    assert "Published vmboot-package 0.1.3." in capsys.readouterr().out
+
+
+def test_publish_image_asks_for_orbstack(tmp_path):
+    copy_tree(tmp_path)
+    _package_project(tmp_path)
+    runner = FakeRunner(lambda *_args: Result(1, "", "cannot connect"))
+    with pytest.raises(VmbootError, match="Start OrbStack"):
+        Publisher(Lab(tmp_path, runner=runner, platform="darwin")).image()
+
+
+def test_publish_image_refuses_an_existing_tag(tmp_path):
+    copy_tree(tmp_path)
+    _package_project(tmp_path)
+
+    def handler(args, _input, _cwd):
+        if args[:2] == ["curl", "-fsI"]:
+            return Result(0, "", "")
+        return Result(0, "", "")
+
+    runner = FakeRunner(handler)
+    with pytest.raises(VmbootError, match="already on the registry"):
+        Publisher(Lab(tmp_path, runner=runner, platform="darwin")).image()
+    head = next(call for call in runner.calls if call["args"][0] == "curl")
+    assert head["args"][-1].endswith("/v2/stratum-platform/vmboot/manifests/0.1.3")
+    assert not [call for call in runner.calls if call["args"][:2] == ["docker", "build"]]
+
+
+def test_publish_image_builds_and_pushes(tmp_path, capsys):
+    copy_tree(tmp_path)
+    _package_project(tmp_path)
+
+    def handler(args, _input, _cwd):
+        if args[:2] == ["curl", "-fsI"]:
+            return Result(1, "", "404")
+        return Result(0, "", "")
+
+    runner = FakeRunner(handler)
+    assert Publisher(Lab(tmp_path, runner=runner, platform="darwin")).image() == 0
+    build = next(call for call in runner.calls if call["args"][:2] == ["docker", "build"])
+    assert build["args"][build["args"].index("--platform") + 1] == "linux/amd64"
+    tag = "stratum-registry-macbook.labnet-01.ts.net/stratum-platform/vmboot:0.1.3"
+    assert build["args"][build["args"].index("-t") + 1] == tag
+    assert build["args"][-1] == str(tmp_path / "vmboot-package")
+    push = next(call for call in runner.calls if call["args"][:2] == ["docker", "push"])
+    assert push["args"][2] == tag
+    assert f'vmboot_registry_image = "{tag}"' in capsys.readouterr().out
 
 
 def test_cleanup_without_a_client_secret_does_not_call_the_api(tmp_path):
