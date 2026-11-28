@@ -1,6 +1,8 @@
 import tomllib
 from pathlib import Path
 
+import pytest
+from vmboot.errors import VmbootError
 from vmboot.inventory import load_inventory
 from vmboot.render import render_bootstrap_env, render_vm_env
 
@@ -16,7 +18,8 @@ def test_image_tag_matches_package_version():
     version = pyproject["project"]["version"]
     lab = inventory().lab
     assert lab.vmboot_image.endswith(f":{version}")
-    assert lab.vmboot_source == "ghcr"
+    assert lab.vmboot_registry_image.endswith(f":{version}")
+    assert lab.vmboot_source == "registry"
 
 
 def test_admin_env_uses_vm_hostnames():
@@ -40,16 +43,30 @@ def test_dev_env_dials_admin_on_the_tailnet():
 
 
 def test_bootstrap_env_carries_the_image():
-    text = render_bootstrap_env(inventory())
-    assert "VMBOOT_SOURCE=ghcr" in text
-    assert "VMBOOT_IMAGE=ghcr.io/pyt3r/stratum-platform/vmboot:0.1.2" in text
-    assert "GHCR_USER=pyt3r" in text
+    inv = inventory()
+    registry = render_bootstrap_env(inv, inv.vm("registry-macbook"))
+    assert "VMBOOT_SOURCE=ghcr" in registry
+    assert "VMBOOT_IMAGE=ghcr.io/pyt3r/stratum-platform/vmboot:0.1.3" in registry
+    assert "GHCR_USER=pyt3r" in registry
+    dev = render_bootstrap_env(inv, inv.vm("dev-macbook"))
+    assert "VMBOOT_SOURCE=registry" in dev
+    assert (
+        "VMBOOT_IMAGE=stratum-registry-macbook.labnet-01.ts.net/stratum-platform/vmboot:0.1.3"
+        in dev
+    )
 
 
 def test_registry_is_a_catalog_and_not_a_stack_server():
     inv = inventory()
     assert inv.lab.registry_vm == "registry-macbook"
+    assert inv.lab.registry_host == "stratum-registry-macbook.labnet-01.ts.net"
     assert inv.lab.registry_url == "https://stratum-registry-macbook.labnet-01.ts.net"
+    assert inv.lab.boxes_url == "https://stratum-registry-macbook.labnet-01.ts.net/boxes"
+    assert inv.lab.pypi_url == "https://stratum-registry-macbook.labnet-01.ts.net/pypi/simple/"
+    source, image = inv.lab.vmboot_for(inv.vm("registry-macbook"))
+    assert (source, image) == ("ghcr", inv.lab.vmboot_image)
+    source, image = inv.lab.vmboot_for(inv.vm("dev-macbook"))
+    assert (source, image) == ("registry", inv.lab.vmboot_registry_image)
     assert inv.vm("registry-macbook").role == "registry"
     admin = render_vm_env(inv, inv.vm("admin-macbook"))
     for line in admin.splitlines():
@@ -74,6 +91,9 @@ def test_vagrantfiles_follow_the_inventory():
     assert 'lab("box")' in common
     assert 'lab("vmboot_image")' in common
     assert "box_url" in common
+    assert "/boxes/" in common
+    assert "natdnshostresolver1" in common
+    assert "def self.vmboot_for" in common
     assert "def self.builder" in common
     assert "STRATUM_BUILD_PARENT_VERSION" in common
     assert "def self.guest_dir" in common
@@ -91,3 +111,31 @@ def test_vagrantfiles_follow_the_inventory():
     assert inv.vm("registry-macbook").box == ""
     assert inv.vm("registry-macbook").box_version == ""
     assert inv.vm("admin-macbook").box_version == ""
+
+
+def _rewritten(tmp_path, **replacements):
+    lines = []
+    for line in (ROOT / "vm" / "inventory.toml").read_text().splitlines():
+        key = line.split("=", 1)[0].strip()
+        if key in replacements:
+            value = replacements[key]
+            if value is None:
+                continue
+            line = f'{key} = "{value}"'
+        lines.append(line)
+    path = tmp_path / "inventory.toml"
+    path.write_text("\n".join(lines) + "\n")
+    return path
+
+
+def test_registry_source_requires_the_registry_image(tmp_path):
+    path = _rewritten(tmp_path, vmboot_registry_image=None)
+    with pytest.raises(VmbootError, match="vmboot_registry_image"):
+        load_inventory(path)
+
+
+def test_ghcr_source_does_not_need_a_registry_image(tmp_path):
+    path = _rewritten(tmp_path, vmboot_source="ghcr", vmboot_registry_image=None)
+    lab = load_inventory(path).lab
+    assert lab.vmboot_source == "ghcr"
+    assert lab.vmboot_registry_image == ""

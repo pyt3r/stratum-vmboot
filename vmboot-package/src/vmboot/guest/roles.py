@@ -151,7 +151,10 @@ def _onboarding_for_periphery(paths, runner, image):
     return ""
 
 
-def _ensure_box_store(runner, image):
+STORES = ("/srv/stratum-boxes", "/srv/stratum-packages", "/srv/stratum-images")
+
+
+def _ensure_stores(runner, image):
     if not image:
         raise VmbootError("VMBOOT_IMAGE is empty.")
     result = runner.run(
@@ -165,12 +168,12 @@ def _ensure_box_store(runner, image):
             "mkdir",
             image,
             "-p",
-            "/srv/stratum-boxes",
+            *STORES,
         ],
         check=False,
     )
     if result.code != 0:
-        raise VmbootError(result.detail("Could not create /srv/stratum-boxes."))
+        raise VmbootError(result.detail("Could not create the registry stores."))
 
 
 def _guests(vm_env):
@@ -240,8 +243,20 @@ def update_guest(paths, runner, *, expect_vm="", transport=None, sleep=None, att
             "Paste a reusable key that includes that tag, then run this again."
         )
     if role == "registry":
-        _ensure_box_store(runner, image)
-        stack.run(["--profile", "registry", "up", "-d", "boxes"])
+        _ensure_stores(runner, image)
+        stack.run(
+            [
+                "--profile",
+                "registry",
+                "up",
+                "-d",
+                "--force-recreate",
+                "--no-deps",
+                "boxes",
+                "pypi",
+                "images",
+            ]
+        )
     listed = stack.run(["ps"], check=False)
     if listed.out:
         print(listed.out, end="" if listed.out.endswith("\n") else "\n")

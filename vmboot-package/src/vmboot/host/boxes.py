@@ -58,7 +58,7 @@ class Boxes:
         lab = self.lab.inventory.lab
         _require_name(lab.box)
         _require_version(lab.box_version)
-        self._registry()
+        self.lab.registry()
         out_dir = self.lab.root / "build" / "boxes"
         out_dir.mkdir(parents=True, exist_ok=True)
         packaged = out_dir / "package.box"
@@ -95,13 +95,13 @@ class Boxes:
         else:
             raise VmbootError(f"Unknown layer {layer}.")
         _require_name(name)
-        registry = self._registry()
+        registry = self.lab.registry()
         version = self._next_version(self._read_catalog(registry, name))
         parent_version = self._parent_version(layer, self._read_catalog(registry, parent))
         print(f"Packaging {name} {version}.")
         env = {
             "STRATUM_BUILD_PARENT": parent,
-            "STRATUM_BUILD_PARENT_URL": f"{lab.registry_url}/{parent}/catalog.json",
+            "STRATUM_BUILD_PARENT_URL": f"{lab.boxes_url}/{parent}/catalog.json",
             "STRATUM_BUILD_PARENT_VERSION": parent_version,
             "STRATUM_BUILD_LAYER": build_layer,
             "STRATUM_BUILD_HUB": "1" if hub else "0",
@@ -119,7 +119,7 @@ class Boxes:
         path = Path(path)
         if not path.is_file():
             raise VmbootError(f"Missing {path}.")
-        vg = self._registry()
+        vg = self.lab.registry()
         remote_dir = f"/srv/stratum-boxes/{name}/{version}"
         quoted_dir = shlex.quote(remote_dir)
         made = vg.ssh(
@@ -135,7 +135,7 @@ class Boxes:
             catalog["description"] = f"Parent: {parent}"
         provider = {
             "name": "virtualbox",
-            "url": f"{self.lab.inventory.lab.registry_url}/{name}/{version}/virtualbox.box",
+            "url": f"{self.lab.inventory.lab.boxes_url}/{name}/{version}/virtualbox.box",
             "checksum_type": "sha256",
             "checksum": _sha256(path),
             "architecture": "amd64",
@@ -162,15 +162,6 @@ class Boxes:
             raise VmbootError(opened.detail(f"Could not publish {name}."))
         print(f"Published {name} {version}.")
         return 0
-
-    def _registry(self):
-        vm = self.lab.inventory.vm(self.lab.inventory.lab.registry_vm)
-        if not self.lab.is_local(vm):
-            raise VmbootError(f"{vm.name} is not on this machine.")
-        vg = self.lab.vagrant_for(vm)
-        if vg.status() != "running":
-            raise VmbootError(f"{vm.name} is not running. Run Start VM {vm.name}.")
-        return vg
 
     def _read_catalog(self, vg, name):
         path = f"/srv/stratum-boxes/{name}/catalog.json"

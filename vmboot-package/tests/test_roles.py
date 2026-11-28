@@ -127,12 +127,16 @@ def test_registry_update_starts_the_box_server(tmp_path, monkeypatch):
         if call["args"][:2] == ["docker", "run"] and "/srv/stratum-boxes" in call["args"]
     ]
     assert store and store[0]["args"][store[0]["args"].index("--entrypoint") + 1] == "mkdir"
+    assert "/srv/stratum-packages" in store[0]["args"]
+    assert "/srv/stratum-images" in store[0]["args"]
     registry = [
         call
         for call in runner.calls
         if "--profile" in call["args"] and "registry" in call["args"] and "boxes" in call["args"]
     ]
     assert registry
+    assert "--force-recreate" in registry[0]["args"]
+    assert registry[0]["args"][-3:] == ["boxes", "pypi", "images"]
     assert any(call["args"][-1] == "periphery" for call in runner.calls)
 
 
