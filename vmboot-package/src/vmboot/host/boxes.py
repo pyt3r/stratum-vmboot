@@ -45,9 +45,7 @@ def _version_key(version):
 
 def _catalog_versions(catalog):
     return [
-        str(item.get("version"))
-        for item in catalog.get("versions") or []
-        if item.get("version")
+        str(item.get("version")) for item in catalog.get("versions") or [] if item.get("version")
     ]
 
 
@@ -112,9 +110,7 @@ class Boxes:
         self._build(env, dest)
         self.push(name, version, dest, f"{parent} {parent_version}")
         if layer == "vm":
-            print(
-                f"Bump box_version to {version} for {vm_name} in vm/inventory.toml to pin it."
-            )
+            print(f"Bump box_version to {version} for {vm_name} in vm/inventory.toml to pin it.")
         return 0
 
     def push(self, name, version, path, parent):

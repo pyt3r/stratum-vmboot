@@ -58,7 +58,8 @@ def _build_parser():
         sub.add_argument("name")
     host_commands.add_parser("view")
     host_commands.add_parser("install-tools")
-    host_commands.add_parser("sync-stacks")
+    sync_host = host_commands.add_parser("sync-stacks")
+    sync_host.add_argument("--server", default="")
     hook = host_commands.add_parser("hook")
     hook.add_argument("hook_name")
     tasks = host_commands.add_parser("tasks")
@@ -74,7 +75,8 @@ def _build_parser():
     guest_commands = guest.add_subparsers(dest="guest_command", required=True)
     update = guest_commands.add_parser("update")
     update.add_argument("--vm", required=True)
-    guest_commands.add_parser("sync-stacks")
+    sync_guest = guest_commands.add_parser("sync-stacks")
+    sync_guest.add_argument("--server", default="")
 
     internal = commands.add_parser("internal")
     internal_commands = internal.add_subparsers(dest="internal_command", required=True)
@@ -107,7 +109,7 @@ def _dispatch(args):
         runner = Runner()
         if args.guest_command == "update":
             return update_guest(paths, runner, expect_vm=args.vm)
-        return sync_guest_stacks(paths, runner)
+        return sync_guest_stacks(paths, runner, server=args.server)
     lab = _lab()
     command = args.host_command
     if command in {"create", "delete", "start", "stop", "update"}:
@@ -121,7 +123,7 @@ def _dispatch(args):
     if command == "install-tools":
         return install_tools(lab.runner)
     if command == "sync-stacks":
-        return lab.sync_stacks()
+        return lab.sync_stacks(server=args.server)
     if command == "hook":
         if args.hook_name != "session-start":
             raise VmbootError(f"Unknown hook {args.hook_name}.")

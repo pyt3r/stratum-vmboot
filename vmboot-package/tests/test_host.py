@@ -1,15 +1,19 @@
 import hashlib
 import json
 import shutil
+import urllib.error
 from datetime import date
 from pathlib import Path
+from urllib.parse import parse_qs
 
 import pytest
+from vmboot.cli import _build_parser
 from vmboot.errors import VmbootError
 from vmboot.host.boxes import Boxes
 from vmboot.host.hook import session_start
 from vmboot.host.ops import Lab, ordered
 from vmboot.host.remote import remote_args
+from vmboot.host.tailnet import Tailnet, client_id_from
 from vmboot.host.tasks import tasks_text
 from vmboot.inventory import load_inventory
 from vmboot.run import Result
@@ -22,8 +26,10 @@ class FakeRunner:
         self.calls = []
         self.handler = handler
 
-    def run(self, args, *, input=None, cwd=None, env=None, check=False):
-        self.calls.append({"args": list(args), "input": input, "cwd": cwd, "env": env})
+    def run(self, args, *, input=None, cwd=None, env=None, check=False, stream=False):
+        self.calls.append(
+            {"args": list(args), "input": input, "cwd": cwd, "env": env, "stream": stream}
+        )
         result = self.handler(list(args), input, cwd)
         if check and result.code != 0:
             raise VmbootError(result.err or result.out or "failed")
@@ -71,6 +77,7 @@ def test_create_group_brings_admin_up_before_the_others(tmp_path):
     assert rsynced == ["admin-macbook", "registry-macbook", "uat-macbook"]
     syncs = [call for call in runner.calls if "sync-stacks" in call["args"][-1]]
     assert len(syncs) == 1
+    assert "--server" not in syncs[0]["args"][-1]
 
 
 def test_stop_group_halts_admin_last(tmp_path):
@@ -115,8 +122,10 @@ def test_desktop_group_refuses_when_admin_is_off_the_tailnet(tmp_path):
 def test_update_refuses_a_missing_vm(tmp_path):
     copy_tree(tmp_path)
     runner = FakeRunner(lambda *_args: status("not_created"))
+    tailnet = RecordingTailnet()
     with pytest.raises(VmbootError, match="does not exist"):
-        Lab(tmp_path, runner=runner, platform="darwin").update("dev-macbook")
+        Lab(tmp_path, runner=runner, platform="darwin", tailnet=tailnet).update("dev-macbook")
+    assert tailnet.calls == []
 
 
 def test_remote_command_quotes_the_repo():
@@ -158,6 +167,43 @@ def test_session_start_starts_a_stopped_admin_and_does_not_create(tmp_path):
     runner.calls.clear()
     assert session_start(lab, finder) == 0
     assert not [call for call in runner.calls if call["args"][:2] == ["vagrant", "up"]]
+
+
+def test_create_and_delete_stream_vagrant_output(tmp_path):
+    copy_tree(tmp_path)
+    phase = {"delete": False}
+
+    def handler(args, _input, cwd):
+        if args[:3] == ["vagrant", "status", "--machine-readable"]:
+            name = Path(cwd).name if cwd else ""
+            if name == "admin-macbook":
+                return status("running")
+            if phase["delete"]:
+                return status("poweroff")
+            return status("not_created")
+        return Result(0, "", "")
+
+    runner = FakeRunner(handler)
+    lab = Lab(tmp_path, runner=runner, platform="darwin", tailnet=RecordingTailnet())
+    assert lab.create("uat-macbook") == 0
+    create = [call for call in runner.calls if call["args"][0] == "vagrant"]
+    assert [(call["args"][1], call["stream"]) for call in create] == [
+        ("status", False),
+        ("up", True),
+        ("rsync", True),
+        ("provision", True),
+        ("status", False),
+        ("ssh", False),
+    ]
+    assert "--server stratum-uat-macbook" in create[-1]["args"][-1]
+    runner.calls.clear()
+    phase["delete"] = True
+    assert lab.delete("uat-macbook") == 0
+    delete = [call for call in runner.calls if call["args"][0] == "vagrant"]
+    assert [(call["args"][1], call["stream"]) for call in delete] == [
+        ("status", False),
+        ("destroy", True),
+    ]
 
 
 def test_session_start_on_the_desktop_does_not_start_admin(tmp_path):
@@ -332,3 +378,266 @@ def test_package_refuses_a_stopped_registry(tmp_path):
     lab = Lab(tmp_path, runner=runner, platform="darwin")
     with pytest.raises(VmbootError, match="not running"):
         Boxes(lab).package("base")
+
+
+class RecordingTailnet:
+    def __init__(self):
+        self.calls = []
+
+    def cleanup(self, root, vm, tailnet, *, drop_connected=False):
+        self.calls.append({"vm": vm.name, "tailnet": tailnet, "drop_connected": drop_connected})
+
+
+def _states(cwd, mapping):
+    name = Path(cwd).name if cwd else ""
+    return status(mapping.get(name, "not_created"))
+
+
+def test_create_replaces_an_existing_guest_before_it_joins(tmp_path):
+    copy_tree(tmp_path)
+    order = []
+    tailnet = RecordingTailnet()
+
+    def handler(args, _input, cwd):
+        if args[:2] == ["vagrant", "destroy"]:
+            order.append("destroy")
+        elif args[:2] == ["vagrant", "up"]:
+            order.append("up")
+        elif args[:2] == ["vagrant", "provision"]:
+            order.append("provision")
+        if args[:3] == ["vagrant", "status", "--machine-readable"]:
+            return _states(cwd, {"uat-macbook": "poweroff", "admin-macbook": "running"})
+        return Result(0, "", "")
+
+    real_cleanup = tailnet.cleanup
+
+    def cleanup(*args, **kwargs):
+        order.append(("tailnet", kwargs["drop_connected"]))
+        return real_cleanup(*args, **kwargs)
+
+    tailnet.cleanup = cleanup
+    runner = FakeRunner(handler)
+    lab = Lab(tmp_path, runner=runner, platform="darwin", tailnet=tailnet)
+    assert lab.create("uat-macbook") == 0
+    assert order == ["destroy", ("tailnet", True), "up", "provision", ("tailnet", False)]
+    assert tailnet.calls[0]["tailnet"] == "labnet-01"
+    sync = [call for call in runner.calls if "sync-stacks" in call["args"][-1]]
+    assert len(sync) == 1
+    assert "--server stratum-uat-macbook" in sync[0]["args"][-1]
+
+
+def test_update_reclaims_the_hostname_and_syncs_that_server(tmp_path):
+    copy_tree(tmp_path)
+    tailnet = RecordingTailnet()
+
+    def handler(args, _input, cwd):
+        if args[:3] == ["vagrant", "status", "--machine-readable"]:
+            return _states(cwd, {"dev-macbook": "poweroff", "admin-macbook": "running"})
+        return Result(0, "", "")
+
+    runner = FakeRunner(handler)
+    lab = Lab(tmp_path, runner=runner, platform="darwin", tailnet=tailnet)
+    assert lab.update("dev-macbook") == 0
+    assert tailnet.calls == [
+        {"vm": "dev-macbook", "tailnet": "labnet-01", "drop_connected": False}
+    ]
+    assert not [call for call in runner.calls if call["args"][:2] == ["vagrant", "destroy"]]
+    sync = [call for call in runner.calls if "sync-stacks" in call["args"][-1]]
+    assert len(sync) == 1
+    assert "--server stratum-dev-macbook" in sync[0]["args"][-1]
+
+
+def test_registry_create_does_not_sync_stacks(tmp_path):
+    copy_tree(tmp_path)
+    tailnet = RecordingTailnet()
+    runner = FakeRunner(lambda args, _input, _cwd: status("not_created"))
+    lab = Lab(tmp_path, runner=runner, platform="darwin", tailnet=tailnet)
+    assert lab.create("registry-macbook") == 0
+    assert [call["drop_connected"] for call in tailnet.calls] == [True, False]
+    assert not [call for call in runner.calls if "sync-stacks" in call["args"][-1]]
+
+
+def test_remote_create_syncs_stacks_on_this_machine(tmp_path):
+    copy_tree(tmp_path)
+
+    def handler(args, _input, _cwd):
+        if args[0] == "tailscale":
+            return Result(0, "stratum-admin-macbook active\n", "")
+        if args[:3] == ["vagrant", "status", "--machine-readable"]:
+            return status("running")
+        return Result(0, "", "")
+
+    runner = FakeRunner(handler)
+    tailnet = RecordingTailnet()
+    lab = Lab(tmp_path, runner=runner, platform="darwin", tailnet=tailnet)
+    assert lab.create("uat-desktop") == 0
+    assert tailnet.calls == []
+    remote = [call for call in runner.calls if call["args"][0] == "ssh"]
+    assert "create uat-desktop" in remote[0]["args"][-1]
+    sync = [call for call in runner.calls if "sync-stacks" in call["args"][-1]]
+    assert len(sync) == 1
+    assert "--server stratum-uat-desktop" in sync[0]["args"][-1]
+
+
+def test_sync_stacks_falls_back_when_the_guest_has_no_server_flag(tmp_path):
+    copy_tree(tmp_path)
+
+    def handler(args, _input, _cwd):
+        if args[:3] == ["vagrant", "status", "--machine-readable"]:
+            return status("running")
+        if args[:3] == ["vagrant", "ssh", "-c"] and "--server" in args[3]:
+            return Result(2, "", "unrecognized arguments: --server stratum-uat-macbook")
+        return Result(0, "", "")
+
+    runner = FakeRunner(handler)
+    lab = Lab(tmp_path, runner=runner, platform="darwin")
+    assert lab.sync_stacks(server="stratum-uat-macbook") == 0
+    ssh = [call["args"][3] for call in runner.calls if call["args"][:3] == ["vagrant", "ssh", "-c"]]
+    assert ssh == [
+        "sudo vmboot guest sync-stacks --server stratum-uat-macbook",
+        "sudo vmboot guest sync-stacks",
+    ]
+
+
+def test_sync_stacks_parsers_accept_a_server():
+    guest = _build_parser().parse_args(["guest", "sync-stacks", "--server", "stratum-uat-macbook"])
+    host = _build_parser().parse_args(["host", "sync-stacks", "--server", "stratum-uat-macbook"])
+    assert guest.server == "stratum-uat-macbook"
+    assert host.server == "stratum-uat-macbook"
+
+
+def test_client_id_is_the_middle_segment():
+    assert client_id_from("tskey-client-k123-secret") == "k123"
+    assert client_id_from("tskey-auth-abc") == ""
+    assert client_id_from("tskey-client-k123") == ""
+
+
+class _Response:
+    def __init__(self, payload):
+        self.payload = payload
+
+    def read(self):
+        if self.payload is None:
+            return b""
+        return json.dumps(self.payload).encode()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args):
+        return False
+
+
+class FakeTailscale:
+    def __init__(self, devices):
+        self.devices = devices
+        self.calls = []
+
+    def __call__(self, request):
+        body = request.data.decode() if request.data else ""
+        self.calls.append((request.method, request.full_url, body))
+        if request.full_url.endswith("/oauth/token"):
+            return _Response({"access_token": "token"})
+        if request.full_url.endswith("/devices"):
+            return _Response({"devices": self.devices})
+        return _Response({})
+
+
+def _secret(tmp_path, text):
+    path = tmp_path / "secrets" / "vms" / "uat-macbook"
+    path.mkdir(parents=True)
+    (path / "tailscale.env").write_text(text)
+
+
+def _uat_devices():
+    hostname = "stratum-uat-macbook"
+    tailnet = "labnet-01"
+    return [
+        {
+            "id": "offline",
+            "hostname": hostname,
+            "name": f"{hostname}.{tailnet}.ts.net",
+            "connectedToControl": False,
+        },
+        {
+            "id": "numbered",
+            "hostname": f"{hostname}-2",
+            "name": f"{hostname}-2.{tailnet}.ts.net",
+            "connectedToControl": False,
+        },
+        {
+            "id": "suffix",
+            "hostname": hostname,
+            "name": f"{hostname}-1.{tailnet}.ts.net",
+            "connectedToControl": True,
+        },
+        {
+            "id": "other",
+            "hostname": "stratum-dev-macbook",
+            "name": f"stratum-dev-macbook.{tailnet}.ts.net",
+            "connectedToControl": False,
+        },
+    ]
+
+
+def _tailnet_calls(api, method=None, suffix=""):
+    found = []
+    for call_method, url, body in api.calls:
+        if method and call_method != method:
+            continue
+        if suffix and not url.endswith(suffix):
+            continue
+        found.append((url, body))
+    return found
+
+
+def test_cleanup_deletes_offline_matches_and_renames_a_suffix(tmp_path):
+    copy_tree(tmp_path)
+    _secret(tmp_path, "TS_CLIENTID=override-id\nTS_AUTHKEY=tskey-client-k123-secret\n")
+    api = FakeTailscale(_uat_devices())
+    vm = load_inventory(tmp_path / "vm" / "inventory.toml").vm("uat-macbook")
+    Tailnet(opener=api).cleanup(tmp_path, vm, "labnet-01")
+    token = _tailnet_calls(api, suffix="/oauth/token")[0][1]
+    fields = parse_qs(token)
+    assert fields["client_id"] == ["override-id"]
+    assert fields["scope"] == ["devices:core"]
+    assert fields["tags"] == ["tag:stratum-uat"]
+    deleted = [url.rsplit("/", 1)[-1] for url, _body in _tailnet_calls(api, method="DELETE")]
+    assert deleted == ["offline", "numbered"]
+    renames = _tailnet_calls(api, suffix="/name")
+    assert len(renames) == 1
+    assert renames[0][0].endswith("/device/suffix/name")
+    assert json.loads(renames[0][1]) == {"name": "stratum-uat-macbook"}
+    assert not any(url.endswith("/device/other") for _method, url, _body in api.calls)
+
+
+def test_cleanup_drops_a_connected_node_before_create(tmp_path):
+    copy_tree(tmp_path)
+    _secret(tmp_path, "TS_AUTHKEY=tskey-client-k123-secret\n")
+    api = FakeTailscale(_uat_devices())
+    vm = load_inventory(tmp_path / "vm" / "inventory.toml").vm("uat-macbook")
+    Tailnet(opener=api).cleanup(tmp_path, vm, "labnet-01", drop_connected=True)
+    deleted = [url.rsplit("/", 1)[-1] for url, _body in _tailnet_calls(api, method="DELETE")]
+    assert deleted == ["offline", "numbered", "suffix"]
+    assert _tailnet_calls(api, suffix="/name") == []
+    token = parse_qs(_tailnet_calls(api, suffix="/oauth/token")[0][1])
+    assert token["client_id"] == ["k123"]
+
+
+def test_cleanup_api_error_does_not_raise(tmp_path):
+    copy_tree(tmp_path)
+    _secret(tmp_path, "TS_AUTHKEY=tskey-client-k123-secret\n")
+    vm = load_inventory(tmp_path / "vm" / "inventory.toml").vm("uat-macbook")
+
+    def explode(_request):
+        raise urllib.error.URLError("down")
+
+    Tailnet(opener=explode).cleanup(tmp_path, vm, "labnet-01", drop_connected=True)
+
+
+def test_cleanup_without_a_client_secret_does_not_call_the_api(tmp_path):
+    copy_tree(tmp_path)
+    called = []
+    vm = load_inventory(tmp_path / "vm" / "inventory.toml").vm("uat-macbook")
+    Tailnet(opener=lambda request: called.append(request)).cleanup(tmp_path, vm, "labnet-01")
+    assert called == []

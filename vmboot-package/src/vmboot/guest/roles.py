@@ -248,7 +248,7 @@ def update_guest(paths, runner, *, expect_vm="", transport=None, sleep=None, att
     return 0
 
 
-def sync_guest_stacks(paths, runner, *, transport=None, sleep=None, attempts=30):
+def sync_guest_stacks(paths, runner, *, transport=None, sleep=None, attempts=30, server=""):
     vm_env, _auth = _load_guest(paths)
     if vm_env.get("STRATUM_ROLE") != "admin":
         raise VmbootError("Komodo stack sync runs on the admin guest.")
@@ -264,6 +264,11 @@ def sync_guest_stacks(paths, runner, *, transport=None, sleep=None, attempts=30)
             "Komodo Core did not accept the admin login, so the stacks were not configured."
         )
     guests = _guests(vm_env)
+    if server:
+        guests = [item for item in guests if item == server]
+        if not guests:
+            print(f"{server} is not a Komodo stack server, so stacks were not synced.")
+            return 0
     client.wait_for_servers(jwt, guests)
     names = []
     for name, _relative in listed_stacks(paths.work):

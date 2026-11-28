@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 import pytest
@@ -146,6 +147,66 @@ def test_sync_stacks_is_admin_only(tmp_path):
     paths = guest_paths(tmp_path, "uat-macbook")
     with pytest.raises(VmbootError, match="admin guest"):
         sync_guest_stacks(paths, FakeRunner(), attempts=1)
+
+
+def _stack_list(paths):
+    (paths.secrets / "komodo.env").write_text("KOMODO_INIT_ADMIN_PASSWORD=pw\n")
+    stacks = paths.work / "stacks"
+    stacks.mkdir()
+    (stacks / "list").write_text("stacks/hello/compose.yaml\n")
+
+
+def test_sync_stacks_can_target_one_server(tmp_path):
+    paths = guest_paths(tmp_path, "admin-macbook")
+    _stack_list(paths)
+
+    class Transport:
+        def __init__(self):
+            self.creates = []
+
+        def request(self, method, url, body, headers):
+            if url.endswith("/auth/login/LoginLocalUser"):
+                return '{"jwt":"token"}'
+            if url.endswith("/read/ListServers"):
+                rows = [
+                    "stratum-dev-macbook",
+                    "stratum-uat-macbook",
+                    "stratum-uat-desktop",
+                ]
+                encoded = ",".join(f'{{"name":"{name}","id":"{name}"}}' for name in rows)
+                return f"[{encoded}]"
+            if url.endswith("/read/ListStacks"):
+                return "[]"
+            if url.endswith("/write/CreateStack"):
+                self.creates.append(json.loads(body)["name"])
+                return '{"name":"hello"}'
+            if "DeployStack" in url:
+                return '{"success":true}'
+            return "{}"
+
+    transport = Transport()
+    assert (
+        sync_guest_stacks(
+            paths,
+            FakeRunner(),
+            transport=transport,
+            attempts=1,
+            server="stratum-dev-macbook",
+        )
+        == 0
+    )
+    assert transport.creates == ["hello-dev-macbook"]
+
+
+def test_sync_stacks_ignores_an_unknown_server(tmp_path, capsys):
+    paths = guest_paths(tmp_path, "admin-macbook")
+    _stack_list(paths)
+    transport = FakeTransport()
+    assert (
+        sync_guest_stacks(paths, FakeRunner(), transport=transport, attempts=1, server="nope") == 0
+    )
+    assert "not a Komodo stack server" in capsys.readouterr().out
+    assert not any(url.endswith("CreateStack") for url in transport.urls)
 
 
 def test_wrong_vm_name_is_refused(tmp_path):

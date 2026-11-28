@@ -21,7 +21,7 @@ class Vagrant:
         self.directory = str(Path(directory))
         self.env = env
 
-    def _run(self, args, *, input=None, check=True, env=None):
+    def _run(self, args, *, input=None, check=True, env=None, stream=False):
         merged = None
         if self.env is not None or env is not None:
             merged = os.environ.copy()
@@ -29,7 +29,9 @@ class Vagrant:
                 merged.update(self.env)
             if env is not None:
                 merged.update(env)
-        return self.runner.run(args, cwd=self.directory, input=input, check=check, env=merged)
+        return self.runner.run(
+            args, cwd=self.directory, input=input, check=check, env=merged, stream=stream
+        )
 
     def status(self):
         result = self._run(["vagrant", "status", "--machine-readable"], check=False)
@@ -43,28 +45,28 @@ class Vagrant:
             args.append("--no-provision")
         elif provision_with:
             args.extend(["--provision-with", provision_with])
-        self._run(args, env=env)
+        self._run(args, env=env, stream=True)
 
     def halt(self):
-        self._run(["vagrant", "halt"])
+        self._run(["vagrant", "halt"], stream=True)
 
     def destroy(self):
-        self._run(["vagrant", "destroy", "-f"])
+        self._run(["vagrant", "destroy", "-f"], stream=True)
 
     def provision(self, name):
-        self._run(["vagrant", "provision", "--provision-with", name])
+        self._run(["vagrant", "provision", "--provision-with", name], stream=True)
 
     def rsync(self):
-        self._run(["vagrant", "rsync"])
+        self._run(["vagrant", "rsync"], stream=True)
 
     def ssh(self, command, *, input=None, check=False):
         return self._run(["vagrant", "ssh", "-c", command], input=input, check=check)
 
     def upload(self, source, destination):
-        self._run(["vagrant", "upload", str(source), destination])
+        self._run(["vagrant", "upload", str(source), destination], stream=True)
 
     def package(self, output):
-        self._run(["vagrant", "package", "--output", str(output)])
+        self._run(["vagrant", "package", "--output", str(output)], stream=True)
 
     def validate(self):
         self._run(["vagrant", "validate"])

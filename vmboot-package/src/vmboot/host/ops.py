@@ -8,6 +8,7 @@ from pathlib import Path
 from vmboot.envfile import load, upsert
 from vmboot.errors import VmbootError
 from vmboot.host.remote import run_remote
+from vmboot.host.tailnet import Tailnet
 from vmboot.host.vagrant import Vagrant
 from vmboot.inventory import load_inventory, machine_dir
 from vmboot.render import write_generated
@@ -26,6 +27,11 @@ IMAGE_SCRIPT = (
 )
 
 
+def _guest_lacks_server_flag(result):
+    text = f"{result.out}\n{result.err}"
+    return "unrecognized arguments" in text and "--server" in text
+
+
 def ordered(vms, action):
     forward = sorted(vms, key=lambda vm: (vm.role != "admin", vm.order))
     if action in FORWARD:
@@ -34,13 +40,23 @@ def ordered(vms, action):
 
 
 class Lab:
-    def __init__(self, root, runner=None, inventory=None, platform=None, sleep=None, opener=None):
+    def __init__(
+        self,
+        root,
+        runner=None,
+        inventory=None,
+        platform=None,
+        sleep=None,
+        opener=None,
+        tailnet=None,
+    ):
         self.root = Path(root)
         self.runner = runner or Runner()
         self.inventory = inventory or load_inventory(self.root / "vm" / "inventory.toml")
         self.platform = platform or sys.platform
         self.sleep = sleep or (lambda _seconds: None)
         self.opener = opener
+        self.tailnet = tailnet or Tailnet()
 
     def current_host(self):
         return self.inventory.host_for_platform(self.platform)
@@ -56,31 +72,32 @@ class Lab:
         prepare(self.root, self.inventory.lab.core_vm)
         write_generated(self.root, self.inventory, vm)
 
-    def create(self, name, *, onboarding_key=""):
+    def create(self, name, *, onboarding_key="", sync=True):
         vm = self.inventory.vm(name)
         if not self.is_local(vm):
-            self._preflight(vm.host)
-            relay = onboarding_key if vm.role != "admin" else ""
-            return self._remote(vm, ["create", vm.name], relay)
+            return self._remote_action(vm, "create", onboarding_key, sync)
         self.prepare(vm)
-        print(f"Creating {vm.name}.")
         vg = self.vagrant_for(vm)
+        if vg.status() != "not_created":
+            print(f"Deleting existing {vm.name}.")
+            vg.destroy()
+        self._tailnet(vm, drop_connected=True)
+        print(f"Creating {vm.name}.")
         vg.up(provision_with="bootstrap")
         if vm.sync == "copy":
             vg.rsync()
         self._upload_pat(vm, vg)
         self._stage_if_needed(vm, vg, onboarding_key)
         vg.provision("vmboot")
+        self._tailnet(vm, drop_connected=False)
         if vm.role == "admin":
             self._save_key(vm, vg)
-        return 0
+        return self._sync_one(vm, sync=sync)
 
-    def update(self, name, *, onboarding_key=""):
+    def update(self, name, *, onboarding_key="", sync=True):
         vm = self.inventory.vm(name)
         if not self.is_local(vm):
-            self._preflight(vm.host)
-            relay = onboarding_key if vm.role != "admin" else ""
-            return self._remote(vm, ["update", vm.name], relay)
+            return self._remote_action(vm, "update", onboarding_key, sync)
         self.prepare(vm)
         vg = self.vagrant_for(vm)
         if vg.status() == "not_created":
@@ -93,9 +110,10 @@ class Lab:
         self._ensure_image(vg)
         self._stage_if_needed(vm, vg, onboarding_key)
         vg.provision("vmboot")
+        self._tailnet(vm, drop_connected=False)
         if vm.role == "admin":
             self._save_key(vm, vg)
-        return 0
+        return self._sync_one(vm, sync=sync)
 
     def start(self, name):
         return self._power(name, "start")
@@ -128,7 +146,7 @@ class Lab:
     def delete_group(self, group):
         return self._simple_group("delete", group)
 
-    def sync_stacks(self):
+    def sync_stacks(self, server=""):
         admin = self.inventory.vm(self.inventory.lab.core_vm)
         if not self.is_local(admin):
             return 0
@@ -136,7 +154,13 @@ class Lab:
         if vg.status() != "running":
             print(f"{admin.name} is not running, so stacks were not synced.")
             return 0
-        result = vg.ssh("sudo vmboot guest sync-stacks")
+        command = "sudo vmboot guest sync-stacks"
+        if server:
+            command += " --server " + shlex.quote(server)
+        result = vg.ssh(command)
+        if server and result.code != 0 and _guest_lacks_server_flag(result):
+            print("The guest vmboot has no --server flag, so every stack server was synced.")
+            result = vg.ssh("sudo vmboot guest sync-stacks")
         if result.code != 0:
             raise VmbootError(result.detail("Komodo stack sync failed."))
         return 0
@@ -189,7 +213,11 @@ class Lab:
             return 0
         key = onboarding_key
         for vm in vms:
-            getattr(self, action)(vm.name, onboarding_key=key if vm.role != "admin" else "")
+            getattr(self, action)(
+                vm.name,
+                onboarding_key=key if vm.role != "admin" else "",
+                sync=False,
+            )
             if vm.role == "admin" and not key:
                 key = self._admin_key()
         return self.sync_stacks()
@@ -320,6 +348,25 @@ class Lab:
 
     def _remote_vm_dir(self, host, vm):
         return machine_dir(self.root.__class__(host.repo), vm.name)
+
+    def _remote_action(self, vm, action, onboarding_key, sync):
+        self._preflight(vm.host)
+        relay = onboarding_key if vm.role != "admin" else ""
+        self._remote(vm, [action, vm.name], relay)
+        return self._sync_one(vm, sync=sync)
+
+    def _sync_one(self, vm, *, sync):
+        if not sync or vm.role in {"admin", "registry"}:
+            return 0
+        return self.sync_stacks(server=vm.hostname)
+
+    def _tailnet(self, vm, *, drop_connected):
+        self.tailnet.cleanup(
+            self.root,
+            vm,
+            self.inventory.lab.tailnet,
+            drop_connected=drop_connected,
+        )
 
     def _remote(self, vm, args, key):
         return self._remote_host(self.inventory.hosts[vm.host], args, key)
