@@ -10,7 +10,7 @@ from vmboot.host.boxes import Boxes
 from vmboot.host.hook import install_tools, session_start
 from vmboot.host.ops import Lab
 from vmboot.host.pipeline import Pipeline
-from vmboot.host.publish import Publisher
+from vmboot.host.publish import Publisher, stage_package, utc_stamp
 from vmboot.host.tasks import write_tasks
 from vmboot.inventory import find_root, load_inventory
 from vmboot.run import Runner
@@ -90,6 +90,10 @@ def _build_parser():
     sync_guest.add_argument("--server", default="")
     sync_guest.add_argument("--redeploy", action="store_true")
 
+    stage = commands.add_parser("stage")
+    stage.add_argument("package")
+    stage.add_argument("--stamp", default="")
+
     internal = commands.add_parser("internal")
     internal_commands = internal.add_subparsers(dest="internal_command", required=True)
     internal_commands.add_parser("http")
@@ -122,6 +126,11 @@ def _dispatch(args):
         if args.guest_command == "update":
             return update_guest(paths, runner, expect_vm=args.vm)
         return sync_guest_stacks(paths, runner, server=args.server, redeploy=args.redeploy)
+    if args.command == "stage":
+        root = find_root()
+        _dest, version = stage_package(root, args.package, args.stamp or utc_stamp())
+        print(version)
+        return 0
     lab = _lab()
     command = args.host_command
     if command in {"create", "delete", "start", "stop", "update"}:

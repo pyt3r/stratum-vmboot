@@ -20,10 +20,14 @@ def utc_stamp(moment=None):
     return moment.strftime("%Y%m%d%H%M%S")
 
 
-def dev_version(base, stamp):
-    if not str(stamp).isdigit():
+def release_version(base, stamp):
+    stamp = str(stamp)
+    if not re.fullmatch(r"\d{14}", stamp):
         raise VmbootError(f"Invalid version stamp {stamp}.")
-    return f"{base}.dev{stamp}"
+    match = re.match(r"^(\d+)\.(\d+)(?:\.|$)", str(base))
+    if not match:
+        raise VmbootError(f"Invalid version base {base}.")
+    return f"{match.group(1)}.{match.group(2)}.{stamp}"
 
 
 def read_version(path):
@@ -58,7 +62,7 @@ def stage_package(root, package, stamp):
         shutil.rmtree(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
     shutil.copytree(source, dest, ignore=_STAGE_IGNORE)
-    version = dev_version(read_version(dest / "pyproject.toml"), stamp)
+    version = release_version(read_version(dest / "pyproject.toml"), stamp)
     rewrite_version(dest / "pyproject.toml", version)
     return dest, version
 
@@ -128,7 +132,7 @@ class Publisher:
 
     def _image_one(self, spec, stamp):
         base = read_version(self.lab.root / spec.package / "pyproject.toml")
-        version = dev_version(base, stamp)
+        version = release_version(base, stamp)
         if spec.context == spec.package:
             context, version = stage_package(self.lab.root, spec.package, stamp)
             build_args = []

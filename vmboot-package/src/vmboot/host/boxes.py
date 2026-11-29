@@ -6,13 +6,14 @@ import re
 import shlex
 import tarfile
 import tempfile
-from datetime import date
 from pathlib import Path
 
 from vmboot.errors import VmbootError
+from vmboot.host.publish import read_version, release_version, utc_stamp
 from vmboot.host.vagrant import Vagrant
 
 _PART = re.compile(r"^[A-Za-z0-9_.-]+$")
+_STAMPED_VERSION = re.compile(r"^\d+\.\d+\.\d{14}$")
 # QEMU and libvirt both consume this box format.
 BOX_FORMAT = "libvirt"
 
@@ -47,10 +48,11 @@ def _version_key(version):
     return parts
 
 
-def _catalog_versions(catalog):
-    return [
-        str(item.get("version")) for item in catalog.get("versions") or [] if item.get("version")
-    ]
+def _kept_entries(name, entries):
+    entries = list(entries or [])
+    if not name.startswith("stratum/"):
+        return entries
+    return [item for item in entries if _STAMPED_VERSION.fullmatch(str(item.get("version", "")))]
 
 
 def box_role(vm):
@@ -123,9 +125,8 @@ def recompress_box(path, runner):
 
 
 class Boxes:
-    def __init__(self, lab, *, today=None):
+    def __init__(self, lab):
         self.lab = lab
-        self.today = today
 
     def mirror_base(self):
         lab = self.lab.inventory.lab
@@ -148,7 +149,7 @@ class Boxes:
         self.push(lab.box, lab.box_version, dest, "")
         return 0
 
-    def package(self, role):
+    def package(self, role, stamp=""):
         lab = self.lab.inventory.lab
         if role == "base":
             name = "stratum/base"
@@ -164,8 +165,11 @@ class Boxes:
             raise VmbootError("Package base, agent, or hub.")
         _require_name(name)
         registry = self.lab.registry()
-        version = self._next_version(self._read_catalog(registry, name))
         parent_version = self._parent_version(build_layer, self._read_catalog(registry, parent))
+        version = release_version(
+            read_version(self.lab.root / "pyproject.toml"),
+            stamp or utc_stamp(),
+        )
         print(f"Packaging {name} {version}.")
         env = {
             "STRATUM_BUILD_PARENT": parent,
@@ -182,7 +186,7 @@ class Boxes:
     def published(self, name):
         _require_name(name)
         catalog = self._read_catalog(self.lab.registry(), name)
-        return bool(_catalog_versions(catalog))
+        return bool(_kept_entries(name, catalog.get("versions")))
 
     def push(self, name, version, path, parent):
         _require_name(name)
@@ -215,7 +219,7 @@ class Boxes:
             item for item in catalog.get("versions") or [] if item.get("version") != version
         ]
         versions.append({"version": version, "providers": [provider]})
-        catalog["versions"] = versions
+        catalog["versions"] = _kept_entries(name, versions)
         catalog_path = f"/srv/stratum-boxes/{name}/catalog.json"
         quoted = shlex.quote(catalog_path)
         written = vg.ssh(
@@ -248,21 +252,13 @@ class Boxes:
         catalog.setdefault("versions", [])
         return catalog
 
-    def _next_version(self, catalog):
-        today = self.today or date.today()
-        prefix = today.strftime("%Y.%m%d.")
-        best = 0
-        for item in catalog.get("versions") or []:
-            version = str(item.get("version", ""))
-            if not version.startswith(prefix):
-                continue
-            suffix = version[len(prefix) :]
-            if suffix.isdigit():
-                best = max(best, int(suffix))
-        return f"{prefix}{best + 1}"
-
     def _parent_version(self, layer, catalog):
-        versions = _catalog_versions(catalog)
+        name = str(catalog.get("name") or "")
+        versions = [
+            str(item["version"])
+            for item in _kept_entries(name, catalog.get("versions"))
+            if item.get("version")
+        ]
         if not versions:
             if layer == "base":
                 command = "vmboot host box mirror-base"

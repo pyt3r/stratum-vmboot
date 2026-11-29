@@ -1,4 +1,3 @@
-import tomllib
 from pathlib import Path
 
 import pytest
@@ -13,11 +12,9 @@ def inventory():
     return load_inventory(ROOT / "vm" / "inventory.toml")
 
 
-def test_image_tag_matches_package_version():
-    pyproject = tomllib.loads((ROOT / "vmboot-package" / "pyproject.toml").read_text())
-    version = pyproject["project"]["version"]
+def test_vmboot_image_floats_to_latest():
     lab = inventory().lab
-    assert lab.vmboot_image.endswith(f":{version}")
+    assert lab.vmboot_image.endswith(":latest")
     assert lab.vmboot_registry_image.endswith("/vmboot:latest")
     assert lab.vmboot_source == "registry"
     assert [item.name for item in inventory().python] == ["stratum-package", "vmboot-package"]
@@ -51,7 +48,7 @@ def test_bootstrap_env_carries_the_image():
     inv = inventory()
     registry = render_bootstrap_env(inv, inv.vm("registry-macbook"))
     assert "VMBOOT_SOURCE=ghcr" in registry
-    assert "VMBOOT_IMAGE=ghcr.io/pyt3r/stratum-platform/vmboot:0.1.4" in registry
+    assert "VMBOOT_IMAGE=ghcr.io/pyt3r/stratum-platform/vmboot:latest" in registry
     assert "GHCR_USER=pyt3r" in registry
     dev = render_bootstrap_env(inv, inv.vm("dev-macbook"))
     assert "VMBOOT_SOURCE=registry" in dev
