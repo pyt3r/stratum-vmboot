@@ -63,6 +63,7 @@ def _build_parser():
     for name in ("release", "refresh"):
         sub = host_commands.add_parser(name)
         sub.add_argument("name")
+    host_commands.add_parser("republish")
     sync_host = host_commands.add_parser("sync-stacks")
     sync_host.add_argument("--server", default="")
     sync_host.add_argument("--redeploy", action="store_true")
@@ -149,6 +150,8 @@ def _dispatch(args):
         return Pipeline(lab).release(args.name)
     if command == "refresh":
         return Pipeline(lab).refresh(args.name)
+    if command == "republish":
+        return Pipeline(lab).republish()
     if command == "hook":
         if args.hook_name != "session-start":
             raise VmbootError(f"Unknown hook {args.hook_name}.")
