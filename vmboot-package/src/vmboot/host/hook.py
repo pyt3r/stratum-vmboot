@@ -197,7 +197,7 @@ def ensure_tailscale(runner, finder=which):
 
 
 def maybe_start_admin(lab, finder=which, plugins=None):
-    if tool_report(finder, plugins=plugins):
+    if tool_report(finder, platform=lab.platform, plugins=plugins):
         return
     current = lab.current_host()
     admin = lab.inventory.vm(lab.inventory.lab.core_vm)
@@ -214,7 +214,7 @@ def maybe_start_admin(lab, finder=which, plugins=None):
 
 def session_start(lab, finder=which, plugins=None):
     try:
-        report = tool_report(finder, plugins=plugins)
+        report = tool_report(finder, platform=lab.platform, plugins=plugins)
         if report:
             print(report)
         else:
