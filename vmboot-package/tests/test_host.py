@@ -10,7 +10,7 @@ from urllib.parse import parse_qs
 import pytest
 from vmboot.cli import _build_parser
 from vmboot.errors import VmbootError
-from vmboot.host.boxes import Boxes, recompress_box
+from vmboot.host.boxes import Boxes, box_role, recompress_box
 from vmboot.host.hook import install_tools, session_start, tool_report
 from vmboot.host.ops import Lab, ordered
 from vmboot.host.pipeline import Pipeline
@@ -229,7 +229,7 @@ def test_tasks_file_matches_the_inventory():
     assert "Mirror Base Box" in text
     assert "Package & Push Base" in text
     assert "Package & Push Box agent" in text
-    assert "Package & Push Box hub" in text
+    assert "package hub" not in text
     assert "Package & Push VM uat-macbook" not in text
     assert "Package & Push VM registry-macbook" not in text
     assert "Package & Push Python (all)" in text
@@ -243,6 +243,14 @@ def test_tasks_file_matches_the_inventory():
     assert "host republish" in text
     assert "host release uat-macbook" in text
     assert "host refresh uat-macbook" in text
+
+
+def test_admin_has_no_role_box():
+    inventory = load_inventory(ROOT / "vm" / "inventory.toml")
+    assert box_role(inventory.vm("dev-macbook")) == "agent"
+    assert box_role(inventory.vm("admin-macbook")) is None
+    with pytest.raises(VmbootError, match="is not packaged"):
+        box_role(inventory.vm("registry-macbook"))
 
 
 def _box_handler(catalogs):
@@ -337,7 +345,7 @@ def test_package_base_stamps_the_catalog_and_drops_old_versions(tmp_path):
         assert call["env"]["STRATUM_BUILD_PARENT_VERSION"] == "13.20260519.1"
     up = next(call for call in builder if call["args"][:2] == ["vagrant", "up"])
     assert up["env"]["STRATUM_BUILD_LAYER"] == "base"
-    assert up["env"]["STRATUM_BUILD_HUB"] == "0"
+    assert "STRATUM_BUILD_HUB" not in up["env"]
     assert "/boxes/debian/trixie64/catalog.json" in up["env"]["STRATUM_BUILD_PARENT_URL"]
     written = json.loads(catalogs["written"])
     assert [item["version"] for item in written["versions"]] == [version]
@@ -355,7 +363,7 @@ def test_package_base_stamps_the_catalog_and_drops_old_versions(tmp_path):
     assert len(destroys) == 2
 
 
-def test_package_hub_pulls_the_hub_profile(tmp_path):
+def test_package_agent_uses_the_newest_base(tmp_path):
     copy_tree(tmp_path)
     _write_root(tmp_path)
     newest = "0.1.20261126130000"
@@ -372,14 +380,14 @@ def test_package_hub_pulls_the_hub_profile(tmp_path):
     )
     catalogs = {
         "/srv/stratum-boxes/stratum/base/catalog.json": parent,
-        "/srv/stratum-boxes/stratum/hub/catalog.json": json.dumps(
-            {"name": "stratum/hub", "versions": [{"version": "2026.1126.1", "providers": []}]}
+        "/srv/stratum-boxes/stratum/agent/catalog.json": json.dumps(
+            {"name": "stratum/agent", "versions": [{"version": "2026.1126.1", "providers": []}]}
         ),
     }
     runner = FakeRunner(_box_handler(catalogs))
     lab = Lab(tmp_path, runner=runner, platform="darwin")
     version = f"0.1.{STAMP}"
-    assert Boxes(lab).package("hub", STAMP) == 0
+    assert Boxes(lab).package("agent", STAMP) == 0
     builder = _builder_calls(runner, tmp_path)
     assert [call["args"][1] for call in builder] == ["destroy", "up", "package", "destroy"]
     for call in builder:
@@ -387,7 +395,7 @@ def test_package_hub_pulls_the_hub_profile(tmp_path):
         assert call["env"]["STRATUM_BUILD_PARENT_VERSION"] == newest
     up = next(call for call in builder if call["args"][:2] == ["vagrant", "up"])
     assert up["env"]["STRATUM_BUILD_LAYER"] == "vm"
-    assert up["env"]["STRATUM_BUILD_HUB"] == "1"
+    assert "STRATUM_BUILD_HUB" not in up["env"]
     written = json.loads(catalogs["written"])
     assert written["description"] == f"Parent: stratum/base {newest}"
     assert [item["version"] for item in written["versions"]] == [version]
@@ -496,7 +504,7 @@ def test_package_ignores_an_old_scheme_parent(tmp_path):
     runner = FakeRunner(_box_handler(catalogs))
     lab = Lab(tmp_path, runner=runner, platform="darwin")
     with pytest.raises(VmbootError, match="Run vmboot host box package base first"):
-        Boxes(lab).package("hub", STAMP)
+        Boxes(lab).package("agent", STAMP)
     assert not [call for call in runner.calls if call["args"][:2] == ["vagrant", "up"]]
 
 

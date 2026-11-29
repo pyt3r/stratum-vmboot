@@ -28,8 +28,9 @@ class Pipeline:
             self.boxes.mirror_base()
         if not self.boxes.published("stratum/base"):
             self.boxes.package("base", stamp)
-        self.boxes.package(role, stamp)
-        self._update_local_box(vm, role)
+        if role:
+            self.boxes.package(role, stamp)
+            self._update_local_box(vm, role)
         return self.lab.create(vm.name)
 
     def republish(self):
