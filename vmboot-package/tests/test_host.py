@@ -4,7 +4,6 @@ import shutil
 import tarfile
 import tomllib
 import urllib.error
-from datetime import date
 from pathlib import Path
 from urllib.parse import parse_qs
 
@@ -15,7 +14,7 @@ from vmboot.host.boxes import Boxes, recompress_box
 from vmboot.host.hook import install_tools, session_start, tool_report
 from vmboot.host.ops import Lab, ordered
 from vmboot.host.pipeline import Pipeline
-from vmboot.host.publish import Publisher
+from vmboot.host.publish import Publisher, release_version
 from vmboot.host.remote import remote_args
 from vmboot.host.tailnet import Tailnet, client_id_from
 from vmboot.host.tasks import tasks_text
@@ -23,6 +22,7 @@ from vmboot.inventory import load_inventory
 from vmboot.run import Result
 
 ROOT = Path(__file__).resolve().parents[2]
+STAMP = "20261128130512"
 
 
 class FakeRunner:
@@ -295,8 +295,9 @@ def _builder_calls(runner, root):
     return [call for call in runner.calls if call["cwd"] == builder]
 
 
-def test_package_base_bumps_the_catalog_and_uploads(tmp_path):
+def test_package_base_stamps_the_catalog_and_drops_old_versions(tmp_path):
     copy_tree(tmp_path)
+    _write_root(tmp_path)
     current = json.dumps(
         {
             "name": "stratum/base",
@@ -316,16 +317,17 @@ def test_package_base_bumps_the_catalog_and_uploads(tmp_path):
     }
     runner = FakeRunner(_box_handler(catalogs))
     lab = Lab(tmp_path, runner=runner, platform="darwin")
-    assert Boxes(lab, today=date(2026, 11, 26)).package("base") == 0
+    version = f"0.1.{STAMP}"
+    assert Boxes(lab).package("base", STAMP) == 0
     packaged = [
         call["args"][call["args"].index("--output") + 1]
         for call in runner.calls
         if call["args"][:2] == ["vagrant", "package"]
     ]
-    expected = tmp_path / "build" / "boxes" / "stratum-base-2026.1126.2.box"
+    expected = tmp_path / "build" / "boxes" / f"stratum-base-{version}.box"
     assert packaged == [str(expected)]
     upload = next(call for call in runner.calls if call["args"][:2] == ["vagrant", "upload"])
-    assert upload["args"][3].endswith("/stratum/base/2026.1126.2/libvirt.box")
+    assert upload["args"][3].endswith(f"/stratum/base/{version}/libvirt.box")
     builder = _builder_calls(runner, tmp_path)
     assert [call["args"][1] for call in builder] == ["destroy", "up", "package", "destroy"]
     for call in builder:
@@ -336,7 +338,7 @@ def test_package_base_bumps_the_catalog_and_uploads(tmp_path):
     assert up["env"]["STRATUM_BUILD_HUB"] == "0"
     assert "/boxes/debian/trixie64/catalog.json" in up["env"]["STRATUM_BUILD_PARENT_URL"]
     written = json.loads(catalogs["written"])
-    assert [item["version"] for item in written["versions"]] == ["2026.1126.1", "2026.1126.2"]
+    assert [item["version"] for item in written["versions"]] == [version]
     provider = written["versions"][-1]["providers"][0]
     assert provider["name"] == "libvirt"
     assert provider["architecture"] == "amd64"
@@ -344,7 +346,7 @@ def test_package_base_bumps_the_catalog_and_uploads(tmp_path):
     assert provider["checksum"] == hashlib.sha256(b"boxed").hexdigest()
     assert provider["url"] == (
         "https://stratum-registry-macbook.labnet-01.ts.net"
-        "/boxes/stratum/base/2026.1126.2/libvirt.box"
+        f"/boxes/stratum/base/{version}/libvirt.box"
     )
     assert written["description"] == "Parent: debian/trixie64 13.20260519.1"
     destroys = [call for call in runner.calls if call["args"][:2] == ["vagrant", "destroy"]]
@@ -353,30 +355,40 @@ def test_package_base_bumps_the_catalog_and_uploads(tmp_path):
 
 def test_package_hub_pulls_the_hub_profile(tmp_path):
     copy_tree(tmp_path)
+    _write_root(tmp_path)
+    newest = "0.1.20261126130000"
     parent = json.dumps(
         {
             "name": "stratum/base",
             "versions": [
-                {"version": "2026.1126.2", "providers": []},
+                {"version": "0.1.20261126120000", "providers": []},
                 {"version": "2026.1126.10", "providers": []},
-                {"version": "2026.1126.1", "providers": []},
+                {"version": newest, "providers": []},
+                {"version": "0.1.20261126100000", "providers": []},
             ],
         }
     )
-    catalogs = {"/srv/stratum-boxes/stratum/base/catalog.json": parent}
+    catalogs = {
+        "/srv/stratum-boxes/stratum/base/catalog.json": parent,
+        "/srv/stratum-boxes/stratum/hub/catalog.json": json.dumps(
+            {"name": "stratum/hub", "versions": [{"version": "2026.1126.1", "providers": []}]}
+        ),
+    }
     runner = FakeRunner(_box_handler(catalogs))
     lab = Lab(tmp_path, runner=runner, platform="darwin")
-    assert Boxes(lab, today=date(2026, 11, 26)).package("hub") == 0
+    version = f"0.1.{STAMP}"
+    assert Boxes(lab).package("hub", STAMP) == 0
     builder = _builder_calls(runner, tmp_path)
     assert [call["args"][1] for call in builder] == ["destroy", "up", "package", "destroy"]
     for call in builder:
         assert call["env"]["STRATUM_BUILD_PARENT"] == "stratum/base"
-        assert call["env"]["STRATUM_BUILD_PARENT_VERSION"] == "2026.1126.10"
+        assert call["env"]["STRATUM_BUILD_PARENT_VERSION"] == newest
     up = next(call for call in builder if call["args"][:2] == ["vagrant", "up"])
     assert up["env"]["STRATUM_BUILD_LAYER"] == "vm"
     assert up["env"]["STRATUM_BUILD_HUB"] == "1"
     written = json.loads(catalogs["written"])
-    assert written["description"] == "Parent: stratum/base 2026.1126.10"
+    assert written["description"] == f"Parent: stratum/base {newest}"
+    assert [item["version"] for item in written["versions"]] == [version]
 
 
 def test_package_refuses_when_the_parent_is_missing(tmp_path):
@@ -384,7 +396,7 @@ def test_package_refuses_when_the_parent_is_missing(tmp_path):
     runner = FakeRunner(_box_handler({}))
     lab = Lab(tmp_path, runner=runner, platform="darwin")
     with pytest.raises(VmbootError, match="Run vmboot host box package base first"):
-        Boxes(lab, today=date(2026, 11, 26)).package("agent")
+        Boxes(lab).package("agent", STAMP)
     assert not [call for call in runner.calls if call["args"][:2] == ["vagrant", "up"]]
 
 
@@ -468,6 +480,39 @@ def test_install_tools_on_macos_installs_qemu_and_the_plugin():
         "--plugin-version",
         "0.8.0",
     ]
+
+
+def test_package_ignores_an_old_scheme_parent(tmp_path):
+    copy_tree(tmp_path)
+    parent = json.dumps(
+        {
+            "name": "stratum/base",
+            "versions": [{"version": "2026.1126.10", "providers": []}],
+        }
+    )
+    catalogs = {"/srv/stratum-boxes/stratum/base/catalog.json": parent}
+    runner = FakeRunner(_box_handler(catalogs))
+    lab = Lab(tmp_path, runner=runner, platform="darwin")
+    with pytest.raises(VmbootError, match="Run vmboot host box package base first"):
+        Boxes(lab).package("hub", STAMP)
+    assert not [call for call in runner.calls if call["args"][:2] == ["vagrant", "up"]]
+
+
+def test_published_ignores_old_stratum_versions(tmp_path):
+    copy_tree(tmp_path)
+    catalogs = {
+        "/srv/stratum-boxes/stratum/base/catalog.json": json.dumps(
+            {"name": "stratum/base", "versions": [{"version": "2026.1128.1"}]}
+        ),
+        "/srv/stratum-boxes/debian/trixie64/catalog.json": json.dumps(
+            {"name": "debian/trixie64", "versions": [{"version": "13.20260519.1"}]}
+        ),
+    }
+    runner = FakeRunner(_box_handler(catalogs))
+    lab = Lab(tmp_path, runner=runner, platform="darwin")
+    boxes = Boxes(lab)
+    assert boxes.published("stratum/base") is False
+    assert boxes.published("debian/trixie64") is True
 
 
 def test_package_refuses_a_stopped_registry(tmp_path):
@@ -645,6 +690,33 @@ def test_sync_stacks_parsers_accept_a_server():
     assert plain.redeploy is False
 
 
+def test_release_version_keeps_major_minor_and_the_stamp():
+    assert release_version("0.1.0", STAMP) == f"0.1.{STAMP}"
+    assert release_version("0.1.6", STAMP) == f"0.1.{STAMP}"
+
+
+def test_release_version_rejects_a_bad_stamp():
+    with pytest.raises(VmbootError, match="stamp"):
+        release_version("0.1.0", "20261128")
+    with pytest.raises(VmbootError, match="stamp"):
+        release_version("0.1.0", "20261128130512dev")
+
+
+def test_release_version_rejects_a_base_without_major_minor():
+    with pytest.raises(VmbootError, match="base"):
+        release_version("1", STAMP)
+    with pytest.raises(VmbootError, match="base"):
+        release_version("0.beta.1", STAMP)
+
+
+def test_stage_parser_accepts_a_package_and_a_stamp():
+    staged = _build_parser().parse_args(["stage", "stratum-package", "--stamp", STAMP])
+    assert staged.package == "stratum-package"
+    assert staged.stamp == STAMP
+    bare = _build_parser().parse_args(["stage", "vmboot-package"])
+    assert bare.stamp == ""
+
+
 def test_release_parsers_name_a_vm_and_publish_names_are_optional():
     release = _build_parser().parse_args(["host", "release", "uat-macbook"])
     refresh = _build_parser().parse_args(["host", "refresh", "uat-macbook"])
@@ -785,7 +857,10 @@ def test_cleanup_api_error_does_not_raise(tmp_path):
     Tailnet(opener=explode).cleanup(tmp_path, vm, "labnet-01", drop_connected=True)
 
 
-STAMP = "20261128130512"
+def _write_root(root, version="0.1.0"):
+    (root / "pyproject.toml").write_text(
+        f'[project]\nname = "stratum-platform"\nversion = "{version}"\n'
+    )
 
 
 def _write_project(root, name, version):
@@ -795,6 +870,7 @@ def _write_project(root, name, version):
 
 
 def _projects(root):
+    _write_root(root)
     _write_project(root, "stratum-package", "0.1.6")
     _write_project(root, "vmboot-package", "0.1.3")
 
@@ -802,7 +878,7 @@ def _projects(root):
 def test_publish_python_stamps_a_staged_copy(tmp_path, capsys):
     copy_tree(tmp_path)
     _write_project(tmp_path, "vmboot-package", "0.1.3")
-    version = f"0.1.3.dev{STAMP}"
+    version = f"0.1.{STAMP}"
 
     def handler(args, _input, cwd):
         if args[:2] == ["uv", "build"]:
@@ -853,10 +929,10 @@ def test_publish_image_asks_for_orbstack(tmp_path):
         Publisher(Lab(tmp_path, runner=runner, platform="darwin")).image()
 
 
-def test_publish_image_pushes_dev_and_latest(tmp_path, capsys):
+def test_publish_image_pushes_the_version_and_latest(tmp_path, capsys):
     copy_tree(tmp_path)
     _write_project(tmp_path, "vmboot-package", "0.1.3")
-    version = f"0.1.3.dev{STAMP}"
+    version = f"0.1.{STAMP}"
     runner = FakeRunner(lambda *_args: Result(0, "", ""))
     lab = Lab(tmp_path, runner=runner, platform="darwin")
     assert Publisher(lab).image("vmboot", STAMP) == 0
@@ -881,7 +957,7 @@ def test_publish_image_pushes_dev_and_latest(tmp_path, capsys):
 def test_publish_hello_passes_the_lab_index(tmp_path):
     copy_tree(tmp_path)
     _write_project(tmp_path, "stratum-package", "0.1.6")
-    version = f"0.1.6.dev{STAMP}"
+    version = f"0.1.{STAMP}"
     runner = FakeRunner(lambda *_args: Result(0, "", ""))
     lab = Lab(tmp_path, runner=runner, platform="darwin")
     assert Publisher(lab).image("hello", STAMP) == 0
@@ -1012,8 +1088,16 @@ def test_release_orders_start_publish_box_and_create(tmp_path, monkeypatch):
     assert Path(calls[update]["cwd"]) == tmp_path / "vm" / "machines" / "uat-macbook"
     catalog = "https://stratum-registry-macbook.labnet-01.ts.net/boxes/stratum/agent/catalog.json"
     assert (box_dir / "metadata_url").read_text() == catalog
+    version = f"0.1.{STAMP}"
+    outputs = [
+        call["args"][call["args"].index("--output") + 1]
+        for call in calls
+        if call["args"][:2] == ["vagrant", "package"]
+    ]
+    assert str(tmp_path / "build" / "boxes" / f"stratum-base-{version}.box") in outputs
+    assert str(tmp_path / "build" / "boxes" / f"stratum-agent-{version}.box") in outputs
     hello_args = calls[hello]["args"]
-    assert f"PACKAGE_VERSION=0.1.6.dev{STAMP}" in hello_args
+    assert f"PACKAGE_VERSION={version}" in hello_args
     assert "AZURE_INDEX_URL=https://stratum-registry-macbook.labnet-01.ts.net/pypi/simple/" in (
         hello_args
     )
@@ -1027,7 +1111,7 @@ def test_release_skips_base_boxes_that_are_already_published(tmp_path):
             {"name": "debian/trixie64", "versions": [{"version": "13.20260519.1"}]}
         ),
         "/srv/stratum-boxes/stratum/base/catalog.json": json.dumps(
-            {"name": "stratum/base", "versions": [{"version": "2026.1128.1"}]}
+            {"name": "stratum/base", "versions": [{"version": "0.1.20260101000000"}]}
         ),
     }
     states = {
