@@ -51,7 +51,7 @@ def test_bootstrap_env_carries_the_image():
     inv = inventory()
     registry = render_bootstrap_env(inv, inv.vm("registry-macbook"))
     assert "VMBOOT_SOURCE=ghcr" in registry
-    assert "VMBOOT_IMAGE=ghcr.io/pyt3r/stratum-platform/vmboot:0.1.3" in registry
+    assert "VMBOOT_IMAGE=ghcr.io/pyt3r/stratum-platform/vmboot:0.1.4" in registry
     assert "GHCR_USER=pyt3r" in registry
     dev = render_bootstrap_env(inv, inv.vm("dev-macbook"))
     assert "VMBOOT_SOURCE=registry" in dev
@@ -97,7 +97,15 @@ def test_vagrantfiles_follow_the_inventory():
     assert 'lab("vmboot_image")' in common
     assert "box_url" in common
     assert "/boxes/" in common
-    assert "natdnshostresolver1" in common
+    assert "natdnshostresolver1" not in common
+    assert 'provider "qemu"' in common
+    assert 'provider "libvirt"' in common
+    assert "discard=unmap" in common
+    assert ':discard => "unmap"' in common
+    assert "qe.ssh_auto_correct = true" in common
+    assert "fstrim -av" in common
+    assert inv.lab.box == "debian/trixie64"
+    assert inv.lab.box_version == "13.20260519.1"
     assert "def self.vmboot_for" in common
     assert "def self.builder" in common
     assert "STRATUM_BUILD_PARENT_VERSION" in common
@@ -105,13 +113,13 @@ def test_vagrantfiles_follow_the_inventory():
     assert "def self.bootstrap_path" in common
     assert "def self.vm_field" in common
     dev = inv.vm("dev-macbook")
-    assert dev.box == "stratum/dev-macbook"
+    assert dev.box == "stratum/agent"
     assert dev.box_version == ""
     uat = inv.vm("uat-macbook")
-    assert uat.box == "stratum/uat-macbook"
+    assert uat.box == "stratum/agent"
     assert uat.box_version == ""
     desktop = inv.vm("uat-desktop")
-    assert desktop.box == "stratum/uat-desktop"
+    assert desktop.box == "stratum/agent"
     assert desktop.box_version == ""
     assert inv.vm("registry-macbook").box == ""
     assert inv.vm("registry-macbook").box_version == ""

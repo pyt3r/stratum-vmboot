@@ -2,7 +2,6 @@ FROM docker:29.10.0-cli AS dockercli
 FROM ghcr.io/astral-sh/uv:0.9.14 AS uvbin
 FROM python:3.12.16-slim-bookworm
 
-COPY --from=uvbin /uv /usr/local/bin/uv
 RUN mkdir -p /usr/local/libexec/docker/cli-plugins
 COPY --from=dockercli /usr/local/bin/docker /usr/local/bin/docker
 COPY --from=dockercli /usr/local/libexec/docker/cli-plugins/docker-compose /usr/local/libexec/docker/cli-plugins/docker-compose
@@ -10,6 +9,7 @@ COPY --from=dockercli /usr/local/libexec/docker/cli-plugins/docker-compose /usr/
 WORKDIR /opt/vmboot
 COPY pyproject.toml README.md ./
 COPY src ./src
-RUN uv pip install --system --no-cache --no-deps .
+RUN --mount=from=uvbin,source=/uv,target=/bin/uv \
+    uv pip install --system --no-cache --no-deps .
 
 ENTRYPOINT ["vmboot"]

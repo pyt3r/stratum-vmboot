@@ -4,6 +4,8 @@ import hashlib
 import json
 import re
 import shlex
+import tarfile
+import tempfile
 from datetime import date
 from pathlib import Path
 
@@ -11,6 +13,8 @@ from vmboot.errors import VmbootError
 from vmboot.host.vagrant import Vagrant
 
 _PART = re.compile(r"^[A-Za-z0-9_.-]+$")
+# QEMU and libvirt both consume this box format.
+BOX_FORMAT = "libvirt"
 
 
 def _sha256(path):
@@ -49,6 +53,75 @@ def _catalog_versions(catalog):
     ]
 
 
+def box_role(vm):
+    if vm.role == "registry":
+        raise VmbootError(f"{vm.name} is the registry and is not packaged.")
+    if vm.role == "admin":
+        return "hub"
+    return "agent"
+
+
+def _compressed_clusters(text):
+    try:
+        info = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise VmbootError("qemu-img check did not return JSON.") from exc
+    if not isinstance(info, dict):
+        raise VmbootError("qemu-img check did not return JSON.")
+    try:
+        return int(info.get("compressed-clusters") or 0)
+    except (TypeError, ValueError) as exc:
+        raise VmbootError("qemu-img check did not return JSON.") from exc
+
+
+def recompress_box(path, runner):
+    """Compress box.img when vagrant package left it uncompressed."""
+    path = Path(path)
+    if not tarfile.is_tarfile(path):
+        return
+    with tempfile.TemporaryDirectory() as tmp_name:
+        tmp = Path(tmp_name)
+        with tarfile.open(path) as archive:
+            archive.extractall(tmp, filter="data")
+        image = tmp / "box.img"
+        if not image.is_file():
+            return
+        check = runner.run(
+            ["qemu-img", "check", "--output=json", str(image)],
+            check=False,
+        )
+        if check.code != 0:
+            raise VmbootError(check.detail("qemu-img check failed."))
+        if _compressed_clusters(check.out) > 0:
+            return
+        compressed = tmp / "box.img.compressed"
+        convert = runner.run(
+            [
+                "qemu-img",
+                "convert",
+                "-c",
+                "-O",
+                "qcow2",
+                str(image),
+                str(compressed),
+            ],
+            check=False,
+        )
+        if convert.code != 0 or not compressed.is_file():
+            raise VmbootError(convert.detail("qemu-img convert failed."))
+        if compressed.stat().st_size >= image.stat().st_size:
+            return
+        compressed.replace(image)
+        packed = path.with_name(path.name + ".repack")
+        try:
+            with tarfile.open(packed, "w") as archive:
+                for member in sorted(tmp.iterdir()):
+                    archive.add(member, arcname=member.name)
+            packed.replace(path)
+        finally:
+            packed.unlink(missing_ok=True)
+
+
 class Boxes:
     def __init__(self, lab, *, today=None):
         self.lab = lab
@@ -64,7 +137,7 @@ class Boxes:
         packaged = out_dir / "package.box"
         packaged.unlink(missing_ok=True)
         self.lab.runner.run(
-            ["vagrant", "box", "repackage", lab.box, "virtualbox", lab.box_version],
+            ["vagrant", "box", "repackage", lab.box, BOX_FORMAT, lab.box_version],
             cwd=out_dir,
             check=True,
         )
@@ -75,29 +148,24 @@ class Boxes:
         self.push(lab.box, lab.box_version, dest, "")
         return 0
 
-    def package(self, layer, vm_name=None):
+    def package(self, role):
         lab = self.lab.inventory.lab
-        if layer == "base":
+        if role == "base":
             name = "stratum/base"
             parent = lab.box
             hub = False
             build_layer = "base"
-        elif layer == "vm":
-            if not vm_name:
-                raise VmbootError("Name the VM to package.")
-            vm = self.lab.inventory.vm(vm_name)
-            if vm.role == "registry":
-                raise VmbootError(f"{vm.name} is the registry and is not packaged.")
-            name = f"stratum/{vm.name}"
+        elif role in {"agent", "hub"}:
+            name = f"stratum/{role}"
             parent = "stratum/base"
-            hub = vm.role == "admin"
+            hub = role == "hub"
             build_layer = "vm"
         else:
-            raise VmbootError(f"Unknown layer {layer}.")
+            raise VmbootError("Package base, agent, or hub.")
         _require_name(name)
         registry = self.lab.registry()
         version = self._next_version(self._read_catalog(registry, name))
-        parent_version = self._parent_version(layer, self._read_catalog(registry, parent))
+        parent_version = self._parent_version(build_layer, self._read_catalog(registry, parent))
         print(f"Packaging {name} {version}.")
         env = {
             "STRATUM_BUILD_PARENT": parent,
@@ -131,14 +199,14 @@ class Boxes:
         )
         if made.code != 0:
             raise VmbootError(made.detail(f"Could not create {remote_dir}."))
-        vg.upload(path, f"{remote_dir}/virtualbox.box")
+        vg.upload(path, f"{remote_dir}/{BOX_FORMAT}.box")
         catalog = self._read_catalog(vg, name)
         catalog["name"] = name
         if parent:
             catalog["description"] = f"Parent: {parent}"
         provider = {
-            "name": "virtualbox",
-            "url": f"{self.lab.inventory.lab.boxes_url}/{name}/{version}/virtualbox.box",
+            "name": BOX_FORMAT,
+            "url": f"{self.lab.inventory.lab.boxes_url}/{name}/{version}/{BOX_FORMAT}.box",
             "checksum_type": "sha256",
             "checksum": _sha256(path),
             "architecture": "amd64",
@@ -216,5 +284,6 @@ class Boxes:
             builder.package(output)
             if not output.is_file():
                 raise VmbootError(f"vagrant package did not write {output}.")
+            recompress_box(output, self.lab.runner)
         finally:
             builder.destroy()

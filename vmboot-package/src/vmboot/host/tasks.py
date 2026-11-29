@@ -35,13 +35,11 @@ def render_tasks(inventory):
         _task("Mirror Base Box", ["host", "box", "mirror-base"], _presentation()),
         _task("Package & Push Base", ["host", "box", "package", "base"], _presentation()),
     ]
-    for vm in inventory.vms:
-        if vm.role == "registry":
-            continue
+    for role in ("agent", "hub"):
         tasks.append(
             _task(
-                f"Package & Push VM {vm.name}",
-                ["host", "box", "package", vm.name],
+                f"Package & Push Box {role}",
+                ["host", "box", "package", role],
                 _presentation(),
             )
         )
