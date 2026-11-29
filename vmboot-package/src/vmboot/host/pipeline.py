@@ -32,6 +32,15 @@ class Pipeline:
         self._update_local_box(vm, role)
         return self.lab.create(vm.name)
 
+    def republish(self):
+        stamp = self.stamp or utc_stamp()
+        print(f"Republishing {stamp}.")
+        self.publisher.python("", stamp)
+        self.publisher.image("", stamp)
+        self.boxes.package("base", stamp)
+        self.boxes.package("agent", stamp)
+        return 0
+
     def refresh(self, name):
         vm = self.lab.inventory.vm(name)
         self._ensure_foundations()

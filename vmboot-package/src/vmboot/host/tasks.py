@@ -57,6 +57,7 @@ def render_tasks(inventory):
             _presentation(),
         )
     )
+    tasks.append(_task("Republish Lab", ["host", "republish"], _presentation()))
     registry_host = inventory.vm(inventory.lab.registry_vm).host
     for vm in inventory.vms:
         if vm.role == "uat" and vm.host == registry_host:

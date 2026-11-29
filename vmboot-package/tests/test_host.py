@@ -234,11 +234,13 @@ def test_tasks_file_matches_the_inventory():
     assert "Package & Push VM registry-macbook" not in text
     assert "Package & Push Python (all)" in text
     assert "Package & Push Images (all)" in text
+    assert "Republish Lab" in text
     assert "Build & Create VM uat-macbook" in text
     assert "Build & Update VM uat-macbook" in text
     assert "Build & Create VM uat-desktop" not in text
     assert "host publish python" in text
     assert "host publish image" in text
+    assert "host republish" in text
     assert "host release uat-macbook" in text
     assert "host refresh uat-macbook" in text
 
@@ -717,6 +719,34 @@ def test_stage_parser_accepts_a_package_and_a_stamp():
     assert bare.stamp == ""
 
 
+def test_republish_shares_one_stamp(tmp_path):
+    copy_tree(tmp_path)
+    seen = []
+
+    class Pub:
+        def python(self, name, stamp):
+            seen.append(("python", name, stamp))
+            return 0
+
+        def image(self, name, stamp):
+            seen.append(("image", name, stamp))
+            return 0
+
+    class Box:
+        def package(self, role, stamp=""):
+            seen.append(("package", role, stamp))
+            return 0
+
+    lab = Lab(tmp_path, runner=FakeRunner(lambda *_args: Result(0, "", "")), platform="darwin")
+    assert Pipeline(lab, publisher=Pub(), boxes=Box(), stamp=STAMP).republish() == 0
+    assert seen == [
+        ("python", "", STAMP),
+        ("image", "", STAMP),
+        ("package", "base", STAMP),
+        ("package", "agent", STAMP),
+    ]
+
+
 def test_release_parsers_name_a_vm_and_publish_names_are_optional():
     release = _build_parser().parse_args(["host", "release", "uat-macbook"])
     refresh = _build_parser().parse_args(["host", "refresh", "uat-macbook"])
@@ -724,8 +754,10 @@ def test_release_parsers_name_a_vm_and_publish_names_are_optional():
     assert refresh.name == "uat-macbook"
     named = _build_parser().parse_args(["host", "publish", "image", "hello"])
     bare = _build_parser().parse_args(["host", "publish", "python"])
+    republish = _build_parser().parse_args(["host", "republish"])
     assert named.name == "hello"
     assert bare.name is None
+    assert republish.host_command == "republish"
 
 
 def test_client_id_is_the_middle_segment():

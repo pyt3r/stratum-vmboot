@@ -33,9 +33,12 @@ vmboot host publish python
 vmboot host publish python stratum-package
 vmboot host publish image
 vmboot host publish image hello
+vmboot host republish
 vmboot host release uat-macbook
 vmboot host refresh uat-macbook
 ```
+
+`vmboot host republish` is the lab cut that does not recreate a guest. It publishes every wheel and image, then packages `stratum/base` and `stratum/agent`, all with one stamp. **Update VM registry-macbook** first, so the registry is up. **Package & Push Python (all)** and **Package & Push Images (all)** each mint their own stamp, and the hello build then cannot find the wheel.
 
 `[[python]]` and `[[images]]` in `vm/inventory.toml` name what those commands build. One publish run stamps every artifact `<MAJOR>.<MINOR>.<YYYYMMDDHHMMSS>` UTC, for example `0.1.20261129211800`. People set MAJOR.MINOR in `pyproject.toml` with patch `0`. The stamp is written into a copy under `build/stage/<package>/`, and the checkout's `pyproject.toml` stays as it is. `vmboot stage <package> [--stamp S]` writes that copy and prints the version. It does not need a VM. Wheels go to `/srv/stratum-packages/<package>/`. Images are pushed as that version and as `:latest`. `vmboot` is built from its staged copy. `hello` is built from `web/hello` with `PACKAGE_VERSION` set to the stamped `stratum-package` version and `AZURE_INDEX_URL` set to the lab index. A version already on the registry is published again. `publish image` needs a local Docker engine. Start OrbStack when `docker info` fails. With no name, `publish python` and `publish image` build every inventory entry.
 
