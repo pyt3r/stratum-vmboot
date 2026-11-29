@@ -1,5 +1,7 @@
 """Session start and the lab-tool check. Both fail open when called from the hook."""
 
+import grp
+import json
 import os
 import sys
 from pathlib import Path
@@ -7,16 +9,37 @@ from pathlib import Path
 from vmboot.errors import VmbootError
 
 TOOL_DIRS = ("/opt/homebrew", "/usr/local", "/home/linuxbrew/.linuxbrew")
+QEMU_PLUGIN = "vagrant-qemu"
+QEMU_PLUGIN_VERSION = "0.8.0"
+LIBVIRT_PLUGIN = "vagrant-libvirt"
+LIBVIRT_PLUGIN_VERSION = "0.12.2"
 
 VAGRANT_STEPS = """Vagrant is not installed.
   macOS: brew install --cask vagrant
   Linux: install the vagrant package, then start this session again."""
 
-VIRTUALBOX_STEPS = """VirtualBox is not installed.
-  macOS: brew install --cask virtualbox
-  VirtualBox needs an admin password and a kernel-extension approval.
-  The hook does not install it.
-  Linux: install virtualbox from your package manager, then approve its kernel module."""
+QEMU_STEPS = """QEMU is not installed.
+  macOS: brew install qemu"""
+
+QEMU_PLUGIN_STEPS = f"""The vagrant-qemu plugin is not installed.
+  vagrant plugin install {QEMU_PLUGIN} --plugin-version {QEMU_PLUGIN_VERSION}"""
+
+LIBVIRT_STEPS = """QEMU and libvirt are not installed.
+  sudo apt-get install -y qemu-system-x86 libvirt-daemon-system libvirt-clients
+  The hook does not install them."""
+
+LIBVIRT_PLUGIN_STEPS = f"""The vagrant-libvirt plugin is not installed.
+  vagrant plugin install {LIBVIRT_PLUGIN} --plugin-version {LIBVIRT_PLUGIN_VERSION}"""
+
+LIBVIRT_GROUP_STEPS = """This user is not in the libvirt group.
+  sudo usermod -aG libvirt "$USER"
+  Log out and back in. The hook does not change groups."""
+
+_BREW_ENV = {
+    "HOMEBREW_NO_AUTO_UPDATE": "1",
+    "HOMEBREW_NO_INSTALL_CLEANUP": "1",
+    "HOMEBREW_NO_ENV_HINTS": "1",
+}
 
 
 def which(name):
@@ -40,17 +63,72 @@ def _on_path(name):
     return ""
 
 
-def tool_report(finder=which):
+def _installed_plugins():
+    path = Path.home() / ".vagrant.d" / "plugins.json"
+    if not path.is_file():
+        return set()
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError):
+        return set()
+    installed = data.get("installed") if isinstance(data, dict) else None
+    if isinstance(installed, dict):
+        return set(installed)
+    if isinstance(installed, list):
+        return {str(item) for item in installed}
+    return set()
+
+
+def _group_names():
+    names = set()
+    for gid in os.getgroups():
+        try:
+            names.add(grp.getgrgid(gid).gr_name)
+        except KeyError:
+            continue
+    return names
+
+
+def _plugins(plugins):
+    if plugins is None:
+        return _installed_plugins()
+    return set(plugins)
+
+
+def _groups(groups):
+    if groups is None:
+        return _group_names()
+    return set(groups)
+
+
+def tool_report(finder=which, *, platform=None, plugins=None, groups=None):
+    platform = platform or sys.platform
     lines = []
     if not finder("vagrant"):
         lines.append(VAGRANT_STEPS)
-    if not finder("VBoxManage"):
-        lines.append(VIRTUALBOX_STEPS)
+    installed = _plugins(plugins)
+    if platform == "darwin":
+        if not finder("qemu-system-x86_64"):
+            lines.append(QEMU_STEPS)
+        if QEMU_PLUGIN not in installed:
+            lines.append(QEMU_PLUGIN_STEPS)
+    elif platform.startswith("linux"):
+        if not finder("virsh") or not finder("qemu-system-x86_64"):
+            lines.append(LIBVIRT_STEPS)
+        if LIBVIRT_PLUGIN not in installed:
+            lines.append(LIBVIRT_PLUGIN_STEPS)
+        if "libvirt" not in _groups(groups):
+            lines.append(LIBVIRT_GROUP_STEPS)
     return "\n".join(lines)
 
 
-def install_tools(runner, finder=which):
-    report = tool_report(finder)
+def _brew_env():
+    return {**os.environ, **_BREW_ENV}
+
+
+def install_tools(runner, finder=which, *, platform=None, plugins=None, groups=None):
+    platform = platform or sys.platform
+    report = tool_report(finder, platform=platform, plugins=plugins, groups=groups)
     if report:
         print(report)
     brew = finder("brew")
@@ -58,18 +136,33 @@ def install_tools(runner, finder=which):
         print("Installing Vagrant with Homebrew.")
         result = runner.run(
             [brew, "install", "--cask", "vagrant"],
-            env={
-                **os.environ,
-                "HOMEBREW_NO_AUTO_UPDATE": "1",
-                "HOMEBREW_NO_INSTALL_CLEANUP": "1",
-                "HOMEBREW_NO_ENV_HINTS": "1",
-            },
+            env=_brew_env(),
             check=False,
         )
         if result.code != 0:
             print(result.err.strip() or "brew install vagrant failed.")
-    if not finder("VBoxManage"):
-        print("Install VirtualBox yourself. The hook cannot approve its kernel extension.")
+    if platform != "darwin":
+        return 0
+    if brew and not finder("qemu-system-x86_64"):
+        print("Installing QEMU with Homebrew.")
+        result = runner.run([brew, "install", "qemu"], env=_brew_env(), check=False)
+        if result.code != 0:
+            print(result.err.strip() or "brew install qemu failed.")
+    if finder("vagrant") and QEMU_PLUGIN not in _plugins(plugins):
+        print("Installing vagrant-qemu.")
+        result = runner.run(
+            [
+                "vagrant",
+                "plugin",
+                "install",
+                QEMU_PLUGIN,
+                "--plugin-version",
+                QEMU_PLUGIN_VERSION,
+            ],
+            check=False,
+        )
+        if result.code != 0:
+            print(result.err.strip() or "vagrant plugin install vagrant-qemu failed.")
     return 0
 
 
@@ -88,12 +181,7 @@ def ensure_tailscale(runner, finder=which):
                 return
             runner.run(
                 [brew, "install", "--cask", "tailscale"],
-                env={
-                    **os.environ,
-                    "HOMEBREW_NO_AUTO_UPDATE": "1",
-                    "HOMEBREW_NO_INSTALL_CLEANUP": "1",
-                    "HOMEBREW_NO_ENV_HINTS": "1",
-                },
+                env=_brew_env(),
                 check=False,
             )
         if Path("/Applications/Tailscale.app").is_dir() and not _tailscale_running(runner):
@@ -108,8 +196,8 @@ def ensure_tailscale(runner, finder=which):
             runner.run(["sudo", "-n", "systemctl", "enable", "--now", "tailscaled"], check=False)
 
 
-def maybe_start_admin(lab, finder=which):
-    if tool_report(finder):
+def maybe_start_admin(lab, finder=which, plugins=None):
+    if tool_report(finder, plugins=plugins):
         return
     current = lab.current_host()
     admin = lab.inventory.vm(lab.inventory.lab.core_vm)
@@ -124,13 +212,13 @@ def maybe_start_admin(lab, finder=which):
     lab.vagrant_for(admin).up(provision=False)
 
 
-def session_start(lab, finder=which):
+def session_start(lab, finder=which, plugins=None):
     try:
-        report = tool_report(finder)
+        report = tool_report(finder, plugins=plugins)
         if report:
             print(report)
         else:
-            maybe_start_admin(lab, finder)
+            maybe_start_admin(lab, finder, plugins=plugins)
         ensure_tailscale(lab.runner, finder)
     except (VmbootError, OSError) as exc:
         print(f"session-start: {exc}", file=sys.stderr)

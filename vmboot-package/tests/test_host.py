@@ -1,6 +1,7 @@
 import hashlib
 import json
 import shutil
+import tarfile
 import tomllib
 import urllib.error
 from datetime import date
@@ -10,8 +11,8 @@ from urllib.parse import parse_qs
 import pytest
 from vmboot.cli import _build_parser
 from vmboot.errors import VmbootError
-from vmboot.host.boxes import Boxes
-from vmboot.host.hook import session_start
+from vmboot.host.boxes import Boxes, recompress_box
+from vmboot.host.hook import install_tools, session_start, tool_report
 from vmboot.host.ops import Lab, ordered
 from vmboot.host.pipeline import Pipeline
 from vmboot.host.publish import Publisher
@@ -163,12 +164,12 @@ def test_session_start_starts_a_stopped_admin_and_does_not_create(tmp_path):
     def finder(name):
         return f"/usr/bin/{name}"
 
-    assert session_start(lab, finder) == 0
+    assert session_start(lab, finder, plugins={"vagrant-qemu"}) == 0
     ups = [call["args"] for call in runner.calls if call["args"][:2] == ["vagrant", "up"]]
     assert ups == [["vagrant", "up", "--no-provision"]]
     seen["state"] = "not_created"
     runner.calls.clear()
-    assert session_start(lab, finder) == 0
+    assert session_start(lab, finder, plugins={"vagrant-qemu"}) == 0
     assert not [call for call in runner.calls if call["args"][:2] == ["vagrant", "up"]]
 
 
@@ -227,7 +228,9 @@ def test_tasks_file_matches_the_inventory():
     assert "Install Lab Tools" in text
     assert "Mirror Base Box" in text
     assert "Package & Push Base" in text
-    assert "Package & Push VM uat-macbook" in text
+    assert "Package & Push Box agent" in text
+    assert "Package & Push Box hub" in text
+    assert "Package & Push VM uat-macbook" not in text
     assert "Package & Push VM registry-macbook" not in text
     assert "Package & Push Python (all)" in text
     assert "Package & Push Images (all)" in text
@@ -277,11 +280,11 @@ def test_mirror_base_repackages_and_uploads(tmp_path):
     repackage = next(
         call for call in runner.calls if call["args"][:3] == ["vagrant", "box", "repackage"]
     )
-    assert repackage["args"][3:] == ["bento/ubuntu-24.04", "virtualbox", "202510.26.0"]
+    assert repackage["args"][3:] == ["debian/trixie64", "libvirt", "13.20260519.1"]
     upload = next(call for call in runner.calls if call["args"][:2] == ["vagrant", "upload"])
-    assert upload["args"][3] == ("/srv/stratum-boxes/bento/ubuntu-24.04/202510.26.0/virtualbox.box")
+    assert upload["args"][3] == ("/srv/stratum-boxes/debian/trixie64/13.20260519.1/libvirt.box")
     written = json.loads(catalogs["written"])
-    assert written["versions"][-1]["version"] == "202510.26.0"
+    assert written["versions"][-1]["version"] == "13.20260519.1"
     checksum = written["versions"][-1]["providers"][0]["checksum"]
     assert checksum == hashlib.sha256(b"mirrored").hexdigest()
     assert "description" not in written
@@ -297,19 +300,19 @@ def test_package_base_bumps_the_catalog_and_uploads(tmp_path):
     current = json.dumps(
         {
             "name": "stratum/base",
-            "description": "Parent: bento/ubuntu-24.04",
+            "description": "Parent: debian/trixie64",
             "versions": [{"version": "2026.1126.1", "providers": []}],
         }
     )
     parent = json.dumps(
         {
-            "name": "bento/ubuntu-24.04",
-            "versions": [{"version": "202510.26.0", "providers": []}],
+            "name": "debian/trixie64",
+            "versions": [{"version": "13.20260519.1", "providers": []}],
         }
     )
     catalogs = {
         "/srv/stratum-boxes/stratum/base/catalog.json": current,
-        "/srv/stratum-boxes/bento/ubuntu-24.04/catalog.json": parent,
+        "/srv/stratum-boxes/debian/trixie64/catalog.json": parent,
     }
     runner = FakeRunner(_box_handler(catalogs))
     lab = Lab(tmp_path, runner=runner, platform="darwin")
@@ -322,33 +325,33 @@ def test_package_base_bumps_the_catalog_and_uploads(tmp_path):
     expected = tmp_path / "build" / "boxes" / "stratum-base-2026.1126.2.box"
     assert packaged == [str(expected)]
     upload = next(call for call in runner.calls if call["args"][:2] == ["vagrant", "upload"])
-    assert upload["args"][3].endswith("/stratum/base/2026.1126.2/virtualbox.box")
+    assert upload["args"][3].endswith("/stratum/base/2026.1126.2/libvirt.box")
     builder = _builder_calls(runner, tmp_path)
     assert [call["args"][1] for call in builder] == ["destroy", "up", "package", "destroy"]
     for call in builder:
-        assert call["env"]["STRATUM_BUILD_PARENT"] == "bento/ubuntu-24.04"
-        assert call["env"]["STRATUM_BUILD_PARENT_VERSION"] == "202510.26.0"
+        assert call["env"]["STRATUM_BUILD_PARENT"] == "debian/trixie64"
+        assert call["env"]["STRATUM_BUILD_PARENT_VERSION"] == "13.20260519.1"
     up = next(call for call in builder if call["args"][:2] == ["vagrant", "up"])
     assert up["env"]["STRATUM_BUILD_LAYER"] == "base"
     assert up["env"]["STRATUM_BUILD_HUB"] == "0"
-    assert "/boxes/bento/ubuntu-24.04/catalog.json" in up["env"]["STRATUM_BUILD_PARENT_URL"]
+    assert "/boxes/debian/trixie64/catalog.json" in up["env"]["STRATUM_BUILD_PARENT_URL"]
     written = json.loads(catalogs["written"])
     assert [item["version"] for item in written["versions"]] == ["2026.1126.1", "2026.1126.2"]
     provider = written["versions"][-1]["providers"][0]
-    assert provider["name"] == "virtualbox"
+    assert provider["name"] == "libvirt"
     assert provider["architecture"] == "amd64"
     assert provider["checksum_type"] == "sha256"
     assert provider["checksum"] == hashlib.sha256(b"boxed").hexdigest()
     assert provider["url"] == (
         "https://stratum-registry-macbook.labnet-01.ts.net"
-        "/boxes/stratum/base/2026.1126.2/virtualbox.box"
+        "/boxes/stratum/base/2026.1126.2/libvirt.box"
     )
-    assert written["description"] == "Parent: bento/ubuntu-24.04 202510.26.0"
+    assert written["description"] == "Parent: debian/trixie64 13.20260519.1"
     destroys = [call for call in runner.calls if call["args"][:2] == ["vagrant", "destroy"]]
     assert len(destroys) == 2
 
 
-def test_package_admin_pulls_the_hub_profile(tmp_path):
+def test_package_hub_pulls_the_hub_profile(tmp_path):
     copy_tree(tmp_path)
     parent = json.dumps(
         {
@@ -363,7 +366,7 @@ def test_package_admin_pulls_the_hub_profile(tmp_path):
     catalogs = {"/srv/stratum-boxes/stratum/base/catalog.json": parent}
     runner = FakeRunner(_box_handler(catalogs))
     lab = Lab(tmp_path, runner=runner, platform="darwin")
-    assert Boxes(lab, today=date(2026, 11, 26)).package("vm", "admin-macbook") == 0
+    assert Boxes(lab, today=date(2026, 11, 26)).package("hub") == 0
     builder = _builder_calls(runner, tmp_path)
     assert [call["args"][1] for call in builder] == ["destroy", "up", "package", "destroy"]
     for call in builder:
@@ -381,8 +384,90 @@ def test_package_refuses_when_the_parent_is_missing(tmp_path):
     runner = FakeRunner(_box_handler({}))
     lab = Lab(tmp_path, runner=runner, platform="darwin")
     with pytest.raises(VmbootError, match="Run vmboot host box package base first"):
-        Boxes(lab, today=date(2026, 11, 26)).package("vm", "uat-macbook")
+        Boxes(lab, today=date(2026, 11, 26)).package("agent")
     assert not [call for call in runner.calls if call["args"][:2] == ["vagrant", "up"]]
+
+
+def _box_tar(path, payload):
+    image = path.parent / "box.img"
+    meta = path.parent / "metadata.json"
+    image.write_bytes(payload)
+    meta.write_text('{"provider":"libvirt"}\n')
+    with tarfile.open(path, "w") as archive:
+        archive.add(image, arcname="box.img")
+        archive.add(meta, arcname="metadata.json")
+
+
+def test_recompress_repacks_an_uncompressed_image(tmp_path):
+    box = tmp_path / "role.box"
+    _box_tar(box, b"q" * 40)
+
+    def handler(args, _input, _cwd):
+        if args[:3] == ["qemu-img", "check", "--output=json"]:
+            return Result(0, json.dumps({"compressed-clusters": 0}), "")
+        if args[:2] == ["qemu-img", "convert"]:
+            Path(args[-1]).write_bytes(b"small")
+            return Result(0, "", "")
+        return Result(1, "", "unexpected")
+
+    runner = FakeRunner(handler)
+    recompress_box(box, runner)
+    with tarfile.open(box) as archive:
+        assert archive.extractfile("box.img").read() == b"small"
+        assert archive.extractfile("metadata.json").read().startswith(b"{")
+    assert ["qemu-img", "convert", "-c"] == runner.calls[1]["args"][:3]
+
+
+def test_recompress_leaves_a_compressed_image(tmp_path):
+    box = tmp_path / "role.box"
+    _box_tar(box, b"already")
+    before = box.read_bytes()
+
+    def handler(args, _input, _cwd):
+        if args[:3] == ["qemu-img", "check", "--output=json"]:
+            return Result(0, json.dumps({"compressed-clusters": 3}), "")
+        return Result(1, "", "unexpected")
+
+    runner = FakeRunner(handler)
+    recompress_box(box, runner)
+    assert box.read_bytes() == before
+    assert all(call["args"][:2] != ["qemu-img", "convert"] for call in runner.calls)
+
+
+def test_tool_report_on_linux_names_libvirt():
+    text = tool_report(lambda _name: "", platform="linux", plugins=set(), groups=set())
+    assert "qemu-system-x86" in text
+    assert "vagrant-libvirt --plugin-version 0.12.2" in text
+    assert "libvirt group" in text
+
+
+def test_tool_report_on_macos_is_empty_when_the_tools_are_present():
+    text = tool_report(
+        lambda _name: "/usr/bin/tool",
+        platform="darwin",
+        plugins={"vagrant-qemu"},
+    )
+    assert text == ""
+
+
+def test_install_tools_on_macos_installs_qemu_and_the_plugin():
+    runner = FakeRunner(lambda *_args: Result(0, "", ""))
+
+    def finder(name):
+        if name in {"brew", "vagrant"}:
+            return f"/usr/bin/{name}"
+        return ""
+
+    assert install_tools(runner, finder, platform="darwin", plugins=set()) == 0
+    assert runner.calls[0]["args"][:3] == ["/usr/bin/brew", "install", "qemu"]
+    assert runner.calls[1]["args"] == [
+        "vagrant",
+        "plugin",
+        "install",
+        "vagrant-qemu",
+        "--plugin-version",
+        "0.8.0",
+    ]
 
 
 def test_package_refuses_a_stopped_registry(tmp_path):
@@ -890,14 +975,14 @@ def test_release_orders_start_publish_box_and_create(tmp_path, monkeypatch):
     copy_tree(tmp_path)
     _projects(tmp_path)
     vagrant_home = tmp_path / "vagrant-home"
-    box_dir = vagrant_home / "boxes" / "stratum-VAGRANTSLASH-uat-macbook"
+    box_dir = vagrant_home / "boxes" / "stratum-VAGRANTSLASH-agent"
     box_dir.mkdir(parents=True)
     (box_dir / "metadata_url").write_text(
-        "https://stratum-registry-macbook.labnet-01.ts.net/stratum/uat-macbook/catalog.json"
+        "https://stratum-registry-macbook.labnet-01.ts.net/stratum/agent/catalog.json"
     )
     monkeypatch.setenv("VAGRANT_HOME", str(vagrant_home))
     states = {"admin-macbook": "poweroff", "registry-macbook": "poweroff"}
-    installed = "stratum/uat-macbook (virtualbox, 2026.1128.1)\n"
+    installed = "stratum/agent (libvirt, 2026.1128.1)\n"
     runner = FakeRunner(_pipeline_handler({}, states=states, boxes=installed))
     lab = Lab(tmp_path, runner=runner, platform="darwin", tailnet=RecordingTailnet())
     assert Pipeline(lab, stamp=STAMP).release("uat-macbook") == 0
@@ -920,14 +1005,12 @@ def test_release_orders_start_publish_box_and_create(tmp_path, monkeypatch):
         "box",
         "update",
         "--box",
-        "stratum/uat-macbook",
+        "stratum/agent",
         "--provider",
-        "virtualbox",
+        "qemu",
     ]
     assert Path(calls[update]["cwd"]) == tmp_path / "vm" / "machines" / "uat-macbook"
-    catalog = (
-        "https://stratum-registry-macbook.labnet-01.ts.net/boxes/stratum/uat-macbook/catalog.json"
-    )
+    catalog = "https://stratum-registry-macbook.labnet-01.ts.net/boxes/stratum/agent/catalog.json"
     assert (box_dir / "metadata_url").read_text() == catalog
     hello_args = calls[hello]["args"]
     assert f"PACKAGE_VERSION=0.1.6.dev{STAMP}" in hello_args
@@ -940,8 +1023,8 @@ def test_release_skips_base_boxes_that_are_already_published(tmp_path):
     copy_tree(tmp_path)
     _projects(tmp_path)
     catalogs = {
-        "/srv/stratum-boxes/bento/ubuntu-24.04/catalog.json": json.dumps(
-            {"name": "bento/ubuntu-24.04", "versions": [{"version": "202510.26.0"}]}
+        "/srv/stratum-boxes/debian/trixie64/catalog.json": json.dumps(
+            {"name": "debian/trixie64", "versions": [{"version": "13.20260519.1"}]}
         ),
         "/srv/stratum-boxes/stratum/base/catalog.json": json.dumps(
             {"name": "stratum/base", "versions": [{"version": "2026.1128.1"}]}

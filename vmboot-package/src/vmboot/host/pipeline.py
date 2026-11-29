@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 
 from vmboot.errors import VmbootError
-from vmboot.host.boxes import Boxes
+from vmboot.host.boxes import Boxes, box_role
 from vmboot.host.publish import Publisher, utc_stamp
 from vmboot.inventory import machine_dir
 
@@ -18,6 +18,7 @@ class Pipeline:
 
     def release(self, name):
         vm = self.lab.inventory.vm(name)
+        role = box_role(vm)
         self._ensure_foundations()
         stamp = self.stamp or utc_stamp()
         self.publisher.python("", stamp)
@@ -27,8 +28,8 @@ class Pipeline:
             self.boxes.mirror_base()
         if not self.boxes.published("stratum/base"):
             self.boxes.package("base")
-        self.boxes.package("vm", vm.name)
-        self._update_local_box(vm)
+        self.boxes.package(role)
+        self._update_local_box(vm, role)
         return self.lab.create(vm.name)
 
     def refresh(self, name):
@@ -52,20 +53,34 @@ class Pipeline:
         if self.lab.vagrant_for(vm).status() == "not_created":
             raise VmbootError(f"{vm.name} does not exist. Run Create VM {vm.name}.")
 
-    def _update_local_box(self, vm):
+    def _update_local_box(self, vm, role):
         if not self.lab.is_local(vm):
             return
-        box = f"stratum/{vm.name}"
+        box = f"stratum/{role}"
         if not _box_installed(self.lab, box):
             return
         catalog = f"{self.lab.inventory.lab.boxes_url}/{box}/catalog.json"
         _point_box_at_catalog(box, catalog)
         self.lab.runner.run(
-            ["vagrant", "box", "update", "--box", box, "--provider", "virtualbox"],
+            [
+                "vagrant",
+                "box",
+                "update",
+                "--box",
+                box,
+                "--provider",
+                host_provider(self.lab.platform),
+            ],
             cwd=machine_dir(self.lab.root, vm.name),
             check=True,
             stream=True,
         )
+
+
+def host_provider(platform):
+    if platform == "darwin":
+        return "qemu"
+    return "libvirt"
 
 
 def _vagrant_home():

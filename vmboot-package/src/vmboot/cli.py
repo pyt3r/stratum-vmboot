@@ -162,9 +162,9 @@ def _dispatch(args):
         if args.box_command == "mirror-base":
             return boxes.mirror_base()
         if args.box_command == "package":
-            if args.layer == "base":
-                return boxes.package("base")
-            return boxes.package("vm", args.layer)
+            if args.layer not in {"base", "agent", "hub"}:
+                raise VmbootError("Package base, agent, or hub.")
+            return boxes.package(args.layer)
         raise VmbootError(f"Unknown box command {args.box_command}.")
     raise VmbootError(f"Unknown command {command}.")
 
