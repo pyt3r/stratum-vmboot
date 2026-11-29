@@ -56,10 +56,11 @@ def _kept_entries(name, entries):
 
 
 def box_role(vm):
+    """Role box this VM boots. Admin and the registry boot the lab Debian box."""
     if vm.role == "registry":
         raise VmbootError(f"{vm.name} is the registry and is not packaged.")
     if vm.role == "admin":
-        return "hub"
+        return None
     return "agent"
 
 
@@ -154,15 +155,13 @@ class Boxes:
         if role == "base":
             name = "stratum/base"
             parent = lab.box
-            hub = False
             build_layer = "base"
-        elif role in {"agent", "hub"}:
-            name = f"stratum/{role}"
+        elif role == "agent":
+            name = "stratum/agent"
             parent = "stratum/base"
-            hub = role == "hub"
             build_layer = "vm"
         else:
-            raise VmbootError("Package base, agent, or hub.")
+            raise VmbootError("Package base or agent.")
         _require_name(name)
         registry = self.lab.registry()
         parent_version = self._parent_version(build_layer, self._read_catalog(registry, parent))
@@ -176,7 +175,6 @@ class Boxes:
             "STRATUM_BUILD_PARENT_URL": f"{lab.boxes_url}/{parent}/catalog.json",
             "STRATUM_BUILD_PARENT_VERSION": parent_version,
             "STRATUM_BUILD_LAYER": build_layer,
-            "STRATUM_BUILD_HUB": "1" if hub else "0",
         }
         dest = self.lab.root / "build" / "boxes" / f"{name.replace('/', '-')}-{version}.box"
         self._build(env, dest)

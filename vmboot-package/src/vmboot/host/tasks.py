@@ -34,15 +34,12 @@ def render_tasks(inventory):
         _task("Install Lab Tools", ["host", "install-tools"], _presentation()),
         _task("Mirror Base Box", ["host", "box", "mirror-base"], _presentation()),
         _task("Package & Push Base", ["host", "box", "package", "base"], _presentation()),
+        _task(
+            "Package & Push Box agent",
+            ["host", "box", "package", "agent"],
+            _presentation(),
+        ),
     ]
-    for role in ("agent", "hub"):
-        tasks.append(
-            _task(
-                f"Package & Push Box {role}",
-                ["host", "box", "package", role],
-                _presentation(),
-            )
-        )
     tasks.append(
         _task(
             "Package & Push Python (all)",
