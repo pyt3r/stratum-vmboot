@@ -3,7 +3,8 @@ from pathlib import Path
 
 import pytest
 from vmboot.errors import VmbootError
-from vmboot.guest.roles import GuestPaths, sync_guest_stacks, update_guest
+from vmboot.guest.roles import GuestPaths, _pull_images, sync_guest_stacks, update_guest
+from vmboot.guest.stack import install_stack_files
 from vmboot.inventory import load_inventory
 from vmboot.render import render_vm_env
 from vmboot.run import Result
@@ -96,6 +97,8 @@ def test_admin_update_mints_a_key_and_starts_the_hub(tmp_path):
     assert hub and "hub" in hub[0]["args"]
     assert paths.return_key.read_text().strip() == "priv"
     assert "KOMODO_ONBOARDING_KEY=priv" in (paths.secrets / "komodo.env").read_text()
+    written = (paths.komodo / "stacks" / "hello" / ".env").read_text()
+    assert written == "STRATUM_REGISTRY=stratum-registry-macbook.labnet-01.ts.net\n"
     assert any(url.endswith("/write/CreateOnboardingKey") for url in transport.urls)
     auth = [
         call["env"]["TS_AUTHKEY"]
@@ -249,6 +252,44 @@ def test_sync_stacks_ignores_an_unknown_server(tmp_path, capsys):
     )
     assert "not a Komodo stack server" in capsys.readouterr().out
     assert not any(url.endswith("CreateStack") for url in transport.urls)
+
+
+def test_install_stack_files_writes_registry_env(tmp_path):
+    work = tmp_path / "work"
+    hello = work / "stacks" / "hello"
+    hello.mkdir(parents=True)
+    (work / "stacks" / "list").write_text("stacks/hello/compose.yaml\n")
+    (hello / "compose.yaml").write_text("name: hello\n")
+    names = install_stack_files(
+        work,
+        tmp_path / "komodo",
+        {"STRATUM_REGISTRY": "stratum-registry-macbook.labnet-01.ts.net"},
+    )
+    assert names == ["hello"]
+    env = tmp_path / "komodo" / "stacks" / "hello" / ".env"
+    assert env.read_text() == "STRATUM_REGISTRY=stratum-registry-macbook.labnet-01.ts.net\n"
+    assert (tmp_path / "komodo" / "stacks" / "hello" / "compose.yaml").is_file()
+
+
+def test_pull_images_expands_the_registry(tmp_path):
+    (tmp_path / "images").write_text("${STRATUM_REGISTRY}/stratum-platform/hello:latest\n")
+    runner = FakeRunner()
+    _pull_images(
+        runner,
+        tmp_path,
+        {"STRATUM_REGISTRY": "stratum-registry-macbook.labnet-01.ts.net"},
+    )
+    assert runner.calls[0]["args"] == [
+        "docker",
+        "pull",
+        "stratum-registry-macbook.labnet-01.ts.net/stratum-platform/hello:latest",
+    ]
+
+
+def test_pull_images_names_a_missing_variable(tmp_path):
+    (tmp_path / "images").write_text("${STRATUM_REGISTRY}/stratum-platform/hello:latest\n")
+    with pytest.raises(VmbootError, match="STRATUM_REGISTRY"):
+        _pull_images(FakeRunner(), tmp_path, {})
 
 
 def test_wrong_vm_name_is_refused(tmp_path):

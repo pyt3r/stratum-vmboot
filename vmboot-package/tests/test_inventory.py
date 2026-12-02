@@ -24,6 +24,16 @@ def test_vmboot_image_floats_to_latest():
     assert (vmboot.context, vmboot.package) == ("vmboot-package", "vmboot-package")
 
 
+def test_every_vm_env_names_the_registry():
+    inv = inventory()
+    seen = set()
+    for vm in inv.vms:
+        seen.add(vm.role)
+        text = render_vm_env(inv, vm)
+        assert f"STRATUM_REGISTRY={inv.lab.registry_host}" in text
+    assert seen == {"admin", "dev", "uat", "registry"}
+
+
 def test_admin_env_uses_vm_hostnames():
     inv = inventory()
     text = render_vm_env(inv, inv.vm("admin-macbook"))

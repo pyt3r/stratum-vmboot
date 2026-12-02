@@ -13,6 +13,7 @@ def render_vm_env(inventory, vm):
         "TS_HOSTNAME": vm.hostname,
         "TS_TAG": vm.tag,
         "TS_TAILNET": tailnet,
+        "STRATUM_REGISTRY": inventory.lab.registry_host,
     }
     if vm.role == "admin":
         others = [item for item in inventory.vms if item.role != "admin"]
