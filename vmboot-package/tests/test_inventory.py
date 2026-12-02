@@ -41,6 +41,7 @@ def test_admin_env_uses_vm_hostnames():
     assert "TS_TAG=stratum-admin" in text
     assert "KOMODO_HOST=https://stratum-admin-macbook.labnet-01.ts.net" in text
     assert "PERIPHERY_CORE_ADDRESS=ws://127.0.0.1:9120" in text
+    assert "RELAY_SSH=lab@lab-mac" in text
     assert "stratum-dev-macbook" in text
     assert "stratum-uat-macbook" in text
     assert "stratum-uat-desktop" in text
@@ -52,6 +53,7 @@ def test_dev_env_dials_admin_on_the_tailnet():
     assert "STRATUM_ROLE=dev" in text
     assert "PERIPHERY_CORE_ADDRESS=ws://stratum-admin-macbook.labnet-01.ts.net:9120" in text
     assert "KOMODO_HOST" not in text
+    assert "RELAY_SSH" not in text
 
 
 def test_bootstrap_env_carries_the_image():

@@ -10,14 +10,15 @@ from urllib.parse import parse_qs
 import pytest
 from vmboot.cli import _build_parser
 from vmboot.errors import VmbootError
+from vmboot.host.actions import actions_text
 from vmboot.host.boxes import Boxes, box_role, recompress_box
 from vmboot.host.hook import install_tools, session_start, tool_report
-from vmboot.host.ops import Lab, ordered
+from vmboot.host.ops import Lab, accepted_gate, ordered
 from vmboot.host.pipeline import Pipeline
 from vmboot.host.publish import Publisher, release_version
 from vmboot.host.remote import remote_args
 from vmboot.host.tailnet import Tailnet, client_id_from
-from vmboot.host.tasks import tasks_text
+from vmboot.host.tasks import tasks_text, write_tasks
 from vmboot.inventory import load_inventory
 from vmboot.run import Result
 
@@ -82,6 +83,188 @@ def test_create_group_brings_admin_up_before_the_others(tmp_path):
     syncs = [call for call in runner.calls if "sync-stacks" in call["args"][-1]]
     assert len(syncs) == 1
     assert "--server" not in syncs[0]["args"][-1]
+
+
+def _record_power(events, states):
+    def handler(args, _input, cwd):
+        name = Path(cwd).name if cwd else ""
+        if args[:3] == ["vagrant", "status", "--machine-readable"]:
+            return status(states.get(name, "not_created"))
+        if args[:2] == ["vagrant", "halt"]:
+            states[name] = "poweroff"
+            events.append(("halt", name))
+            return Result(0, "", "")
+        if args[:2] == ["vagrant", "up"]:
+            states[name] = "running"
+            events.append(("up", name))
+            return Result(0, "", "")
+        if args[:3] == ["vagrant", "ssh", "-c"]:
+            if "docker restart" in args[3]:
+                events.append(("periphery", name))
+            elif "docker ps" in args[3]:
+                events.append(("wait", name))
+                return Result(0, "Up 2 seconds\n", "")
+        return Result(0, "", "")
+
+    return handler
+
+
+def test_restart_stops_then_starts_and_waits_for_periphery(tmp_path):
+    copy_tree(tmp_path)
+    events = []
+    slept = []
+    runner = FakeRunner(_record_power(events, {"uat-macbook": "running"}))
+    lab = Lab(tmp_path, runner=runner, platform="darwin", sleep=slept.append)
+    assert lab.restart("uat-macbook") == 0
+    assert events == [
+        ("halt", "uat-macbook"),
+        ("up", "uat-macbook"),
+        ("periphery", "uat-macbook"),
+        ("wait", "uat-macbook"),
+    ]
+    assert slept == [5]
+
+
+def test_restart_skips_periphery_on_admin(tmp_path):
+    copy_tree(tmp_path)
+    events = []
+    runner = FakeRunner(_record_power(events, {"admin-macbook": "running"}))
+    assert Lab(tmp_path, runner=runner, platform="darwin").restart("admin-macbook") == 0
+    assert [kind for kind, _name in events] == ["halt", "up"]
+
+
+def test_restart_group_stops_in_reverse_and_starts_forward(tmp_path):
+    copy_tree(tmp_path)
+    events = []
+    slept = []
+    states = {
+        name: "running"
+        for name in ("admin-macbook", "registry-macbook", "dev-macbook", "uat-macbook")
+    }
+    runner = FakeRunner(_record_power(events, states))
+    lab = Lab(tmp_path, runner=runner, platform="darwin", sleep=slept.append)
+    assert lab.restart_group("macbook") == 0
+    assert [name for kind, name in events if kind == "halt"] == [
+        "uat-macbook",
+        "dev-macbook",
+        "registry-macbook",
+        "admin-macbook",
+    ]
+    assert [name for kind, name in events if kind == "up"] == [
+        "admin-macbook",
+        "registry-macbook",
+        "dev-macbook",
+        "uat-macbook",
+    ]
+    assert [name for kind, name in events if kind == "periphery"] == [
+        "registry-macbook",
+        "dev-macbook",
+        "uat-macbook",
+    ]
+    assert [name for kind, name in events if kind == "wait"] == [
+        "registry-macbook",
+        "dev-macbook",
+        "uat-macbook",
+    ]
+    assert slept == [5]
+
+
+def test_update_images_prepares_vmboot_before_the_guest(tmp_path):
+    copy_tree(tmp_path)
+    runner = FakeRunner(lambda args, _input, _cwd: status("running"))
+    assert Lab(tmp_path, runner=runner, platform="darwin").update_images("dev-macbook") == 0
+    ssh = [call["args"][3] for call in runner.calls if call["args"][:3] == ["vagrant", "ssh", "-c"]]
+    assert ssh[0].startswith("sudo bash -lc ")
+    assert "docker pull" in ssh[0]
+    assert ssh[1] == "sudo vmboot guest update-images"
+
+
+def test_update_images_group_runs_admin_first(tmp_path):
+    copy_tree(tmp_path)
+    names = []
+
+    def handler(args, _input, cwd):
+        if args[:3] == ["vagrant", "status", "--machine-readable"]:
+            return status("running")
+        if args[:3] == ["vagrant", "ssh", "-c"] and "guest update-images" in args[3]:
+            names.append(Path(cwd).name)
+        return Result(0, "", "")
+
+    Lab(tmp_path, runner=FakeRunner(handler), platform="darwin").update_images_group("macbook")
+    assert names == ["admin-macbook", "registry-macbook", "dev-macbook", "uat-macbook"]
+
+
+def test_update_images_group_relays_without_a_key(tmp_path):
+    copy_tree(tmp_path)
+
+    def handler(args, _input, _cwd):
+        if args[0] == "tailscale":
+            return Result(0, "stratum-admin-macbook active\n", "")
+        return Result(0, "", "")
+
+    runner = FakeRunner(handler)
+    Lab(tmp_path, runner=runner, platform="darwin").update_images_group("desktop")
+    ssh = [call for call in runner.calls if call["args"][0] == "ssh"]
+    assert len(ssh) == 1
+    assert "update-images --group desktop" in ssh[0]["args"][-1]
+    assert "--key-stdin" not in ssh[0]["args"][-1]
+
+
+def test_gate_allows_inventory_targets_and_rejects_the_rest():
+    inventory = load_inventory(ROOT / "vm" / "inventory.toml")
+    assert accepted_gate("restart uat-macbook", inventory) == ["restart", "uat-macbook"]
+    assert accepted_gate("update-images --group desktop", inventory) == [
+        "update-images",
+        "--group",
+        "desktop",
+    ]
+    for command in (
+        "update admin-macbook",
+        "delete uat-macbook",
+        "restart",
+        "restart --group",
+        "restart --group nope",
+        "start unknown-vm",
+        "gate restart uat-macbook",
+    ):
+        with pytest.raises(VmbootError):
+            accepted_gate(command, inventory)
+
+
+def test_gate_invokes_the_host_command(tmp_path):
+    copy_tree(tmp_path)
+    seen = []
+    lab = Lab(tmp_path, runner=FakeRunner(lambda *_args: Result(0, "", "")), platform="darwin")
+    assert lab.gate("start dev-macbook", invoke=lambda argv: seen.append(argv) or 0) == 0
+    assert seen == [["host", "start", "dev-macbook"]]
+
+
+def test_relay_key_installs_a_forced_command(tmp_path):
+    copy_tree(tmp_path)
+    auth = tmp_path / "authorized_keys"
+
+    def handler(args, _input, _cwd):
+        if args[0] == "ssh-keygen":
+            dest = Path(args[args.index("-f") + 1])
+            dest.write_text("private\n")
+            dest.with_name(dest.name + ".pub").write_text("ssh-ed25519 AAAArelay komodo-relay\n")
+            return Result(0, "", "")
+        if args[0] == "ssh-keyscan":
+            assert args[-1] == "lab-mac"
+            return Result(0, "lab-mac ssh-ed25519 AAAAhost\n", "")
+        return Result(0, "", "")
+
+    runner = FakeRunner(handler)
+    lab = Lab(tmp_path, runner=runner, platform="darwin")
+    assert lab.relay_key(authorized_keys=auth) == 0
+    text = auth.read_text()
+    assert 'PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin .venv/bin/vmboot host gate"' in text
+    assert text.strip().endswith("ssh-ed25519 AAAArelay komodo-relay")
+    known = tmp_path / "secrets" / "vms" / "admin-macbook" / "komodo-relay" / "known_hosts"
+    assert "AAAAhost" in known.read_text()
+    runner.calls.clear()
+    assert lab.relay_key(authorized_keys=auth) == 0
+    assert not [call for call in runner.calls if call["args"][0] == "ssh-keygen"]
 
 
 def test_stop_group_halts_admin_last(tmp_path):
@@ -243,6 +426,36 @@ def test_tasks_file_matches_the_inventory():
     assert "host republish" in text
     assert "host release uat-macbook" in text
     assert "host refresh uat-macbook" in text
+    assert "Restart VM uat-macbook" in text
+    assert "Update Images uat-macbook" in text
+    assert "Restart All macbook" in text
+    assert "Update Images All desktop" in text
+    actions = (ROOT / "vm" / "guest" / "komodo" / "actions.json").read_text()
+    assert actions == actions_text(inventory)
+    rows = json.loads(actions)
+    by_name = {row["name"]: row["file_contents"] for row in rows}
+    assert "vmboot guest relay restart uat-macbook" in by_name["restart-uat-macbook"]
+    assert "GetServerState" in by_name["restart-uat-macbook"]
+    assert "GetServerState" not in by_name["stop-uat-macbook"]
+    assert "GetServerState" not in by_name["update-images-uat-macbook"]
+    assert "stop-admin-macbook" not in by_name
+    assert "start-admin-macbook" not in by_name
+    assert "restart-all-macbook" not in by_name
+    assert "stop-all-macbook" not in by_name
+    assert "start-all-macbook" in by_name
+    assert "update-images-admin-macbook" in by_name
+    assert "restart-all-desktop" in by_name
+
+
+def test_tasks_check_covers_both_files(tmp_path):
+    copy_tree(tmp_path)
+    inventory = load_inventory(tmp_path / "vm" / "inventory.toml")
+    write_tasks(tmp_path, inventory)
+    write_tasks(tmp_path, inventory, check=True)
+    actions = tmp_path / "vm" / "guest" / "komodo" / "actions.json"
+    actions.write_text("{}\n")
+    with pytest.raises(VmbootError, match="actions.json"):
+        write_tasks(tmp_path, inventory, check=True)
 
 
 def test_admin_has_no_role_box():

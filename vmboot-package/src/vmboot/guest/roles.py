@@ -1,5 +1,6 @@
 """Per-role guest update. Admin starts Core. The other roles start Periphery."""
 
+import json
 import os
 import string
 from dataclasses import dataclass
@@ -8,7 +9,18 @@ from pathlib import Path
 from vmboot.envfile import load, normalize_authkey, upsert
 from vmboot.errors import VmbootError
 from vmboot.guest.komodo import DockerNetworkTransport, KomodoClient
-from vmboot.guest.stack import Compose, install_stack_files, listed_lines, listed_stacks
+from vmboot.guest.stack import (
+    HELD_BACK,
+    Compose,
+    install_stack_files,
+    listed_lines,
+    listed_stacks,
+    profiles_for,
+    project_is_running,
+    recreate_project,
+    stack_images,
+)
+from vmboot.run import Runner
 
 PERIPHERY_VOLUME_KEY = "/var/lib/docker/volumes/stratum-vps_komodo-keys/_data/periphery.key"
 
@@ -218,6 +230,7 @@ def _admin_hub(paths, runner, vm_env, token, names, stack, transport, sleep, att
         _publish_key(paths, key)
     client.ensure_registry(jwt, token)
     client.ensure_stacks(jwt, names, _guests(vm_env), "/etc/komodo/stacks")
+    _ensure_actions(client, jwt, paths)
 
 
 def update_guest(paths, runner, *, expect_vm="", transport=None, sleep=None, attempts=30):
@@ -296,6 +309,7 @@ def sync_guest_stacks(
         guests = [item for item in guests if item == server]
         if not guests:
             print(f"{server} is not a Komodo stack server, so stacks were not synced.")
+            _ensure_actions(client, jwt, paths)
             return 0
     client.wait_for_servers(jwt, guests)
     names = []
@@ -303,4 +317,167 @@ def sync_guest_stacks(
         if name not in names:
             names.append(name)
     client.ensure_stacks(jwt, names, guests, "/etc/komodo/stacks", redeploy=redeploy)
+    _ensure_actions(client, jwt, paths)
     return 0
+
+
+def _ensure_actions(client, jwt, paths):
+    path = Path(paths.work) / "komodo" / "actions.json"
+    if not path.is_file():
+        print(f"Missing {path}, so Komodo actions were not configured.")
+        return
+    try:
+        rows = json.loads(path.read_text())
+    except json.JSONDecodeError as exc:
+        raise VmbootError(f"Could not read {path}. {exc}") from exc
+    if not isinstance(rows, list):
+        raise VmbootError(f"{path} must be a list.")
+    client.ensure_actions(jwt, rows)
+
+
+def _image_id(runner, image):
+    result = runner.run(["docker", "image", "inspect", "--format", "{{.Id}}", image], check=False)
+    if result.code != 0:
+        return ""
+    return result.out.strip()
+
+
+def _add_images(images, seen, lines):
+    for image in lines:
+        if image and image not in seen:
+            seen.add(image)
+            images.append(image)
+
+
+def update_images(paths, runner):
+    vm_env_path = paths.generated / "vm.env"
+    if not vm_env_path.is_file():
+        raise VmbootError(f"Missing {vm_env_path}.")
+    vm_env = load(vm_env_path)
+    role = vm_env.get("STRATUM_ROLE", "")
+    if not role:
+        raise VmbootError(f"STRATUM_ROLE is empty in {vm_env_path}.")
+    stack = _compose(runner, paths, {})
+    profiles = profiles_for(role)
+    images = []
+    seen = set()
+    _add_images(images, seen, stack.config_images(profiles))
+    projects = []
+    for name, _relative in listed_stacks(paths.work):
+        run_dir = paths.komodo / "stacks" / name
+        compose_file = run_dir / "compose.yaml"
+        if not compose_file.is_file():
+            print(f"Missing {compose_file}, so that stack was not updated.")
+            continue
+        project_images = stack_images(runner, run_dir, name)
+        _add_images(images, seen, project_images)
+        projects.append((name, run_dir, project_images))
+    expanded = [_expand_image(line, vm_env) for line in listed_lines(paths.work / "images")]
+    _add_images(images, seen, expanded)
+    changed = set()
+    for image in images:
+        before = _image_id(runner, image)
+        print(f"Pulling {image}.")
+        result = runner.run(["docker", "pull", image])
+        if result.code != 0:
+            raise VmbootError(result.detail(f"Could not pull {image}."))
+        if _image_id(runner, image) != before:
+            changed.add(image)
+    held = []
+    for name, image, service_profiles in stack.config_services(profiles):
+        if image not in changed:
+            continue
+        if name in HELD_BACK:
+            held.append(name)
+            continue
+        if not stack.service_id(name):
+            continue
+        args = []
+        for profile in service_profiles:
+            args.extend(["--profile", profile])
+        args.extend(["up", "-d", "--no-deps", name])
+        result = stack.run(args, check=False)
+        if result.code != 0:
+            raise VmbootError(result.detail(f"Could not recreate {name}."))
+    if held:
+        print("Held back " + ", ".join(held) + ". vmboot host update recreates them.")
+    for name, run_dir, project_images in projects:
+        if not any(image in changed for image in project_images):
+            continue
+        if not project_is_running(runner, run_dir, name):
+            continue
+        recreate_project(runner, run_dir, name)
+    return 0
+
+
+def relay(paths, runner, args):
+    args = list(args)
+    if args[:1] == ["--"]:
+        args = args[1:]
+    vm_env_path = paths.generated / "vm.env"
+    if not vm_env_path.is_file():
+        raise VmbootError(f"Missing {vm_env_path}.")
+    vm_env = load(vm_env_path)
+    if vm_env.get("STRATUM_ROLE") != "admin":
+        raise VmbootError("The Komodo relay runs on the admin guest.")
+    target = vm_env.get("RELAY_SSH", "")
+    if not target:
+        raise VmbootError("RELAY_SSH is empty in vm.env.")
+    if not args:
+        raise VmbootError("Name a host command to relay.")
+    image = os.environ.get("VMBOOT_IMAGE", "")
+    if not image:
+        raise VmbootError("VMBOOT_IMAGE is empty.")
+    stack = _compose(runner, paths, {})
+    container_id = stack.service_id("tailscale")
+    if not container_id:
+        raise VmbootError("The tailscale container is not running.")
+    result = runner.run(
+        [
+            "docker",
+            "run",
+            "--rm",
+            "-i",
+            f"--network=container:{container_id}",
+            "-v",
+            "/opt/stratum-secrets/komodo-relay:/opt/komodo-relay:ro",
+            "-e",
+            f"RELAY_SSH={target}",
+            image,
+            "internal",
+            "ssh",
+            *args,
+        ],
+        stream=True,
+    )
+    return result.code
+
+
+def ssh_relay(args, runner=None, environ=None):
+    args = list(args)
+    if args[:1] == ["--"]:
+        args = args[1:]
+    runner = runner or Runner()
+    environ = os.environ if environ is None else environ
+    target = environ.get("RELAY_SSH", "")
+    if not target:
+        raise VmbootError("RELAY_SSH is empty.")
+    if not args:
+        raise VmbootError("Name a host command to run.")
+    result = runner.run(
+        [
+            "ssh",
+            "-i",
+            "/opt/komodo-relay/id_ed25519",
+            "-o",
+            "UserKnownHostsFile=/opt/komodo-relay/known_hosts",
+            "-o",
+            "StrictHostKeyChecking=yes",
+            "-o",
+            "BatchMode=yes",
+            target,
+            *args,
+        ],
+        stream=True,
+    )
+    return result.code

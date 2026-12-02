@@ -144,6 +144,13 @@ def stack_plan(servers, stacks, stack_names, guests, root):
     return rows
 
 
+def action_body(name, action_id, file_contents):
+    config = {"file_contents": file_contents}
+    if action_id:
+        return {"id": action_id, "config": config}
+    return {"name": name, "config": config}
+
+
 def stack_body(stack_name, stack_id, server_id, run_dir, project_name, domain, user):
     config = {
         "server_id": server_id,
@@ -296,6 +303,28 @@ class KomodoClient:
                 print(f"Could not configure Komodo stack {stack_name}. {result}")
                 continue
             self._deploy_stack(jwt, stack_name, redeploy=redeploy)
+
+    def ensure_actions(self, jwt, rows):
+        if not jwt:
+            print("Komodo Core did not accept the admin login, so the actions were not configured.")
+            return
+        existing = names_of(self._request("POST", "/read/ListActions", {"limit": 0}, jwt))
+        for row in rows:
+            name = row.get("name") or ""
+            contents = row.get("file_contents") or ""
+            if not name:
+                continue
+            action_id = existing.get(name) or ""
+            body = action_body(name, action_id, contents)
+            if action_id:
+                print(f"Updating Komodo action {name}.")
+                path = "/write/UpdateAction"
+            else:
+                print(f"Creating Komodo action {name}.")
+                path = "/write/CreateAction"
+            result = api_ok(self._request("POST", path, body, jwt), "name", self.domain)
+            if result != "ok":
+                print(f"Could not configure Komodo action {name}. {result}")
 
     def _deploy_stack(self, jwt, stack_name, redeploy=False):
         if redeploy:
