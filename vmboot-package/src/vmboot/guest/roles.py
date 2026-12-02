@@ -1,6 +1,7 @@
 """Per-role guest update. Admin starts Core. The other roles start Periphery."""
 
 import os
+import string
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -76,8 +77,18 @@ def _ghcr_login(runner, domain, user, pat_file):
     return token
 
 
-def _pull_images(runner, work):
-    for image in listed_lines(Path(work) / "images"):
+def _expand_image(line, vm_env):
+    try:
+        return string.Template(line).substitute(vm_env)
+    except KeyError as exc:
+        raise VmbootError(f"{exc.args[0]} is not set, so {line} was not pulled.") from exc
+    except ValueError as exc:
+        raise VmbootError(f"Could not expand {line}. {exc}") from exc
+
+
+def _pull_images(runner, work, vm_env):
+    for line in listed_lines(Path(work) / "images"):
+        image = _expand_image(line, vm_env)
         print(f"Pulling {image}.")
         result = runner.run(["docker", "pull", image])
         if result.code != 0:
@@ -222,10 +233,10 @@ def update_guest(paths, runner, *, expect_vm="", transport=None, sleep=None, att
     if role == "admin":
         token = _ghcr_login(runner, domain, user, paths.ghcr_pat)
         if token:
-            _pull_images(runner, paths.work)
+            _pull_images(runner, paths.work, vm_env)
     else:
         runner.run(["docker", "logout", domain])
-    names = install_stack_files(paths.work, paths.komodo)
+    names = install_stack_files(paths.work, paths.komodo, vm_env)
     stack = _compose(runner, paths, extra)
     stack.run(["up", "-d"])
     stack.run(["up", "-d", "--force-recreate", "--no-deps", "routes", "dozzle-agent"])
