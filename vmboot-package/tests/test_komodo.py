@@ -2,6 +2,7 @@ import json
 
 from vmboot.guest.komodo import (
     KomodoClient,
+    action_body,
     api_ok,
     count_of,
     jwt_from,
@@ -90,6 +91,45 @@ def _ensure(routes, guests, redeploy=False):
 
 def _deploy_urls(transport):
     return [url for url, _body in transport.calls if "/execute/Deploy" in url]
+
+
+def test_action_body_creates_or_updates():
+    created = action_body("start-uat-macbook", "", "let code")
+    assert created == {"name": "start-uat-macbook", "config": {"file_contents": "let code"}}
+    updated = action_body("start-uat-macbook", "id-1", "let code")
+    assert updated == {"id": "id-1", "config": {"file_contents": "let code"}}
+
+
+def test_ensure_actions_creates_then_updates():
+    created = Scripted(
+        [
+            ("/read/ListActions", "[]"),
+            ("/write/CreateAction", '{"name":"start-uat-macbook"}'),
+        ]
+    )
+    KomodoClient(created, "ghcr.io", "pyt3r", attempts=1).ensure_actions(
+        "jwt",
+        [{"name": "start-uat-macbook", "file_contents": "code"}],
+    )
+    assert created.calls[0] == ("http://127.0.0.1:9120/read/ListActions", {"limit": 0})
+    assert created.calls[1][0].endswith("/write/CreateAction")
+    assert created.calls[1][1] == {
+        "name": "start-uat-macbook",
+        "config": {"file_contents": "code"},
+    }
+    updated = Scripted(
+        [
+            ("/read/ListActions", '[{"name":"start-uat-macbook","id":"a1"}]'),
+            ("/write/UpdateAction", '{"name":"start-uat-macbook"}'),
+        ]
+    )
+    KomodoClient(updated, "ghcr.io", "pyt3r", attempts=1).ensure_actions(
+        "jwt",
+        [{"name": "start-uat-macbook", "file_contents": "code"}],
+    )
+    assert updated.calls[1][0].endswith("/write/UpdateAction")
+    assert updated.calls[1][1]["id"] == "a1"
+    assert updated.calls[1][1]["config"]["file_contents"] == "code"
 
 
 def test_ensure_stacks_deploys_after_create_or_update():

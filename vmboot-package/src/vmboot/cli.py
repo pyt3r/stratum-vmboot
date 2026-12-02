@@ -5,7 +5,14 @@ import sys
 
 from vmboot.errors import VmbootError
 from vmboot.guest.komodo import file_nonempty, serve_http
-from vmboot.guest.roles import GuestPaths, sync_guest_stacks, update_guest
+from vmboot.guest.roles import (
+    GuestPaths,
+    relay,
+    ssh_relay,
+    sync_guest_stacks,
+    update_guest,
+    update_images,
+)
 from vmboot.host.boxes import Boxes
 from vmboot.host.hook import install_tools, session_start
 from vmboot.host.ops import Lab
@@ -26,16 +33,21 @@ def _key_from_stdin(enabled):
     return sys.stdin.read().strip()
 
 
+def _method(action):
+    return action.replace("-", "_")
+
+
 def _target(lab, action, args):
     key = _key_from_stdin(args.key_stdin)
+    name = _method(action)
     if args.group:
-        method = getattr(lab, f"{action}_group")
+        method = getattr(lab, f"{name}_group")
         if action in {"create", "update"}:
             return method(args.group, onboarding_key=key)
         return method(args.group)
     if not args.name:
         raise VmbootError("Name a VM, or pass --group.")
-    method = getattr(lab, action)
+    method = getattr(lab, name)
     if action in {"create", "update"}:
         return method(args.name, onboarding_key=key)
     return method(args.name)
@@ -53,8 +65,10 @@ def _build_parser():
 
     host = commands.add_parser("host")
     host_commands = host.add_subparsers(dest="host_command", required=True)
-    for name in ("create", "delete", "start", "stop", "update"):
+    for name in ("create", "delete", "start", "stop", "update", "restart", "update-images"):
         _add_target(host_commands.add_parser(name))
+    host_commands.add_parser("relay-key")
+    host_commands.add_parser("gate")
     for name in ("open", "open-browser"):
         sub = host_commands.add_parser(name)
         sub.add_argument("name")
@@ -87,6 +101,9 @@ def _build_parser():
     guest_commands = guest.add_subparsers(dest="guest_command", required=True)
     update = guest_commands.add_parser("update")
     update.add_argument("--vm", required=True)
+    guest_commands.add_parser("update-images")
+    relay_guest = guest_commands.add_parser("relay")
+    relay_guest.add_argument("relay_args", nargs=argparse.REMAINDER)
     sync_guest = guest_commands.add_parser("sync-stacks")
     sync_guest.add_argument("--server", default="")
     sync_guest.add_argument("--redeploy", action="store_true")
@@ -98,6 +115,8 @@ def _build_parser():
     internal = commands.add_parser("internal")
     internal_commands = internal.add_subparsers(dest="internal_command", required=True)
     internal_commands.add_parser("http")
+    ssh = internal_commands.add_parser("ssh")
+    ssh.add_argument("ssh_args", nargs=argparse.REMAINDER)
     nonempty = internal_commands.add_parser("nonempty")
     nonempty.add_argument("path")
     return parser
@@ -120,12 +139,18 @@ def _dispatch(args):
     if args.command == "internal":
         if args.internal_command == "http":
             return serve_http(sys.stdin.read())
+        if args.internal_command == "ssh":
+            return ssh_relay(args.ssh_args)
         return file_nonempty(args.path)
     if args.command == "guest":
         paths = GuestPaths()
         runner = Runner()
         if args.guest_command == "update":
             return update_guest(paths, runner, expect_vm=args.vm)
+        if args.guest_command == "update-images":
+            return update_images(paths, runner)
+        if args.guest_command == "relay":
+            return relay(paths, runner, args.relay_args)
         return sync_guest_stacks(paths, runner, server=args.server, redeploy=args.redeploy)
     if args.command == "stage":
         root = find_root()
@@ -134,8 +159,12 @@ def _dispatch(args):
         return 0
     lab = _lab()
     command = args.host_command
-    if command in {"create", "delete", "start", "stop", "update"}:
+    if command in {"create", "delete", "start", "stop", "update", "restart", "update-images"}:
         return _target(lab, command, args)
+    if command == "relay-key":
+        return lab.relay_key()
+    if command == "gate":
+        return lab.gate()
     if command == "open":
         return lab.open(args.name)
     if command == "open-browser":

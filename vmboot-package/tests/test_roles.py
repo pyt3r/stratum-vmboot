@@ -3,7 +3,15 @@ from pathlib import Path
 
 import pytest
 from vmboot.errors import VmbootError
-from vmboot.guest.roles import GuestPaths, _pull_images, sync_guest_stacks, update_guest
+from vmboot.guest.roles import (
+    GuestPaths,
+    _pull_images,
+    relay,
+    ssh_relay,
+    sync_guest_stacks,
+    update_guest,
+    update_images,
+)
 from vmboot.guest.stack import install_stack_files
 from vmboot.inventory import load_inventory
 from vmboot.render import render_vm_env
@@ -17,8 +25,10 @@ class FakeRunner:
         self.calls = []
         self.ps = ps
 
-    def run(self, args, *, input=None, cwd=None, env=None, check=False):
-        self.calls.append({"args": list(args), "input": input, "env": env})
+    def run(self, args, *, input=None, cwd=None, env=None, check=False, stream=False):
+        self.calls.append(
+            {"args": list(args), "input": input, "env": env, "cwd": cwd, "stream": stream}
+        )
         if args[:2] == ["docker", "compose"] and "-q" in args:
             result = Result(0, "cid\n", "")
         elif args[:2] == ["docker", "compose"] and "ps" in args:
@@ -52,6 +62,10 @@ class FakeTransport:
             return "[]"
         if url.endswith("/write/CreateStack"):
             return '{"name":"hello-dev-macbook"}'
+        if url.endswith("/read/ListActions"):
+            return "[]"
+        if url.endswith("/write/CreateAction"):
+            return '{"name":"start-dev-macbook"}'
         return "{}"
 
 
@@ -290,6 +304,170 @@ def test_pull_images_names_a_missing_variable(tmp_path):
     (tmp_path / "images").write_text("${STRATUM_REGISTRY}/stratum-platform/hello:latest\n")
     with pytest.raises(VmbootError, match="STRATUM_REGISTRY"):
         _pull_images(FakeRunner(), tmp_path, {})
+
+
+class ImageRunner:
+    def __init__(self, *, running=(), stack_running=False, changed=()):
+        self.calls = []
+        self.running = set(running)
+        self.stack_running = stack_running
+        self.changed = set(changed)
+        self.ids = {}
+
+    def run(self, args, *, input=None, cwd=None, env=None, check=False, stream=False):
+        self.calls.append(list(args))
+        if args[:3] == ["docker", "image", "inspect"]:
+            image = args[-1]
+            return Result(0, self.ids.get(image, "same") + "\n", "")
+        if args[:2] == ["docker", "pull"]:
+            image = args[-1]
+            if image in self.changed:
+                self.ids[image] = "new"
+            return Result(0, "", "")
+        if "config" in args and "--images" in args:
+            if cwd and str(cwd).endswith("hello"):
+                return Result(0, "hello:1\ncaddy:1\n", "")
+            return Result(0, "caddy:1\ntailscale:1\n", "")
+        if "config" in args and "--format" in args:
+            body = {
+                "services": {
+                    "tailscale": {"image": "tailscale:1"},
+                    "routes": {"image": "caddy:1"},
+                }
+            }
+            return Result(0, json.dumps(body), "")
+        if "-q" in args and "ps" in args:
+            if "-p" in args:
+                return Result(0, "stack\n" if self.stack_running else "", "")
+            service = args[-1]
+            return Result(0, "cid\n" if service in self.running else "", "")
+        return Result(0, "", "")
+
+
+def _image_guest(tmp_path):
+    paths = guest_paths(tmp_path, "admin-macbook")
+    stacks = paths.work / "stacks"
+    stacks.mkdir()
+    (stacks / "list").write_text("stacks/hello/compose.yaml\n")
+    run_dir = paths.komodo / "stacks" / "hello"
+    run_dir.mkdir(parents=True)
+    (run_dir / "compose.yaml").write_text("name: hello\n")
+    (run_dir / ".env").write_text("STRATUM_REGISTRY=registry.example\n")
+    (paths.work / "images").write_text("hello:1\nextra:1\n")
+    return paths
+
+
+def test_update_images_lists_admin_then_stacks_then_overlay(tmp_path):
+    paths = _image_guest(tmp_path)
+    runner = ImageRunner()
+    assert update_images(paths, runner) == 0
+    pulls = [args[-1] for args in runner.calls if args[:2] == ["docker", "pull"]]
+    assert pulls == ["caddy:1", "tailscale:1", "hello:1", "extra:1"]
+    config = [
+        args
+        for args in runner.calls
+        if "config" in args and "--images" in args and "--profile" in args
+    ]
+    assert config and config[0][config[0].index("--profile") + 1] == "hub"
+
+
+def test_update_images_recreates_changed_services_and_holds_the_plane(tmp_path, capsys):
+    paths = _image_guest(tmp_path)
+    runner = ImageRunner(running={"routes", "tailscale"}, changed={"caddy:1", "tailscale:1"})
+    assert update_images(paths, runner) == 0
+    ups = [args for args in runner.calls if "up" in args]
+    assert len(ups) == 1
+    assert ups[0][-4:] == ["up", "-d", "--no-deps", "routes"]
+    assert "Held back tailscale" in capsys.readouterr().out
+    assert not any("-p" in args and "up" in args for args in runner.calls)
+
+
+def test_update_images_skips_a_stopped_stack_and_recreates_a_running_one(tmp_path):
+    paths = _image_guest(tmp_path)
+    stopped = ImageRunner(changed={"hello:1"})
+    assert update_images(paths, stopped) == 0
+    assert not any("up" in args for args in stopped.calls)
+    running = ImageRunner(stack_running=True, changed={"hello:1"})
+    assert update_images(paths, running) == 0
+    ups = [args for args in running.calls if "up" in args]
+    assert len(ups) == 1
+    assert "-p" in ups[0] and "hello" in ups[0]
+    assert ups[0][-2:] == ["up", "-d"]
+
+
+def test_relay_uses_the_tailscale_network(tmp_path, monkeypatch):
+    monkeypatch.setenv("VMBOOT_IMAGE", "vmboot:test")
+    paths = guest_paths(tmp_path, "admin-macbook")
+    runner = FakeRunner()
+    assert relay(paths, runner, ["restart", "uat-macbook"]) == 0
+    docker = [call for call in runner.calls if call["args"][:2] == ["docker", "run"]]
+    assert docker[0]["stream"] is True
+    assert docker[0]["args"] == [
+        "docker",
+        "run",
+        "--rm",
+        "-i",
+        "--network=container:cid",
+        "-v",
+        "/opt/stratum-secrets/komodo-relay:/opt/komodo-relay:ro",
+        "-e",
+        "RELAY_SSH=lab@lab-mac",
+        "vmboot:test",
+        "internal",
+        "ssh",
+        "restart",
+        "uat-macbook",
+    ]
+
+
+def test_ssh_relay_pins_the_known_hosts():
+    seen = {}
+
+    class Recorder:
+        def run(self, args, *, input=None, cwd=None, env=None, check=False, stream=False):
+            seen["args"] = list(args)
+            seen["stream"] = stream
+            return Result(0, "", "")
+
+    assert (
+        ssh_relay(
+            ["update-images", "--group", "macbook"],
+            runner=Recorder(),
+            environ={"RELAY_SSH": "lab@lab-mac"},
+        )
+        == 0
+    )
+    assert seen["stream"] is True
+    assert seen["args"] == [
+        "ssh",
+        "-i",
+        "/opt/komodo-relay/id_ed25519",
+        "-o",
+        "UserKnownHostsFile=/opt/komodo-relay/known_hosts",
+        "-o",
+        "StrictHostKeyChecking=yes",
+        "-o",
+        "BatchMode=yes",
+        "lab@lab-mac",
+        "update-images",
+        "--group",
+        "macbook",
+    ]
+
+
+def test_admin_update_installs_actions_when_the_manifest_exists(tmp_path):
+    paths = guest_paths(tmp_path, "admin-macbook")
+    (paths.secrets / "komodo.env").write_text(
+        "KOMODO_DATABASE_PASSWORD=db\nKOMODO_INIT_ADMIN_PASSWORD=pw\n"
+    )
+    manifest = paths.work / "komodo"
+    manifest.mkdir()
+    (manifest / "actions.json").write_text(
+        '[{"name":"start-dev-macbook","file_contents":"let code = \\"\\";\\n"}]\n'
+    )
+    transport = FakeTransport()
+    assert update_guest(paths, FakeRunner(), transport=transport, attempts=1) == 0
+    assert any(url.endswith("/write/CreateAction") for url in transport.urls)
 
 
 def test_wrong_vm_name_is_refused(tmp_path):

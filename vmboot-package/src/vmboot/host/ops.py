@@ -16,6 +16,9 @@ from vmboot.run import Runner
 from vmboot.secrets import prepare
 
 FORWARD = {"create", "update", "start"}
+GATE_ACTIONS = {"start", "stop", "restart", "update-images"}
+GATE_PATH = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+PERIPHERY_POLLS = 150
 IMAGE_SCRIPT = (
     "set -eu; "
     ". /opt/stratum-generated/bootstrap.env; "
@@ -130,6 +133,35 @@ class Lab:
     def delete(self, name):
         return self._power(name, "delete")
 
+    def restart(self, name):
+        vm = self.inventory.vm(name)
+        if not self.is_local(vm):
+            self._preflight(vm.host)
+            return self._remote(vm, ["restart", vm.name], "")
+        self.stop(name)
+        self.start(name)
+        self.sleep(5)
+        self._restart_periphery([vm])
+        self._wait_periphery(vm)
+        return 0
+
+    def update_images(self, name):
+        vm = self.inventory.vm(name)
+        if not self.is_local(vm):
+            self._preflight(vm.host)
+            return self._remote(vm, ["update-images", vm.name], "")
+        vg = self.vagrant_for(vm)
+        state = vg.status()
+        if state == "not_created":
+            raise VmbootError(f"{vm.name} does not exist. Run Create VM {vm.name}.")
+        if state != "running":
+            raise VmbootError(f"{vm.name} is not running. Run Start VM {vm.name}.")
+        self._ensure_image(vg)
+        result = vg.ssh("sudo vmboot guest update-images")
+        if result.code != 0:
+            raise VmbootError(result.detail(f"Image update failed on {vm.name}."))
+        return 0
+
     def create_group(self, group, *, onboarding_key=""):
         return self._group("create", group, onboarding_key)
 
@@ -151,6 +183,96 @@ class Lab:
 
     def delete_group(self, group):
         return self._simple_group("delete", group)
+
+    def restart_group(self, group):
+        vms = self.inventory.group(group)
+        if not vms:
+            raise VmbootError(f"No VMs in group {group}.")
+        if not self.is_local(vms[0]):
+            self._preflight(vms[0].host)
+            return self._remote_host(
+                self.inventory.hosts[vms[0].host],
+                ["restart", "--group", group],
+                "",
+            )
+        for vm in ordered(vms, "stop"):
+            self.stop(vm.name)
+        started = ordered(vms, "start")
+        for vm in started:
+            self.start(vm.name)
+        self.sleep(5)
+        self._restart_periphery(started)
+        for vm in started:
+            self._wait_periphery(vm)
+        return 0
+
+    def update_images_group(self, group):
+        vms = ordered(self.inventory.group(group), "update")
+        if not vms:
+            raise VmbootError(f"No VMs in group {group}.")
+        if not self.is_local(vms[0]):
+            self._preflight(vms[0].host)
+            return self._remote_host(
+                self.inventory.hosts[vms[0].host],
+                ["update-images", "--group", group],
+                "",
+            )
+        for vm in vms:
+            self.update_images(vm.name)
+        return 0
+
+    def relay_key(self, authorized_keys=None):
+        admin = self.inventory.vm(self.inventory.lab.core_vm)
+        host = self.inventory.hosts[admin.host]
+        if not host.ssh:
+            raise VmbootError(f"Set hosts.{host.name}.ssh in vm/inventory.toml.")
+        key_dir = self.root / "secrets" / "vms" / admin.name / "komodo-relay"
+        key_dir.mkdir(parents=True, exist_ok=True)
+        private = key_dir / "id_ed25519"
+        public = key_dir / "id_ed25519.pub"
+        if not private.is_file():
+            result = self.runner.run(
+                [
+                    "ssh-keygen",
+                    "-t",
+                    "ed25519",
+                    "-N",
+                    "",
+                    "-f",
+                    str(private),
+                    "-C",
+                    "komodo-relay",
+                ],
+                check=False,
+            )
+            if result.code != 0 or not public.is_file():
+                raise VmbootError(result.detail("Could not generate the Komodo relay key."))
+            private.chmod(0o600)
+        scan_host = host.ssh.split("@", 1)[1] if "@" in host.ssh else host.ssh
+        scanned = self.runner.run(["ssh-keyscan", "-T", "5", scan_host], check=False)
+        if scanned.code != 0 or not scanned.out.strip():
+            raise VmbootError(scanned.detail(f"Could not collect the host key for {scan_host}."))
+        known = key_dir / "known_hosts"
+        known.write_text(scanned.out if scanned.out.endswith("\n") else scanned.out + "\n")
+        known.chmod(0o644)
+        pub = public.read_text().strip()
+        root = shlex.quote(str(self.root))
+        forced = f"cd {root} && PATH={GATE_PATH} .venv/bin/vmboot host gate"
+        line = f'restrict,command="{forced}" {pub}'
+        destination = Path(authorized_keys or Path.home() / ".ssh" / "authorized_keys")
+        _install_authorized_key(destination, line, pub)
+        print(f"Relay key is in secrets/vms/{admin.name}/komodo-relay.")
+        return 0
+
+    def gate(self, command=None, invoke=None):
+        if command is None:
+            command = os.environ.get("SSH_ORIGINAL_COMMAND", "")
+        parts = accepted_gate(command, self.inventory)
+        if invoke is None:
+            from vmboot.cli import main
+
+            invoke = main
+        return invoke(["host", *parts])
 
     def sync_stacks(self, server="", redeploy=False):
         admin = self.inventory.vm(self.inventory.lab.core_vm)
@@ -212,7 +334,7 @@ class Lab:
                 status = str(exc)
             print(f"  {vm.name}: {status}")
         print()
-        print("Create, update, start, stop, and delete them from the editor tasks.")
+        print("Create, update, start, stop, restart, and delete them from the editor tasks.")
         return 0
 
     def _group(self, action, group, onboarding_key):
@@ -291,6 +413,18 @@ class Lab:
             if vg.status() != "running":
                 continue
             vg.ssh("sudo docker restart stratum-vps-periphery-1")
+
+    def _wait_periphery(self, vm, attempts=PERIPHERY_POLLS):
+        if vm.role == "admin" or not self.is_local(vm):
+            return
+        vg = self.vagrant_for(vm)
+        command = "sudo docker ps --filter name=stratum-vps-periphery-1 --format '{{.Status}}'"
+        for _ in range(attempts):
+            result = vg.ssh(command)
+            if result.code == 0 and result.out.strip().startswith("Up"):
+                return
+            self.sleep(2)
+        raise VmbootError(f"Periphery on {vm.name} did not report Up.")
 
     def _stage_if_needed(self, vm, vg, onboarding_key):
         if vm.role == "admin":
@@ -400,3 +534,35 @@ class Lab:
             self.runner.run(["open", url], check=True)
             return
         self.runner.run(["xdg-open", url], check=True)
+
+
+def accepted_gate(command, inventory):
+    try:
+        parts = shlex.split(command or "")
+    except ValueError as exc:
+        raise VmbootError(f"Could not parse the relay command. {exc}") from exc
+    if len(parts) == 2 and parts[0] in GATE_ACTIONS:
+        inventory.vm(parts[1])
+        return parts
+    if (
+        len(parts) == 3
+        and parts[0] in GATE_ACTIONS
+        and parts[1] == "--group"
+        and parts[2] in inventory.hosts
+    ):
+        return parts
+    raise VmbootError(f"Refused relay command {command!r}.")
+
+
+def _install_authorized_key(path, line, pub):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    text = path.read_text() if path.is_file() else ""
+    if line in text.splitlines():
+        print(f"Relay key already in {path}.")
+        return
+    blob = pub.split()[1] if len(pub.split()) > 1 else pub
+    kept = [item for item in text.splitlines() if blob not in item]
+    kept.append(line)
+    path.write_text("\n".join(kept) + "\n")
+    path.chmod(0o600)
+    print(f"Installed the relay key in {path}.")
