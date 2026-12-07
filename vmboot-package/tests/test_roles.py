@@ -43,9 +43,11 @@ class FakeRunner:
 class FakeTransport:
     def __init__(self):
         self.urls = []
+        self.bodies = []
 
     def request(self, method, url, body, headers):
         self.urls.append(url)
+        self.bodies.append(body)
         if url.endswith("/auth/login/LoginLocalUser"):
             return '{"jwt":"token"}'
         if url.endswith("/read/ListOnboardingKeys"):
@@ -463,11 +465,33 @@ def test_admin_update_installs_actions_when_the_manifest_exists(tmp_path):
     manifest = paths.work / "komodo"
     manifest.mkdir()
     (manifest / "actions.json").write_text(
-        '[{"name":"start-dev-macbook","file_contents":"let code = \\"\\";\\n"}]\n'
+        json.dumps(
+            {
+                "script": "const command = ARGS.command;\n",
+                "actions": [
+                    {
+                        "name": "vmboot-start-dev-macbook",
+                        "arguments": {
+                            "command": "start dev-macbook",
+                            "wait": ["stratum-dev-macbook"],
+                        },
+                    }
+                ],
+            }
+        )
+        + "\n"
     )
     transport = FakeTransport()
     assert update_guest(paths, FakeRunner(), transport=transport, attempts=1) == 0
-    assert any(url.endswith("/write/CreateAction") for url in transport.urls)
+    created = [
+        json.loads(body)
+        for url, body in zip(transport.urls, transport.bodies, strict=True)
+        if url.endswith("/write/CreateAction")
+    ]
+    assert created
+    assert created[0]["config"]["file_contents"] == "const command = ARGS.command;\n"
+    assert created[0]["config"]["arguments_format"] == "json"
+    assert json.loads(created[0]["config"]["arguments"])["command"] == "start dev-macbook"
 
 
 def test_wrong_vm_name_is_refused(tmp_path):

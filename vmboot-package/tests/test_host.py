@@ -212,20 +212,29 @@ def test_update_images_group_relays_without_a_key(tmp_path):
 
 def test_gate_allows_inventory_targets_and_rejects_the_rest():
     inventory = load_inventory(ROOT / "vm" / "inventory.toml")
+    assert accepted_gate("update uat-macbook", inventory) == ["update", "uat-macbook"]
+    assert accepted_gate("delete dev-macbook", inventory) == ["delete", "dev-macbook"]
     assert accepted_gate("restart uat-macbook", inventory) == ["restart", "uat-macbook"]
-    assert accepted_gate("update-images --group desktop", inventory) == [
-        "update-images",
-        "--group",
-        "desktop",
-    ]
+    assert accepted_gate("release uat-macbook", inventory) == ["release", "uat-macbook"]
+    assert accepted_gate("refresh uat-macbook", inventory) == ["refresh", "uat-macbook"]
     for command in (
         "update admin-macbook",
-        "delete uat-macbook",
+        "delete admin-macbook",
+        "start admin-macbook",
+        "restart admin-macbook",
+        "update-images admin-macbook",
+        "release admin-macbook",
+        "refresh admin-macbook",
+        "release uat-desktop",
+        "refresh dev-macbook",
+        "update-images --group desktop",
+        "start --group macbook",
         "restart",
         "restart --group",
         "restart --group nope",
         "start unknown-vm",
         "gate restart uat-macbook",
+        "open uat-macbook",
     ):
         with pytest.raises(VmbootError):
             accepted_gate(command, inventory)
@@ -379,8 +388,14 @@ def test_create_and_delete_stream_vagrant_output(tmp_path):
         ("up", True),
         ("rsync", True),
         ("provision", True),
+        ("provision", True),
         ("status", False),
         ("ssh", False),
+    ]
+    assert create[1]["args"] == ["vagrant", "up", "--no-provision"]
+    assert [call["args"][3] for call in create if call["args"][1] == "provision"] == [
+        "bootstrap",
+        "vmboot",
     ]
     assert "--server stratum-uat-macbook" in create[-1]["args"][-1]
     runner.calls.clear()
@@ -406,8 +421,6 @@ def test_tasks_file_matches_the_inventory():
     text = (ROOT / ".vscode" / "tasks.json").read_text()
     assert text == tasks_text(inventory)
     assert "folderOpen" not in text
-    assert "Create All macbook" in text
-    assert "Create All desktop" in text
     assert "Install Lab Tools" in text
     assert "Mirror Base Box" in text
     assert "Package & Push Base" in text
@@ -418,33 +431,62 @@ def test_tasks_file_matches_the_inventory():
     assert "Package & Push Python (all)" in text
     assert "Package & Push Images (all)" in text
     assert "Republish Lab" in text
-    assert "Build & Create VM uat-macbook" in text
-    assert "Build & Update VM uat-macbook" in text
-    assert "Build & Create VM uat-desktop" not in text
     assert "host publish python" in text
     assert "host publish image" in text
     assert "host republish" in text
-    assert "host release uat-macbook" in text
-    assert "host refresh uat-macbook" in text
-    assert "Restart VM uat-macbook" in text
-    assert "Update Images uat-macbook" in text
-    assert "Restart All macbook" in text
-    assert "Update Images All desktop" in text
+    assert "Build & Create" not in text
+    assert "Build & Update" not in text
+    assert "All macbook" not in text
+    assert "All desktop" not in text
+    for vm in ("admin-macbook", "registry-macbook"):
+        for label in (
+            f"Create VM {vm}",
+            f"Delete VM {vm}",
+            f"Open VM {vm}",
+            f"Start VM {vm}",
+            f"Stop VM {vm}",
+            f"Restart VM {vm}",
+            f"Update VM {vm}",
+            f"Update Images {vm}",
+            f"Open Browser {vm}",
+        ):
+            assert label in text
+    for vm in ("dev-macbook", "uat-macbook", "uat-desktop"):
+        assert f"VM {vm}" not in text
+        assert f"Images {vm}" not in text
+        assert f"Browser {vm}" not in text
     actions = (ROOT / "vm" / "guest" / "komodo" / "actions.json").read_text()
     assert actions == actions_text(inventory)
-    rows = json.loads(actions)
-    by_name = {row["name"]: row["file_contents"] for row in rows}
-    assert "vmboot guest relay restart uat-macbook" in by_name["restart-uat-macbook"]
-    assert "GetServerState" in by_name["restart-uat-macbook"]
-    assert "GetServerState" not in by_name["stop-uat-macbook"]
-    assert "GetServerState" not in by_name["update-images-uat-macbook"]
-    assert "stop-admin-macbook" not in by_name
-    assert "start-admin-macbook" not in by_name
-    assert "restart-all-macbook" not in by_name
-    assert "stop-all-macbook" not in by_name
-    assert "start-all-macbook" in by_name
-    assert "update-images-admin-macbook" in by_name
-    assert "restart-all-desktop" in by_name
+    payload = json.loads(actions)
+    script = payload["script"]
+    assert "ARGS.command" in script
+    assert "ARGS.wait" in script
+    assert "vmboot guest relay" in script
+    assert "GetServerState" in script
+    rows = payload["actions"]
+    assert rows and all("file_contents" not in row for row in rows)
+    by_name = {row["name"]: row["arguments"] for row in rows}
+    assert len(by_name) == len(rows)
+    waiting = {"create", "start", "restart", "update", "release", "refresh"}
+    power = ("create", "delete", "start", "stop", "restart", "update", "update-images")
+    non_admin = [vm for vm in inventory.vms if vm.name != inventory.lab.core_vm]
+    registry_host = inventory.vm(inventory.lab.registry_vm).host
+    releases = {vm.name for vm in non_admin if vm.role == "uat" and vm.host == registry_host}
+    for vm in non_admin:
+        for verb in power:
+            row = by_name[f"vmboot-{verb}-{vm.name}"]
+            assert row["command"] == f"{verb} {vm.name}"
+            assert row["wait"] == ([vm.hostname] if verb in waiting else [])
+        for verb in ("release", "refresh"):
+            key = f"vmboot-{verb}-{vm.name}"
+            if vm.name in releases:
+                assert by_name[key]["command"] == f"{verb} {vm.name}"
+                assert by_name[key]["wait"] == [vm.hostname]
+            else:
+                assert key not in by_name
+    assert all(name.startswith("vmboot-") for name in by_name)
+    assert all(not name.endswith(f"-{inventory.lab.core_vm}") for name in by_name)
+    assert not any("--group" in row["arguments"]["command"] for row in rows)
 
 
 def test_tasks_check_covers_both_files(tmp_path):
@@ -803,7 +845,7 @@ def test_create_replaces_an_existing_guest_before_it_joins(tmp_path):
         elif args[:2] == ["vagrant", "up"]:
             order.append("up")
         elif args[:2] == ["vagrant", "provision"]:
-            order.append("provision")
+            order.append(args[3])
         if args[:3] == ["vagrant", "status", "--machine-readable"]:
             return _states(cwd, {"uat-macbook": "poweroff", "admin-macbook": "running"})
         return Result(0, "", "")
@@ -818,7 +860,7 @@ def test_create_replaces_an_existing_guest_before_it_joins(tmp_path):
     runner = FakeRunner(handler)
     lab = Lab(tmp_path, runner=runner, platform="darwin", tailnet=tailnet)
     assert lab.create("uat-macbook") == 0
-    assert order == ["destroy", ("tailnet", True), "up", "provision", ("tailnet", False)]
+    assert order == ["destroy", ("tailnet", True), "up", "bootstrap", "vmboot", ("tailnet", False)]
     assert tailnet.calls[0]["tailnet"] == "labnet-01"
     sync = [call for call in runner.calls if "sync-stacks" in call["args"][-1]]
     assert len(sync) == 1
@@ -844,6 +886,78 @@ def test_update_reclaims_the_hostname_and_syncs_that_server(tmp_path):
     sync = [call for call in runner.calls if "sync-stacks" in call["args"][-1]]
     assert len(sync) == 1
     assert "--server stratum-dev-macbook" in sync[0]["args"][-1]
+
+
+def _write_pat(tmp_path):
+    path = tmp_path / "secrets" / "ghcr-pat"
+    path.parent.mkdir(parents=True)
+    path.write_text("token\n")
+    return path
+
+
+def _running(args, _input, _cwd):
+    if args[:3] == ["vagrant", "status", "--machine-readable"]:
+        return status("running")
+    return Result(0, "", "")
+
+
+def test_update_uploads_the_ghcr_token_for_a_ghcr_guest(tmp_path):
+    copy_tree(tmp_path)
+    pat = _write_pat(tmp_path)
+    runner = FakeRunner(_running)
+    assert Lab(tmp_path, runner=runner, platform="darwin").update("registry-macbook") == 0
+    uploads = [call for call in runner.calls if call["args"][:2] == ["vagrant", "upload"]]
+    assert len(uploads) == 1
+    assert uploads[0]["args"][2:] == [str(pat), "/tmp/stratum-ghcr-pat"]
+    ssh = [call["args"][3] for call in runner.calls if call["args"][:3] == ["vagrant", "ssh", "-c"]]
+    assert ssh[0].startswith("sudo install -m 600")
+    assert "/opt/stratum-ghcr-pat" in ssh[0]
+
+
+def test_update_skips_the_ghcr_token_for_a_registry_guest(tmp_path):
+    copy_tree(tmp_path)
+    _write_pat(tmp_path)
+
+    def handler(args, _input, cwd):
+        if args[:3] == ["vagrant", "status", "--machine-readable"]:
+            return _states(cwd, {"dev-macbook": "running", "admin-macbook": "running"})
+        return Result(0, "", "")
+
+    runner = FakeRunner(handler)
+    assert Lab(tmp_path, runner=runner, platform="darwin").update("dev-macbook") == 0
+    assert not [call for call in runner.calls if call["args"][:2] == ["vagrant", "upload"]]
+
+
+def test_image_script_logs_in_before_the_pull(tmp_path):
+    copy_tree(tmp_path)
+    runner = FakeRunner(_running)
+    assert Lab(tmp_path, runner=runner, platform="darwin").update_images("registry-macbook") == 0
+    ssh = [call["args"][3] for call in runner.calls if call["args"][:3] == ["vagrant", "ssh", "-c"]]
+    script = ssh[0]
+    assert script.index("docker login") < script.index("docker pull")
+
+
+def test_create_uploads_the_token_before_bootstrap(tmp_path):
+    copy_tree(tmp_path)
+    _write_pat(tmp_path)
+    order = []
+
+    def handler(args, _input, _cwd):
+        if args[:3] == ["vagrant", "status", "--machine-readable"]:
+            return status("not_created")
+        if args[:2] == ["vagrant", "upload"]:
+            order.append("upload")
+        elif args[:3] == ["vagrant", "provision", "--provision-with"]:
+            order.append(args[3])
+        elif args[:2] == ["vagrant", "up"]:
+            order.append(tuple(args))
+        return Result(0, "", "")
+
+    runner = FakeRunner(handler)
+    lab = Lab(tmp_path, runner=runner, platform="darwin", tailnet=RecordingTailnet())
+    assert lab.create("registry-macbook") == 0
+    assert order.index("upload") < order.index("bootstrap")
+    assert ("vagrant", "up", "--no-provision") in order
 
 
 def test_registry_create_does_not_sync_stacks(tmp_path):
