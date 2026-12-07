@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from vmboot.errors import VmbootError
+from vmboot.host.registry_store import IMAGES_CONTAINER
 
 _VERSION_LINE = re.compile(r'^(version\s*=\s*)"[^"]*"', re.MULTILINE)
 _DIST_VERSION = re.compile(r"^[^-]+-(\d+(?:\.\d+)*)(?:-.*\.whl|\.tar\.gz)$")
@@ -17,6 +18,9 @@ _STAGE_IGNORE = shutil.ignore_patterns(
 
 
 KEEP_VERSIONS = 10
+KEEP_IMAGE_TAGS = 10
+REGISTRY_POLLS = 30
+_STAMPED_TAG = re.compile(r"^\d+\.\d+\.\d{14}$")
 
 
 def utc_stamp(moment=None):
@@ -89,6 +93,27 @@ def stale_files(names, keep=KEEP_VERSIONS):
     return [name for version in ordered[keep:] for name in sorted(versions[version])]
 
 
+def stale_tags(tags, keep=KEEP_IMAGE_TAGS):
+    """Stamped image tags past the newest `keep`.
+
+    `latest` and any tag that is not `X.Y.<14 digits>` stay.
+    """
+    stamped = []
+    seen = set()
+    for tag in tags:
+        tag = str(tag)
+        if not tag or tag in seen or not _STAMPED_TAG.fullmatch(tag):
+            continue
+        seen.add(tag)
+        stamped.append(tag)
+    ordered = sorted(
+        stamped,
+        key=lambda tag: tuple(int(part) for part in tag.split(".")),
+        reverse=True,
+    )
+    return ordered[keep:]
+
+
 class Publisher:
     def __init__(self, lab):
         self.lab = lab
@@ -106,6 +131,7 @@ class Publisher:
         stamp = stamp or utc_stamp()
         for entry in entries:
             self._image_one(entry, stamp)
+        self._prune_images(entry.name for entry in entries)
         return 0
 
     def dependents(self, package):
@@ -197,6 +223,49 @@ class Publisher:
         self.lab.runner.run(["docker", "push", latest], check=True, stream=True)
         print(f"Published {tag}.")
         print(f"Published {latest}.")
+
+    def _prune_images(self, names):
+        vg = self.lab.registry()
+        removed_any = False
+        for name in names:
+            tags_dir = (
+                "/srv/stratum-images/docker/registry/v2/repositories/"
+                f"stratum-platform/{name}/_manifests/tags"
+            )
+            listed = vg.ssh(f"ls -1 {shlex.quote(tags_dir)}", check=False)
+            if listed.code != 0:
+                raise VmbootError(listed.detail(f"Could not list tags for {name}."))
+            stale = stale_tags(line.strip() for line in listed.out.splitlines() if line.strip())
+            if not stale:
+                continue
+            targets = " ".join(shlex.quote(f"{tags_dir}/{tag}") for tag in stale)
+            removed = vg.ssh(f"sudo rm -rf -- {targets}", check=False)
+            if removed.code != 0:
+                raise VmbootError(removed.detail(f"Could not prune {name}."))
+            removed_any = True
+            print(f"Pruned {name}: removed {len(stale)} old tags.")
+        if not removed_any:
+            return
+        collected = vg.ssh(
+            f"sudo docker exec {IMAGES_CONTAINER} registry garbage-collect "
+            "--delete-untagged /etc/distribution/config.yml",
+            check=False,
+        )
+        if collected.code != 0:
+            raise VmbootError(collected.detail("Could not garbage-collect the image registry."))
+        restarted = vg.ssh(f"sudo docker restart {IMAGES_CONTAINER}", check=False)
+        if restarted.code != 0:
+            raise VmbootError(restarted.detail("Could not restart the image registry."))
+        self._wait_for_registry(vg)
+
+    def _wait_for_registry(self, vg):
+        command = f"sudo docker exec {IMAGES_CONTAINER} wget -q -O- http://127.0.0.1:5000/v2/"
+        for _ in range(REGISTRY_POLLS):
+            result = vg.ssh(command, check=False)
+            if result.code == 0:
+                return
+            self.lab.sleep(2)
+        raise VmbootError("The image registry did not answer.")
 
     def _selected(self, entries, name, kind):
         if not name:
