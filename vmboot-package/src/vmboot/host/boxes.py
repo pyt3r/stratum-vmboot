@@ -48,6 +48,30 @@ def _version_key(version):
     return parts
 
 
+KEEP_BOX_VERSIONS = 3
+
+
+def stale_box_versions(name, versions, keep=KEEP_BOX_VERSIONS, pinned=()):
+    """Versions of a stratum/* box that are past the newest `keep`, ignoring pins.
+
+    Other names, including the debian mirror, are never stale.
+    """
+    if not str(name).startswith("stratum/"):
+        return []
+    held = {str(item) for item in pinned if str(item)}
+    unique = []
+    seen = set()
+    for version in versions:
+        version = str(version)
+        if not version or version in seen:
+            continue
+        seen.add(version)
+        unique.append(version)
+    ordered = sorted(unique, key=_version_key, reverse=True)
+    kept = set(ordered[:keep]) | (held & seen)
+    return [version for version in ordered if version not in kept]
+
+
 def _kept_entries(name, entries):
     entries = list(entries or [])
     if not name.startswith("stratum/"):
@@ -217,7 +241,15 @@ class Boxes:
             item for item in catalog.get("versions") or [] if item.get("version") != version
         ]
         versions.append({"version": version, "providers": [provider]})
-        catalog["versions"] = _kept_entries(name, versions)
+        entries = _kept_entries(name, versions)
+        dropped = set(
+            stale_box_versions(
+                name,
+                [str(item.get("version")) for item in entries if item.get("version")],
+                pinned=self._pinned_versions(name),
+            )
+        )
+        catalog["versions"] = [item for item in entries if str(item.get("version")) not in dropped]
         catalog_path = f"/srv/stratum-boxes/{name}/catalog.json"
         quoted = shlex.quote(catalog_path)
         written = vg.ssh(
@@ -227,14 +259,79 @@ class Boxes:
         )
         if written.code != 0:
             raise VmbootError(written.detail(f"Could not write {catalog_path}."))
+        kept = {str(item.get("version")) for item in catalog["versions"]}
+        removed = self._prune_remote_boxes(vg, name, kept)
         opened = vg.ssh(
             f"sudo chmod -R a+rX {shlex.quote(f'/srv/stratum-boxes/{name}')}",
             check=False,
         )
         if opened.code != 0:
             raise VmbootError(opened.detail(f"Could not publish {name}."))
+        host_removed, leftovers = self._prune_host_boxes(name, kept, path)
+        removed.update(host_removed)
+        if removed:
+            print(f"Pruned {name}: removed {len(removed)} old versions.")
+        if leftovers:
+            print("build/boxes still has files to delete by hand: " + ", ".join(leftovers))
         print(f"Published {name} {version}.")
         return 0
+
+    def _pinned_versions(self, name):
+        return [
+            vm.box_version for vm in self.lab.inventory.vms if vm.box == name and vm.box_version
+        ]
+
+    def _prune_remote_boxes(self, vg, name, kept):
+        if not name.startswith("stratum/"):
+            return set()
+        remote = f"/srv/stratum-boxes/{name}"
+        listed = vg.ssh(f"ls -1 {shlex.quote(remote)}", check=False)
+        if listed.code != 0:
+            raise VmbootError(listed.detail(f"Could not list {remote}."))
+        skip = {"catalog.json", ".", ".."}
+        stale = [
+            item
+            for item in (line.strip() for line in listed.out.splitlines())
+            if item and item not in skip and item not in kept
+        ]
+        if not stale:
+            return set()
+        targets = " ".join(shlex.quote(f"{remote}/{item}") for item in stale)
+        removed = vg.ssh(f"sudo rm -rf -- {targets}", check=False)
+        if removed.code != 0:
+            raise VmbootError(removed.detail(f"Could not prune {name}."))
+        return set(stale)
+
+    def _box_file_prefixes(self):
+        names = {"stratum/base", "stratum/agent", self.lab.inventory.lab.box}
+        for vm in self.lab.inventory.vms:
+            if vm.box:
+                names.add(vm.box)
+        return tuple(f"{name.replace('/', '-')}-" for name in sorted(names) if name)
+
+    def _prune_host_boxes(self, name, kept, published):
+        box_dir = self.lab.root / "build" / "boxes"
+        removed = set()
+        leftovers = []
+        if not box_dir.is_dir():
+            return removed, leftovers
+        published = Path(published).resolve()
+        prefix = f"{name.replace('/', '-')}-"
+        prefixes = self._box_file_prefixes()
+        for path in sorted(box_dir.iterdir()):
+            if not path.is_file() or not path.name.endswith(".box"):
+                continue
+            if path.resolve() == published:
+                continue
+            if name.startswith("stratum/") and path.name.startswith(prefix):
+                version = path.name[len(prefix) : -len(".box")]
+                if version not in kept:
+                    path.unlink()
+                    removed.add(version)
+                continue
+            if not any(path.name.startswith(item) for item in prefixes):
+                leftovers.append(path.name)
+        return removed, leftovers
 
     def _read_catalog(self, vg, name):
         path = f"/srv/stratum-boxes/{name}/catalog.json"

@@ -155,7 +155,7 @@ def test_registry_update_starts_the_box_server(tmp_path, monkeypatch):
     ]
     assert registry
     assert "--force-recreate" in registry[0]["args"]
-    assert registry[0]["args"][-3:] == ["boxes", "pypi", "images"]
+    assert registry[0]["args"][-4:] == ["boxes", "pypi", "images", "catalog"]
     assert any(call["args"][-1] == "periphery" for call in runner.calls)
 
 

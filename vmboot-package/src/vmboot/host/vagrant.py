@@ -62,6 +62,12 @@ class Vagrant:
     def ssh(self, command, *, input=None, check=False):
         return self._run(["vagrant", "ssh", "-c", command], input=input, check=check)
 
+    def ssh_config(self):
+        result = self._run(["vagrant", "ssh-config"], check=False)
+        if result.code != 0 or not result.out.strip():
+            raise VmbootError(result.detail(f"vagrant ssh-config failed in {self.directory}"))
+        return result.out
+
     def upload(self, source, destination):
         self._run(["vagrant", "upload", str(source), destination], stream=True)
 

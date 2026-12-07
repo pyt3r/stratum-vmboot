@@ -8,6 +8,7 @@ from pathlib import Path
 from vmboot.envfile import load, upsert
 from vmboot.errors import VmbootError
 from vmboot.host.actions import release_names
+from vmboot.host.registry_store import restore, snapshot
 from vmboot.host.remote import run_remote
 from vmboot.host.tailnet import Tailnet
 from vmboot.host.vagrant import Vagrant
@@ -112,6 +113,8 @@ class Lab:
             vg.rsync()
         self._upload_pat(vm, vg)
         vg.provision("bootstrap")
+        if vm.role == "registry":
+            restore(self, vm, vg)
         self._stage_if_needed(vm, vg, onboarding_key)
         vg.provision("vmboot")
         self._tailnet(vm, drop_connected=False)
@@ -406,6 +409,8 @@ class Lab:
                 print(f"{vm.name} does not exist.")
             else:
                 print(f"Deleting {vm.name}.")
+                if vm.role == "registry":
+                    snapshot(self, vm, vg, status)
                 vg.destroy()
             self._tailnet(vm, drop_connected=True)
             return 0

@@ -279,6 +279,7 @@ def update_guest(paths, runner, *, expect_vm="", transport=None, sleep=None, att
                 "boxes",
                 "pypi",
                 "images",
+                "catalog",
             ]
         )
     listed = stack.run(["ps"], check=False)
