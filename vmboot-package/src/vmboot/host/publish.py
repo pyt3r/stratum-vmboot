@@ -10,9 +10,13 @@ from pathlib import Path
 from vmboot.errors import VmbootError
 
 _VERSION_LINE = re.compile(r'^(version\s*=\s*)"[^"]*"', re.MULTILINE)
+_DIST_VERSION = re.compile(r"^[^-]+-(\d+(?:\.\d+)*)(?:-.*\.whl|\.tar\.gz)$")
 _STAGE_IGNORE = shutil.ignore_patterns(
     "__pycache__", "*.pyc", ".pytest_cache", ".ruff_cache", "dist", ".venv"
 )
+
+
+KEEP_VERSIONS = 10
 
 
 def utc_stamp(moment=None):
@@ -71,6 +75,20 @@ def _matches_version(name, version):
     return f"-{version}-" in name or name.endswith(f"-{version}.tar.gz")
 
 
+def stale_files(names, keep=KEEP_VERSIONS):
+    versions = {}
+    for name in names:
+        match = _DIST_VERSION.match(name)
+        if match:
+            versions.setdefault(match.group(1), []).append(name)
+    ordered = sorted(
+        versions,
+        key=lambda version: tuple(int(part) for part in version.split(".")),
+        reverse=True,
+    )
+    return [name for version in ordered[keep:] for name in sorted(versions[version])]
+
+
 class Publisher:
     def __init__(self, lab):
         self.lab = lab
@@ -125,6 +143,17 @@ class Publisher:
             raise VmbootError(made.detail(f"Could not create {remote_dir}."))
         for path in built:
             vg.upload(path, f"{remote_dir}/{path.name}")
+        listed = vg.ssh(f"ls -1 {quoted}", check=False)
+        if listed.code != 0:
+            raise VmbootError(listed.detail(f"Could not list {remote_dir}."))
+        stale = stale_files(line.strip() for line in listed.out.splitlines() if line.strip())
+        if stale:
+            targets = " ".join(shlex.quote(f"{remote_dir}/{name}") for name in stale)
+            removed = vg.ssh(f"rm -f -- {targets}", check=False)
+            if removed.code != 0:
+                raise VmbootError(removed.detail(f"Could not prune {package}."))
+            dropped = {_DIST_VERSION.match(name).group(1) for name in stale}
+            print(f"Pruned {package}: removed {len(dropped)} old versions.")
         opened = vg.ssh(f"sudo chmod -R a+rX {quoted}", check=False)
         if opened.code != 0:
             raise VmbootError(opened.detail(f"Could not publish {package}."))
