@@ -60,7 +60,12 @@ class Vagrant:
         self._run(["vagrant", "rsync"], stream=True)
 
     def ssh(self, command, *, input=None, check=False):
-        return self._run(["vagrant", "ssh", "-c", command], input=input, check=check)
+        # --no-tty keeps the remote command's stdout free of a PTY banner.
+        return self._run(
+            ["vagrant", "ssh", "-c", command, "--no-tty"],
+            input=input,
+            check=check,
+        )
 
     def ssh_config(self):
         result = self._run(["vagrant", "ssh-config"], check=False)

@@ -32,6 +32,10 @@ ROOT = Path(__file__).resolve().parents[2]
 STAMP = "20261128130512"
 
 
+def _argv(call):
+    return " ".join(call["args"])
+
+
 class FakeRunner:
     def __init__(self, handler):
         self.calls = []
@@ -88,9 +92,9 @@ def test_create_group_brings_admin_up_before_the_others(tmp_path):
         Path(call["cwd"]).name for call in runner.calls if call["args"][:2] == ["vagrant", "rsync"]
     ]
     assert rsynced == ["admin-macbook", "registry-macbook", "uat-macbook"]
-    syncs = [call for call in runner.calls if "sync-stacks" in call["args"][-1]]
+    syncs = [call for call in runner.calls if "sync-stacks" in _argv(call)]
     assert len(syncs) == 1
-    assert "--server" not in syncs[0]["args"][-1]
+    assert "--server" not in _argv(syncs[0])
 
 
 def _record_power(events, states):
@@ -405,7 +409,7 @@ def test_create_and_delete_stream_vagrant_output(tmp_path):
         "bootstrap",
         "vmboot",
     ]
-    assert "--server stratum-uat-macbook" in create[-1]["args"][-1]
+    assert "--server stratum-uat-macbook" in _argv(create[-1])
     runner.calls.clear()
     phase["delete"] = True
     assert lab.delete("uat-macbook") == 0
@@ -789,6 +793,40 @@ def test_published_ignores_old_stratum_versions(tmp_path):
     assert boxes.published("debian/trixie64") is True
 
 
+def test_read_catalog_accepts_json_wrapped_in_ssh_noise(tmp_path):
+    copy_tree(tmp_path)
+    body = json.dumps(
+        {
+            "name": "debian/trixie64",
+            "versions": [{"version": "13.20260519.1", "providers": []}],
+        }
+    )
+    catalogs = {
+        "/srv/stratum-boxes/debian/trixie64/catalog.json": (
+            f"vagrant: checkpoint notice\n{body}\nConnection to 127.0.0.1 closed.\n"
+        )
+    }
+    runner = FakeRunner(_box_handler(catalogs))
+    lab = Lab(tmp_path, runner=runner, platform="darwin")
+    catalog = Boxes(lab)._read_catalog(lab.registry(), "debian/trixie64")
+    assert catalog["versions"][0]["version"] == "13.20260519.1"
+    cat = next(
+        call
+        for call in runner.calls
+        if call["args"][:3] == ["vagrant", "ssh", "-c"] and call["args"][3].startswith("cat ")
+    )
+    assert cat["args"][-1] == "--no-tty"
+
+
+def test_read_catalog_rejects_text_that_is_not_json(tmp_path):
+    copy_tree(tmp_path)
+    catalogs = {"/srv/stratum-boxes/debian/trixie64/catalog.json": "not json\n"}
+    runner = FakeRunner(_box_handler(catalogs))
+    lab = Lab(tmp_path, runner=runner, platform="darwin")
+    with pytest.raises(VmbootError, match="is not valid JSON"):
+        Boxes(lab)._read_catalog(lab.registry(), "debian/trixie64")
+
+
 def test_push_trims_the_catalog_and_removes_old_versions(tmp_path, capsys):
     copy_tree(tmp_path)
     old = [f"0.1.2026110{index}000000" for index in range(1, 5)]
@@ -949,9 +987,9 @@ def test_create_replaces_an_existing_guest_before_it_joins(tmp_path):
     assert lab.create("uat-macbook") == 0
     assert order == ["destroy", ("tailnet", True), "up", "bootstrap", "vmboot", ("tailnet", False)]
     assert tailnet.calls[0]["tailnet"] == "labnet-01"
-    sync = [call for call in runner.calls if "sync-stacks" in call["args"][-1]]
+    sync = [call for call in runner.calls if "sync-stacks" in _argv(call)]
     assert len(sync) == 1
-    assert "--server stratum-uat-macbook" in sync[0]["args"][-1]
+    assert "--server stratum-uat-macbook" in _argv(sync[0])
 
 
 def test_update_reclaims_the_hostname_and_syncs_that_server(tmp_path):
@@ -970,9 +1008,9 @@ def test_update_reclaims_the_hostname_and_syncs_that_server(tmp_path):
         {"vm": "dev-macbook", "tailnet": "labnet-01", "drop_connected": False}
     ]
     assert not [call for call in runner.calls if call["args"][:2] == ["vagrant", "destroy"]]
-    sync = [call for call in runner.calls if "sync-stacks" in call["args"][-1]]
+    sync = [call for call in runner.calls if "sync-stacks" in _argv(call)]
     assert len(sync) == 1
-    assert "--server stratum-dev-macbook" in sync[0]["args"][-1]
+    assert "--server stratum-dev-macbook" in _argv(sync[0])
 
 
 def _write_pat(tmp_path):
@@ -1054,7 +1092,7 @@ def test_registry_create_does_not_sync_stacks(tmp_path):
     lab = Lab(tmp_path, runner=runner, platform="darwin", tailnet=tailnet)
     assert lab.create("registry-macbook") == 0
     assert [call["drop_connected"] for call in tailnet.calls] == [True, False]
-    assert not [call for call in runner.calls if "sync-stacks" in call["args"][-1]]
+    assert not [call for call in runner.calls if "sync-stacks" in _argv(call)]
 
 
 SSH_CONFIG = "Host default\n  HostName 127.0.0.1\n  User vagrant\n"
@@ -1274,9 +1312,9 @@ def test_remote_create_syncs_stacks_on_this_machine(tmp_path):
     assert tailnet.calls == []
     remote = [call for call in runner.calls if call["args"][0] == "ssh"]
     assert "create uat-desktop" in remote[0]["args"][-1]
-    sync = [call for call in runner.calls if "sync-stacks" in call["args"][-1]]
+    sync = [call for call in runner.calls if "sync-stacks" in _argv(call)]
     assert len(sync) == 1
-    assert "--server stratum-uat-desktop" in sync[0]["args"][-1]
+    assert "--server stratum-uat-desktop" in _argv(sync[0])
 
 
 def test_sync_stacks_falls_back_when_the_guest_has_no_server_flag(tmp_path):
