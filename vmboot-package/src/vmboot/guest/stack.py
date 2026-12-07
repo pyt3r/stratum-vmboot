@@ -86,11 +86,11 @@ def stack_images(runner, directory, name):
     return [line.strip() for line in result.out.splitlines() if line.strip()]
 
 
-def project_is_running(runner, directory, name):
+def project_container_ids(runner, directory, name):
     result = run_compose(runner, directory, ["-p", name, "ps", "-q"])
     if result.code != 0:
         raise VmbootError(result.detail(f"Could not list stack {name}."))
-    return bool(result.out.strip())
+    return [line.strip() for line in result.out.splitlines() if line.strip()]
 
 
 def recreate_project(runner, directory, name):

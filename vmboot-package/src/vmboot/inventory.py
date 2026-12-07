@@ -53,6 +53,7 @@ class Host:
     platform: str
     ssh: str = ""
     repo: str = ""
+    relay: str = ""
 
 
 @dataclass(frozen=True)
@@ -65,6 +66,7 @@ class ImageBuild:
     name: str
     context: str
     package: str
+    dockerfile: str = ""
 
 
 @dataclass(frozen=True)
@@ -141,11 +143,13 @@ def load_inventory(path):
         raise VmbootError("vmboot_registry_image is required when vmboot_source is registry.")
     hosts = {}
     for name, raw in (data.get("hosts") or {}).items():
+        ssh = raw.get("ssh", "")
         hosts[name] = Host(
             name=name,
             platform=raw["platform"],
-            ssh=raw.get("ssh", ""),
+            ssh=ssh,
             repo=raw.get("repo", ""),
+            relay=raw.get("relay") or ssh,
         )
     vms = []
     for raw in data.get("vms") or []:
@@ -211,7 +215,14 @@ def _load_images(data):
             raise VmbootError(f"inventory images is missing {exc.args[0]}.") from exc
         if not context or not package:
             raise VmbootError(f"Image {raw['name']} needs a context and a package.")
-        rows.append(ImageBuild(name=raw["name"], context=context, package=package))
+        rows.append(
+            ImageBuild(
+                name=raw["name"],
+                context=context,
+                package=package,
+                dockerfile=raw.get("dockerfile") or "",
+            )
+        )
     return tuple(rows)
 
 

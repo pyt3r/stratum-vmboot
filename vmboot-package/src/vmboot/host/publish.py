@@ -202,19 +202,16 @@ class Publisher:
     def _image_one(self, spec, stamp):
         base = read_version(self.lab.root / spec.package / "pyproject.toml")
         version = release_version(base, stamp)
-        if spec.context == spec.package:
-            context, version = stage_package(self.lab.root, spec.package, stamp)
-            build_args = []
-        else:
-            context = self.lab.root / spec.context
-            package_version = self._published_version(spec.package)
-            index = self.lab.inventory.lab.pypi_url
-            build_args = [
-                "--build-arg",
-                f"PACKAGE_VERSION={package_version}",
-                "--build-arg",
-                f"AZURE_INDEX_URL={index}",
-            ]
+        context = self.lab.root / spec.context
+        package_version = self._published_version(spec.package)
+        index = self.lab.inventory.lab.pypi_url
+        build_args = [
+            "--build-arg",
+            f"PACKAGE_VERSION={package_version}",
+            "--build-arg",
+            f"AZURE_INDEX_URL={index}",
+        ]
+        file_args = ["-f", str(context / spec.dockerfile)] if spec.dockerfile else []
         host = self.lab.inventory.lab.registry_host
         tag = f"{host}/stratum-platform/{spec.name}:{version}"
         latest = f"{host}/stratum-platform/{spec.name}:latest"
@@ -225,6 +222,7 @@ class Publisher:
                 "--platform",
                 "linux/amd64",
                 *build_args,
+                *file_args,
                 "-t",
                 tag,
                 "-t",

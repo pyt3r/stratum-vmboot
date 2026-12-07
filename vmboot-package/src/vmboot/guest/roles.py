@@ -16,7 +16,7 @@ from vmboot.guest.stack import (
     listed_lines,
     listed_stacks,
     profiles_for,
-    project_is_running,
+    project_container_ids,
     recreate_project,
     stack_images,
 )
@@ -352,7 +352,19 @@ def _add_images(images, seen, lines):
             images.append(image)
 
 
-def update_images(paths, runner):
+def _relay_env_key(host_name):
+    return "RELAY_SSH_" + host_name.upper().replace("-", "_")
+
+
+def _login_for_pull(paths, runner):
+    if os.environ.get("VMBOOT_SOURCE", "") != "ghcr":
+        return
+    domain = os.environ.get("GHCR_DOMAIN", "ghcr.io")
+    user = os.environ.get("GHCR_USER", "pyt3r")
+    _ghcr_login(runner, domain, user, paths.ghcr_pat)
+
+
+def _collect_images(paths, runner):
     vm_env_path = paths.generated / "vm.env"
     if not vm_env_path.is_file():
         raise VmbootError(f"Missing {vm_env_path}.")
@@ -374,26 +386,62 @@ def update_images(paths, runner):
             continue
         project_images = stack_images(runner, run_dir, name)
         _add_images(images, seen, project_images)
-        projects.append((name, run_dir, project_images))
+        projects.append((name, run_dir))
     expanded = [_expand_image(line, vm_env) for line in listed_lines(paths.work / "images")]
     _add_images(images, seen, expanded)
-    changed = set()
+    source = os.environ.get("VMBOOT_SOURCE", "")
+    vmboot_image = os.environ.get("VMBOOT_IMAGE", "")
+    if source == "mount":
+        pass
+    elif source in {"ghcr", "registry"} and not vmboot_image:
+        raise VmbootError("VMBOOT_IMAGE is empty.")
+    elif vmboot_image:
+        _add_images(images, seen, [vmboot_image])
+    return stack, images, stack.config_services(profiles), projects
+
+
+def _pull_listed(runner, images):
     for image in images:
-        before = _image_id(runner, image)
         print(f"Pulling {image}.")
         result = runner.run(["docker", "pull", image])
         if result.code != 0:
             raise VmbootError(result.detail(f"Could not pull {image}."))
-        if _image_id(runner, image) != before:
-            changed.add(image)
+
+
+def _inspect(runner, container_id, template):
+    result = runner.run(
+        ["docker", "inspect", "--format", template, container_id],
+        check=False,
+    )
+    if result.code != 0:
+        return ""
+    return result.out.strip()
+
+
+def _image_differs(runner, container_id, image):
+    running = _inspect(runner, container_id, "{{.Image}}")
+    local = _image_id(runner, image)
+    return bool(running and local and running != local)
+
+
+def pull_images(paths, runner):
+    _stack, images, _services, _projects = _collect_images(paths, runner)
+    _login_for_pull(paths, runner)
+    _pull_listed(runner, images)
+    return 0
+
+
+def update_containers(paths, runner):
+    stack, images, services, projects = _collect_images(paths, runner)
+    _login_for_pull(paths, runner)
+    _pull_listed(runner, images)
     held = []
-    for name, image, service_profiles in stack.config_services(profiles):
-        if image not in changed:
+    for name, image, service_profiles in services:
+        container_id = stack.service_id(name)
+        if not container_id or not _image_differs(runner, container_id, image):
             continue
         if name in HELD_BACK:
             held.append(name)
-            continue
-        if not stack.service_id(name):
             continue
         args = []
         for profile in service_profiles:
@@ -404,12 +452,15 @@ def update_images(paths, runner):
             raise VmbootError(result.detail(f"Could not recreate {name}."))
     if held:
         print("Held back " + ", ".join(held) + ". vmboot host update recreates them.")
-    for name, run_dir, project_images in projects:
-        if not any(image in changed for image in project_images):
-            continue
-        if not project_is_running(runner, run_dir, name):
-            continue
-        recreate_project(runner, run_dir, name)
+    for name, run_dir in projects:
+        drifted = False
+        for container_id in project_container_ids(runner, run_dir, name):
+            ref = _inspect(runner, container_id, "{{.Config.Image}}")
+            if ref and _image_differs(runner, container_id, ref):
+                drifted = True
+                break
+        if drifted:
+            recreate_project(runner, run_dir, name)
     return 0
 
 
@@ -423,14 +474,23 @@ def relay(paths, runner, args):
     vm_env = load(vm_env_path)
     if vm_env.get("STRATUM_ROLE") != "admin":
         raise VmbootError("The Komodo relay runs on the admin guest.")
-    target = vm_env.get("RELAY_SSH", "")
+    if len(args) < 2:
+        raise VmbootError("Name a host and a host command to relay.")
+    host_name, command = args[0], args[1:]
+    key_name = _relay_env_key(host_name)
+    target = vm_env.get(key_name, "")
     if not target:
-        raise VmbootError("RELAY_SSH is empty in vm.env.")
-    if not args:
-        raise VmbootError("Name a host command to relay.")
+        raise VmbootError(f"{key_name} is empty in vm.env.")
     image = os.environ.get("VMBOOT_IMAGE", "")
     if not image:
         raise VmbootError("VMBOOT_IMAGE is empty.")
+    stdin = None
+    if command[0] in {"create", "update"}:
+        key = load(paths.secrets / "komodo.env").get("KOMODO_ONBOARDING_KEY", "").strip()
+        if not key:
+            raise VmbootError("KOMODO_ONBOARDING_KEY is empty in komodo.env.")
+        command = [*command, "--key-stdin"]
+        stdin = key + "\n"
     stack = _compose(runner, paths, {})
     container_id = stack.service_id("tailscale")
     if not container_id:
@@ -449,8 +509,9 @@ def relay(paths, runner, args):
             image,
             "internal",
             "ssh",
-            *args,
+            *command,
         ],
+        input=stdin,
         stream=True,
     )
     return result.code

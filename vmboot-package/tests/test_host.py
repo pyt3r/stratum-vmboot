@@ -181,32 +181,30 @@ def test_restart_group_stops_in_reverse_and_starts_forward(tmp_path):
     assert slept == [5]
 
 
-def test_update_images_prepares_vmboot_before_the_guest(tmp_path):
+def test_pull_images_runs_the_guest_command(tmp_path):
     copy_tree(tmp_path)
     runner = FakeRunner(lambda args, _input, _cwd: status("running"))
-    assert Lab(tmp_path, runner=runner, platform="darwin").update_images("dev-macbook") == 0
+    assert Lab(tmp_path, runner=runner, platform="darwin").pull_images("dev-macbook") == 0
     ssh = [call["args"][3] for call in runner.calls if call["args"][:3] == ["vagrant", "ssh", "-c"]]
-    assert ssh[0].startswith("sudo bash -lc ")
-    assert "docker pull" in ssh[0]
-    assert ssh[1] == "sudo vmboot guest update-images"
+    assert ssh == ["sudo vmboot guest pull-images"]
 
 
-def test_update_images_group_runs_admin_first(tmp_path):
+def test_update_containers_group_runs_admin_first(tmp_path):
     copy_tree(tmp_path)
     names = []
 
     def handler(args, _input, cwd):
         if args[:3] == ["vagrant", "status", "--machine-readable"]:
             return status("running")
-        if args[:3] == ["vagrant", "ssh", "-c"] and "guest update-images" in args[3]:
+        if args[:3] == ["vagrant", "ssh", "-c"] and "guest update-containers" in args[3]:
             names.append(Path(cwd).name)
         return Result(0, "", "")
 
-    Lab(tmp_path, runner=FakeRunner(handler), platform="darwin").update_images_group("macbook")
+    Lab(tmp_path, runner=FakeRunner(handler), platform="darwin").update_containers_group("macbook")
     assert names == ["admin-macbook", "registry-macbook", "dev-macbook", "uat-macbook"]
 
 
-def test_update_images_group_relays_without_a_key(tmp_path):
+def test_pull_images_group_relays_without_a_key(tmp_path):
     copy_tree(tmp_path)
 
     def handler(args, _input, _cwd):
@@ -215,31 +213,42 @@ def test_update_images_group_relays_without_a_key(tmp_path):
         return Result(0, "", "")
 
     runner = FakeRunner(handler)
-    Lab(tmp_path, runner=runner, platform="darwin").update_images_group("desktop")
+    Lab(tmp_path, runner=runner, platform="darwin").pull_images_group("desktop")
     ssh = [call for call in runner.calls if call["args"][0] == "ssh"]
     assert len(ssh) == 1
-    assert "update-images --group desktop" in ssh[0]["args"][-1]
+    assert "pull-images --group desktop" in ssh[0]["args"][-1]
     assert "--key-stdin" not in ssh[0]["args"][-1]
 
 
 def test_gate_allows_inventory_targets_and_rejects_the_rest():
     inventory = load_inventory(ROOT / "vm" / "inventory.toml")
-    assert accepted_gate("update uat-macbook", inventory) == ["update", "uat-macbook"]
-    assert accepted_gate("delete dev-macbook", inventory) == ["delete", "dev-macbook"]
-    assert accepted_gate("restart uat-macbook", inventory) == ["restart", "uat-macbook"]
-    assert accepted_gate("release uat-macbook", inventory) == ["release", "uat-macbook"]
-    assert accepted_gate("refresh uat-macbook", inventory) == ["refresh", "uat-macbook"]
+    assert accepted_gate("update uat-macbook", inventory, "macbook") == ["update", "uat-macbook"]
+    assert accepted_gate("delete dev-macbook", inventory, "macbook") == ["delete", "dev-macbook"]
+    assert accepted_gate("restart uat-macbook", inventory, "macbook") == ["restart", "uat-macbook"]
+    assert accepted_gate("release uat-macbook", inventory, "macbook") == ["release", "uat-macbook"]
+    assert accepted_gate("refresh uat-macbook", inventory, "macbook") == ["refresh", "uat-macbook"]
+    assert accepted_gate("create uat-macbook --key-stdin", inventory, "macbook") == [
+        "create",
+        "uat-macbook",
+        "--key-stdin",
+    ]
+    assert accepted_gate("create uat-desktop --key-stdin", inventory, "desktop") == [
+        "create",
+        "uat-desktop",
+        "--key-stdin",
+    ]
     for command in (
         "update admin-macbook",
         "delete admin-macbook",
         "start admin-macbook",
         "restart admin-macbook",
-        "update-images admin-macbook",
+        "pull-images dev-macbook",
+        "update-containers dev-macbook",
+        "update-images dev-macbook",
         "release admin-macbook",
         "refresh admin-macbook",
         "release uat-desktop",
         "refresh dev-macbook",
-        "update-images --group desktop",
         "start --group macbook",
         "restart",
         "restart --group",
@@ -247,9 +256,15 @@ def test_gate_allows_inventory_targets_and_rejects_the_rest():
         "start unknown-vm",
         "gate restart uat-macbook",
         "open uat-macbook",
+        "start dev-macbook --key-stdin",
+        "create uat-desktop",
+        "start dev-macbook",
     ):
+        host = "desktop" if "dev-macbook" in command and command.startswith("start ") else "macbook"
+        if command == "create uat-desktop":
+            host = "macbook"
         with pytest.raises(VmbootError):
-            accepted_gate(command, inventory)
+            accepted_gate(command, inventory, host)
 
 
 def test_gate_invokes_the_host_command(tmp_path):
@@ -271,8 +286,15 @@ def test_relay_key_installs_a_forced_command(tmp_path):
             dest.with_name(dest.name + ".pub").write_text("ssh-ed25519 AAAArelay komodo-relay\n")
             return Result(0, "", "")
         if args[0] == "ssh-keyscan":
-            assert args[-1] == "lab-mac"
-            return Result(0, "lab-mac ssh-ed25519 AAAAhost\n", "")
+            host = args[-1]
+            assert host in {"lab-mac", "desktop"}
+            return Result(0, f"{host} ssh-ed25519 AAAAhost\n", "")
+        if args[0] == "ssh":
+            assert args[1:][:1] == ["-o"]
+            assert "desktop" in args
+            assert args[-2:] == ["bash", "-s"]
+            assert "cd /home/lab/Projects/stratum-platform &&" in (_input or "")
+            return Result(0, "Installed the relay key in $dest.\n", "")
         return Result(0, "", "")
 
     runner = FakeRunner(handler)
@@ -282,7 +304,12 @@ def test_relay_key_installs_a_forced_command(tmp_path):
     assert 'PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin .venv/bin/vmboot host gate"' in text
     assert text.strip().endswith("ssh-ed25519 AAAArelay komodo-relay")
     known = tmp_path / "secrets" / "vms" / "admin-macbook" / "komodo-relay" / "known_hosts"
-    assert "AAAAhost" in known.read_text()
+    known_text = known.read_text()
+    assert "lab-mac" in known_text
+    assert "desktop" in known_text
+    remote = [call for call in runner.calls if call["args"][0] == "ssh"]
+    assert len(remote) == 1
+    assert "desktop" in remote[0]["args"]
     runner.calls.clear()
     assert lab.relay_key(authorized_keys=auth) == 0
     assert not [call for call in runner.calls if call["args"][0] == "ssh-keygen"]
@@ -459,7 +486,8 @@ def test_tasks_file_matches_the_inventory():
             f"Stop VM {vm}",
             f"Restart VM {vm}",
             f"Update VM {vm}",
-            f"Update Images {vm}",
+            f"Pull Latest Images {vm}",
+            f"Update and Restart Containers {vm}",
             f"Open Browser {vm}",
         ):
             assert label in text
@@ -471,33 +499,48 @@ def test_tasks_file_matches_the_inventory():
     assert actions == actions_text(inventory)
     payload = json.loads(actions)
     script = payload["script"]
+    assert "ARGS.server" in script
     assert "ARGS.command" in script
     assert "ARGS.wait" in script
-    assert "vmboot guest relay" in script
     assert "GetServerState" in script
+    assert "vmboot guest relay" not in script
     rows = payload["actions"]
     assert rows and all("file_contents" not in row for row in rows)
     by_name = {row["name"]: row["arguments"] for row in rows}
     assert len(by_name) == len(rows)
     waiting = {"create", "start", "restart", "update", "release", "refresh"}
-    power = ("create", "delete", "start", "stop", "restart", "update", "update-images")
+    power = ("create", "delete", "start", "stop", "restart", "update")
+    admin = inventory.vm(inventory.lab.core_vm)
     non_admin = [vm for vm in inventory.vms if vm.name != inventory.lab.core_vm]
     registry_host = inventory.vm(inventory.lab.registry_vm).host
     releases = {vm.name for vm in non_admin if vm.role == "uat" and vm.host == registry_host}
     for vm in non_admin:
         for verb in power:
             row = by_name[f"vmboot-{verb}-{vm.name}"]
-            assert row["command"] == f"{verb} {vm.name}"
+            command = f"vmboot guest relay {vm.host} {verb} {vm.name}"
+            if vm.host != admin.host and verb in {"create", "update"}:
+                command += f" && vmboot guest sync-stacks --server {vm.hostname}"
+            assert row["server"] == admin.hostname
+            assert row["command"] == command
             assert row["wait"] == ([vm.hostname] if verb in waiting else [])
         for verb in ("release", "refresh"):
             key = f"vmboot-{verb}-{vm.name}"
             if vm.name in releases:
-                assert by_name[key]["command"] == f"{verb} {vm.name}"
+                assert by_name[key]["server"] == admin.hostname
+                assert by_name[key]["command"] == f"vmboot guest relay {vm.host} {verb} {vm.name}"
                 assert by_name[key]["wait"] == [vm.hostname]
             else:
                 assert key not in by_name
+    for vm in inventory.vms:
+        for verb in ("pull-images", "update-containers"):
+            row = by_name[f"vmboot-{verb}-{vm.name}"]
+            assert row["server"] == vm.hostname
+            assert row["command"] == f"vmboot guest {verb}"
+            assert row["wait"] == []
     assert all(name.startswith("vmboot-") for name in by_name)
-    assert all(not name.endswith(f"-{inventory.lab.core_vm}") for name in by_name)
+    assert "vmboot-pull-images-admin-macbook" in by_name
+    assert "vmboot-create-admin-macbook" not in by_name
+    assert not any("update-images" in name for name in by_name)
     assert not any("--group" in row["arguments"]["command"] for row in rows)
 
 
@@ -1055,13 +1098,13 @@ def test_update_skips_the_ghcr_token_for_a_registry_guest(tmp_path):
     assert not [call for call in runner.calls if call["args"][:2] == ["vagrant", "upload"]]
 
 
-def test_image_script_logs_in_before_the_pull(tmp_path):
+def test_update_containers_does_not_prepare_the_image_on_the_host(tmp_path):
     copy_tree(tmp_path)
     runner = FakeRunner(_running)
-    assert Lab(tmp_path, runner=runner, platform="darwin").update_images("registry-macbook") == 0
+    lab = Lab(tmp_path, runner=runner, platform="darwin")
+    assert lab.update_containers("registry-macbook") == 0
     ssh = [call["args"][3] for call in runner.calls if call["args"][:3] == ["vagrant", "ssh", "-c"]]
-    script = ssh[0]
-    assert script.index("docker login") < script.index("docker pull")
+    assert ssh == ["sudo vmboot guest update-containers"]
 
 
 def test_create_uploads_the_token_before_bootstrap(tmp_path):
@@ -1700,14 +1743,24 @@ def test_publish_image_asks_for_orbstack(tmp_path):
         Publisher(Lab(tmp_path, runner=runner, platform="darwin")).image()
 
 
-def test_publish_image_pushes_the_version_and_latest(tmp_path, capsys):
+def test_publish_vmboot_installs_the_newest_published_wheel(tmp_path, capsys):
     copy_tree(tmp_path)
     _write_project(tmp_path, "vmboot-package", "0.1.3")
     version = f"0.1.{STAMP}"
+    wheel = "0.1.20260101000000"
+    listing = "\n".join(
+        [
+            f"vmboot_package-{wheel}-py3-none-any.whl",
+            f"vmboot_package-{wheel}.tar.gz",
+            "vmboot_package-0.1.20251201000000-py3-none-any.whl",
+        ]
+    )
 
     def handler(args, _input, _cwd):
         if args[:3] == ["vagrant", "status", "--machine-readable"]:
             return status("running")
+        if args[:3] == ["vagrant", "ssh", "-c"] and "/srv/stratum-packages/" in args[3]:
+            return Result(0, listing + "\n", "")
         return Result(0, "", "")
 
     runner = FakeRunner(handler)
@@ -1720,13 +1773,16 @@ def test_publish_image_pushes_the_version_and_latest(tmp_path, capsys):
     latest = f"{host}/stratum-platform/vmboot:latest"
     assert build["args"][build["args"].index("-t") + 1] == tag
     assert latest in build["args"]
-    assert build["args"][-1] == str(tmp_path / "build" / "stage" / "vmboot-package")
-    staged = (tmp_path / "build" / "stage" / "vmboot-package" / "pyproject.toml").read_text()
-    assert f'version = "{version}"' in staged
+    assert build["args"][-1] == str(tmp_path / "vmboot-package")
+    assert build["args"][build["args"].index("-f") + 1].endswith("Dockerfile.registry")
+    assert f"PACKAGE_VERSION={wheel}" in build["args"]
+    assert f"PACKAGE_VERSION={version}" not in build["args"]
+    assert f"AZURE_INDEX_URL={lab.inventory.lab.pypi_url}" in build["args"]
+    assert not (tmp_path / "build" / "stage" / "vmboot-package").exists()
     pushes = [call["args"][2] for call in runner.calls if call["args"][:2] == ["docker", "push"]]
     assert pushes == [tag, latest]
-    assert not any(call["args"][0] == "curl" for call in runner.calls)
     printed = capsys.readouterr().out
+    assert f"Using vmboot-package {wheel}." in printed
     assert f"Published {tag}." in printed
     assert f"Published {latest}." in printed
 
@@ -1788,9 +1844,13 @@ def test_publish_hello_refuses_when_the_wheel_is_missing(tmp_path):
 
 
 def _image_handler(listing):
+    wheel = "vmboot_package-0.1.20260101000000-py3-none-any.whl\n"
+
     def handler(args, _input, _cwd):
         if args[:3] == ["vagrant", "status", "--machine-readable"]:
             return status("running")
+        if args[:3] == ["vagrant", "ssh", "-c"] and "/srv/stratum-packages/" in args[3]:
+            return Result(0, wheel, "")
         if args[:3] == ["vagrant", "ssh", "-c"] and args[3].startswith("ls -1 "):
             return Result(0, listing, "")
         return Result(0, "", "")
@@ -1813,7 +1873,10 @@ def test_publish_image_prunes_old_tags_then_restarts(tmp_path, capsys):
     assert Publisher(lab).image("vmboot", STAMP) == 0
     calls = runner.calls
     push = _call_at(calls, lambda call: call["args"][:2] == ["docker", "push"])
-    listed = _call_at(calls, lambda call: _ssh_text(call).startswith("ls -1 "))
+    listed = _call_at(
+        calls,
+        lambda call: _ssh_text(call).startswith("ls -1 ") and "_manifests/tags" in _ssh_text(call),
+    )
     removed = _call_at(calls, lambda call: _ssh_text(call).startswith("sudo rm"))
     collected = _call_at(calls, lambda call: "garbage-collect" in _ssh_text(call))
     restarted = _call_at(calls, lambda call: _ssh_text(call).startswith("sudo docker restart"))
@@ -1973,6 +2036,10 @@ def test_release_orders_start_publish_box_and_create(tmp_path, monkeypatch):
     ]
     assert str(tmp_path / "build" / "boxes" / f"stratum-base-{version}.box") in outputs
     assert str(tmp_path / "build" / "boxes" / f"stratum-agent-{version}.box") in outputs
+    vmboot_args = calls[vmboot_image]["args"]
+    assert calls[vmboot_image]["args"][-1] == str(tmp_path / "vmboot-package")
+    assert f"PACKAGE_VERSION={version}" in vmboot_args
+    assert vmboot_args[vmboot_args.index("-f") + 1].endswith("Dockerfile.registry")
     hello_args = calls[hello]["args"]
     assert f"PACKAGE_VERSION={version}" in hello_args
     assert "AZURE_INDEX_URL=https://stratum-registry-macbook.labnet-01.ts.net/pypi/simple/" in (

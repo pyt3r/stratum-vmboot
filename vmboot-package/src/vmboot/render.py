@@ -27,7 +27,9 @@ def render_vm_env(inventory, vm):
         values["DOZZLE_REMOTE_AGENT"] = ",".join(
             f"{item.hostname}.{tailnet}.ts.net:7007" for item in others
         )
-        values["RELAY_SSH"] = inventory.hosts[vm.host].ssh
+        for host in inventory.hosts.values():
+            if host.relay:
+                values["RELAY_SSH_" + host.name.upper().replace("-", "_")] = host.relay
     else:
         values["PERIPHERY_CORE_ADDRESS"] = f"ws://{core.hostname}.{tailnet}.ts.net:9120"
     if vm.role == "registry":
