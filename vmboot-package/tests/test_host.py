@@ -15,7 +15,7 @@ from vmboot.host.boxes import Boxes, box_role, recompress_box
 from vmboot.host.hook import install_tools, session_start, tool_report
 from vmboot.host.ops import Lab, accepted_gate, ordered
 from vmboot.host.pipeline import Pipeline
-from vmboot.host.publish import Publisher, release_version
+from vmboot.host.publish import Publisher, release_version, stale_files
 from vmboot.host.remote import remote_args
 from vmboot.host.tailnet import Tailnet, client_id_from
 from vmboot.host.tasks import tasks_text, write_tasks
@@ -1242,10 +1242,41 @@ def _projects(root):
     _write_project(root, "vmboot-package", "0.1.3")
 
 
-def test_publish_python_stamps_a_staged_copy(tmp_path, capsys):
+def _dist_names(dist, version):
+    return (
+        f"{dist}-{version}-py3-none-any.whl",
+        f"{dist}-{version}.tar.gz",
+    )
+
+
+def _listing(dist, versions):
+    lines = [name for version in versions for name in _dist_names(dist, version)]
+    return "\n".join(lines) + "\n"
+
+
+def test_stale_files_keeps_the_newest_ten():
+    names = ["README.txt", "not-a-dist.whl"]
+    for index in range(1, 13):
+        names.extend(_dist_names("pkg", f"0.1.{index}"))
+    assert stale_files(names) == [
+        *_dist_names("pkg", "0.1.2"),
+        *_dist_names("pkg", "0.1.1"),
+    ]
+
+
+def test_stale_files_sorts_a_higher_minor_first():
+    names = [
+        *_dist_names("pkg", "0.1.99"),
+        *_dist_names("pkg", "0.2.1"),
+    ]
+    assert stale_files(names, keep=1) == list(_dist_names("pkg", "0.1.99"))
+
+
+def _publish_python(tmp_path, versions):
     copy_tree(tmp_path)
     _write_project(tmp_path, "vmboot-package", "0.1.3")
     version = f"0.1.{STAMP}"
+    listing = _listing("vmboot_package", versions)
 
     def handler(args, _input, cwd):
         if args[:2] == ["uv", "build"]:
@@ -1258,13 +1289,29 @@ def test_publish_python_stamps_a_staged_copy(tmp_path, capsys):
             return Result(0, "", "")
         if args[:3] == ["vagrant", "status", "--machine-readable"]:
             return status("running")
+        if args[:3] == ["vagrant", "ssh", "-c"] and args[3].startswith("ls -1 "):
+            return Result(0, listing, "")
         return Result(0, "", "")
 
     runner = FakeRunner(handler)
-    assert (
-        Publisher(Lab(tmp_path, runner=runner, platform="darwin")).python("vmboot-package", STAMP)
-        == 0
+    code = Publisher(Lab(tmp_path, runner=runner, platform="darwin")).python(
+        "vmboot-package", STAMP
     )
+    return runner, version, code
+
+
+def _ssh_commands(runner, prefix):
+    return [
+        call["args"][3]
+        for call in runner.calls
+        if call["args"][:3] == ["vagrant", "ssh", "-c"] and call["args"][3].startswith(prefix)
+    ]
+
+
+def test_publish_python_stamps_a_staged_copy(tmp_path, capsys):
+    versions = [f"0.1.{int(STAMP) - index}" for index in range(11)]
+    runner, version, code = _publish_python(tmp_path, versions)
+    assert code == 0
     build = next(call for call in runner.calls if call["args"][:2] == ["uv", "build"])
     assert "--package" not in build["args"]
     assert build["cwd"] == tmp_path / "build" / "stage" / "vmboot-package"
@@ -1278,8 +1325,23 @@ def test_publish_python_stamps_a_staged_copy(tmp_path, capsys):
         f"/srv/stratum-packages/vmboot-package/vmboot_package-{version}-py3-none-any.whl",
         f"/srv/stratum-packages/vmboot-package/vmboot_package-{version}.tar.gz",
     ]
-    assert not any("find " in call["args"][-1] for call in runner.calls)
-    assert f"Published vmboot-package {version}." in capsys.readouterr().out
+    oldest = f"0.1.{int(STAMP) - 10}"
+    remote = "/srv/stratum-packages/vmboot-package"
+    wheel, sdist = _dist_names("vmboot_package", oldest)
+    assert _ssh_commands(runner, "rm ") == [f"rm -f -- {remote}/{wheel} {remote}/{sdist}"]
+    printed = capsys.readouterr().out
+    assert "Pruned vmboot-package: removed 1 old versions." in printed
+    assert f"Published vmboot-package {version}." in printed
+
+
+def test_publish_python_keeps_ten_or_fewer(tmp_path, capsys):
+    versions = [f"0.1.{int(STAMP) - index}" for index in range(10)]
+    runner, version, code = _publish_python(tmp_path, versions)
+    assert code == 0
+    assert _ssh_commands(runner, "rm ") == []
+    printed = capsys.readouterr().out
+    assert "Pruned" not in printed
+    assert f"Published vmboot-package {version}." in printed
 
 
 def test_publish_python_rejects_an_unknown_package(tmp_path):
