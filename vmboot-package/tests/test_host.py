@@ -869,10 +869,12 @@ def test_push_trims_the_catalog_and_removes_old_versions(tmp_path, capsys):
     assert current.is_file()
     assert (box_dir / "stratum-agent-0.1.20261101000000.box").is_file()
     assert (box_dir / "debian-trixie64-13.20260519.1.box").is_file()
+    assert not (box_dir / "stratum-uat-macbook-1.box").exists()
+    assert not (box_dir / "bento-debian.box").exists()
     printed = capsys.readouterr().out
     assert "Pruned stratum/base: removed 3 old versions." in printed
     assert (
-        "build/boxes still has files to delete by hand: bento-debian.box, stratum-uat-macbook-1.box"
+        "Removed old box files from build/boxes: bento-debian.box, stratum-uat-macbook-1.box"
     ) in printed
 
 

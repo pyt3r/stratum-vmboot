@@ -298,12 +298,12 @@ class Boxes:
         )
         if opened.code != 0:
             raise VmbootError(opened.detail(f"Could not publish {name}."))
-        host_removed, leftovers = self._prune_host_boxes(name, kept, path)
+        host_removed, legacy = self._prune_host_boxes(name, kept, path)
         removed.update(host_removed)
         if removed:
             print(f"Pruned {name}: removed {len(removed)} old versions.")
-        if leftovers:
-            print("build/boxes still has files to delete by hand: " + ", ".join(leftovers))
+        if legacy:
+            print("Removed old box files from build/boxes: " + ", ".join(legacy))
         print(f"Published {name} {version}.")
         return 0
 
@@ -343,9 +343,9 @@ class Boxes:
     def _prune_host_boxes(self, name, kept, published):
         box_dir = self.lab.root / "build" / "boxes"
         removed = set()
-        leftovers = []
+        legacy = []
         if not box_dir.is_dir():
-            return removed, leftovers
+            return removed, legacy
         published = Path(published).resolve()
         prefix = f"{name.replace('/', '-')}-"
         prefixes = self._box_file_prefixes()
@@ -360,9 +360,11 @@ class Boxes:
                     path.unlink()
                     removed.add(version)
                 continue
-            if not any(path.name.startswith(item) for item in prefixes):
-                leftovers.append(path.name)
-        return removed, leftovers
+            if any(path.name.startswith(item) for item in prefixes):
+                continue
+            path.unlink()
+            legacy.append(path.name)
+        return removed, legacy
 
     def _read_catalog(self, vg, name):
         path = f"/srv/stratum-boxes/{name}/catalog.json"
