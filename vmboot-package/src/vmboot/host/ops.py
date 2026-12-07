@@ -7,6 +7,7 @@ from pathlib import Path
 
 from vmboot.envfile import load, upsert
 from vmboot.errors import VmbootError
+from vmboot.host.actions import release_names
 from vmboot.host.remote import run_remote
 from vmboot.host.tailnet import Tailnet
 from vmboot.host.vagrant import Vagrant
@@ -16,7 +17,17 @@ from vmboot.run import Runner
 from vmboot.secrets import prepare
 
 FORWARD = {"create", "update", "start"}
-GATE_ACTIONS = {"start", "stop", "restart", "update-images"}
+GATE_ACTIONS = {
+    "create",
+    "delete",
+    "start",
+    "stop",
+    "restart",
+    "update",
+    "update-images",
+    "release",
+    "refresh",
+}
 GATE_PATH = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 PERIPHERY_POLLS = 150
 IMAGE_SCRIPT = (
@@ -25,6 +36,10 @@ IMAGE_SCRIPT = (
     'if [ "$VMBOOT_SOURCE" = mount ]; then '
     'docker build -t "$VMBOOT_IMAGE" /opt/vmboot-src; '
     "else "
+    'if [ "$VMBOOT_SOURCE" = ghcr ] && [ -s /opt/stratum-ghcr-pat ]; then '
+    "tr -d '[:space:]' < /opt/stratum-ghcr-pat | "
+    'docker login "$GHCR_DOMAIN" -u "$GHCR_USER" --password-stdin >/dev/null; '
+    "fi; "
     'docker pull "$VMBOOT_IMAGE"; '
     "fi"
 )
@@ -92,10 +107,11 @@ class Lab:
         self.prepare(vm)
         vg = self.vagrant_for(vm)
         print(f"Creating {vm.name}.")
-        vg.up(provision_with="bootstrap")
+        vg.up(provision=False)
         if vm.sync == "copy":
             vg.rsync()
         self._upload_pat(vm, vg)
+        vg.provision("bootstrap")
         self._stage_if_needed(vm, vg, onboarding_key)
         vg.provision("vmboot")
         self._tailnet(vm, drop_connected=False)
@@ -334,7 +350,11 @@ class Lab:
                 status = str(exc)
             print(f"  {vm.name}: {status}")
         print()
-        print("Create, update, start, stop, restart, and delete them from the editor tasks.")
+        print(
+            "Create, update, start, stop, restart, and delete admin and the registry "
+            "from the editor tasks."
+        )
+        print("Run the other VMs from Komodo on the admin guest.")
         return 0
 
     def _group(self, action, group, onboarding_key):
@@ -454,7 +474,8 @@ class Lab:
         return load(path).get("KOMODO_ONBOARDING_KEY", "")
 
     def _upload_pat(self, vm, vg):
-        if vm.role != "admin":
+        source, _image = self.inventory.lab.vmboot_for(vm)
+        if vm.role != "admin" and source != "ghcr":
             return
         pat = self.root / "secrets" / "ghcr-pat"
         if not pat.is_file():
@@ -465,7 +486,7 @@ class Lab:
             "&& sudo rm -f /tmp/stratum-ghcr-pat"
         )
         if result.code != 0:
-            raise VmbootError("Could not install the GHCR token on the admin VM.")
+            raise VmbootError(f"Could not install the GHCR token on {vm.name}.")
 
     def _ensure_image(self, vg):
         result = vg.ssh("sudo bash -lc " + shlex.quote(IMAGE_SCRIPT))
@@ -541,17 +562,14 @@ def accepted_gate(command, inventory):
         parts = shlex.split(command or "")
     except ValueError as exc:
         raise VmbootError(f"Could not parse the relay command. {exc}") from exc
-    if len(parts) == 2 and parts[0] in GATE_ACTIONS:
-        inventory.vm(parts[1])
-        return parts
-    if (
-        len(parts) == 3
-        and parts[0] in GATE_ACTIONS
-        and parts[1] == "--group"
-        and parts[2] in inventory.hosts
-    ):
-        return parts
-    raise VmbootError(f"Refused relay command {command!r}.")
+    if len(parts) != 2 or parts[0] not in GATE_ACTIONS:
+        raise VmbootError(f"Refused relay command {command!r}.")
+    vm = inventory.vm(parts[1])
+    if vm.name == inventory.lab.core_vm:
+        raise VmbootError(f"Refused relay command {command!r}.")
+    if parts[0] in {"release", "refresh"} and vm.name not in release_names(inventory):
+        raise VmbootError(f"Refused relay command {command!r}.")
+    return parts
 
 
 def _install_authorized_key(path, line, pub):

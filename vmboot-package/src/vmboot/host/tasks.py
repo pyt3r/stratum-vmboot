@@ -1,10 +1,10 @@
-"""Editor tasks, one per inventory VM, plus the two host groups."""
+"""Editor tasks for the host build steps and the admin and registry VMs."""
 
 import json
 from pathlib import Path
 
 from vmboot.errors import VmbootError
-from vmboot.host.actions import actions_text, indexed_actions
+from vmboot.host.actions import actions_text
 
 
 def _presentation(reveal="always", focus=False, close=False, panel="dedicated"):
@@ -29,8 +29,35 @@ def _task(label, args, presentation):
     }
 
 
-def _from_entry(entry, presentation=None):
-    return _task(entry.label, ["host", *entry.args], presentation or _presentation())
+def _editor_vms(inventory):
+    names = {inventory.lab.core_vm, inventory.lab.registry_vm}
+    return [vm for vm in inventory.vms if vm.name in names]
+
+
+def _vm_tasks(vm):
+    specs = (
+        ("Create VM", "create", _presentation()),
+        ("Delete VM", "delete", _presentation()),
+        ("Open VM", "open", _presentation()),
+        ("Start VM", "start", _presentation()),
+        ("Stop VM", "stop", _presentation(panel="shared")),
+        ("Restart VM", "restart", _presentation()),
+        ("Update VM", "update", _presentation()),
+        ("Update Images", "update-images", _presentation()),
+    )
+    rows = [
+        _task(f"{label} {vm.name}", ["host", verb, vm.name], presentation)
+        for label, verb, presentation in specs
+    ]
+    if vm.urls:
+        rows.append(
+            _task(
+                f"Open Browser {vm.name}",
+                ["host", "open-browser", vm.name],
+                _presentation(reveal="silent", close=True, panel="shared"),
+            )
+        )
+    return rows
 
 
 def render_tasks(inventory):
@@ -44,75 +71,20 @@ def render_tasks(inventory):
             ["host", "box", "package", "agent"],
             _presentation(),
         ),
-    ]
-    tasks.append(
         _task(
             "Package & Push Python (all)",
             ["host", "publish", "python"],
             _presentation(),
-        )
-    )
-    tasks.append(
+        ),
         _task(
             "Package & Push Images (all)",
             ["host", "publish", "image"],
             _presentation(),
-        )
-    )
-    tasks.append(_task("Republish Lab", ["host", "republish"], _presentation()))
-    registry_host = inventory.vm(inventory.lab.registry_vm).host
-    for vm in inventory.vms:
-        if vm.role == "uat" and vm.host == registry_host:
-            tasks.append(
-                _task(
-                    f"Build & Create VM {vm.name}",
-                    ["host", "release", vm.name],
-                    _presentation(),
-                )
-            )
-            tasks.append(
-                _task(
-                    f"Build & Update VM {vm.name}",
-                    ["host", "refresh", vm.name],
-                    _presentation(),
-                )
-            )
-    per_vm, per_group = indexed_actions(inventory)
-    for vm in inventory.vms:
-        power = per_vm[vm.name]
-        tasks.append(_task(f"Create VM {vm.name}", ["host", "create", vm.name], _presentation()))
-        tasks.append(_task(f"Delete VM {vm.name}", ["host", "delete", vm.name], _presentation()))
-        tasks.append(_task(f"Open VM {vm.name}", ["host", "open", vm.name], _presentation()))
-        tasks.append(_from_entry(power["start"]))
-        tasks.append(_from_entry(power["stop"], _presentation(panel="shared")))
-        tasks.append(_from_entry(power["restart"]))
-        tasks.append(_task(f"Update VM {vm.name}", ["host", "update", vm.name], _presentation()))
-        tasks.append(_from_entry(power["update-images"]))
-        if vm.urls:
-            tasks.append(
-                _task(
-                    f"Open Browser {vm.name}",
-                    ["host", "open-browser", vm.name],
-                    _presentation(reveal="silent", close=True, panel="shared"),
-                )
-            )
-    for group in ("macbook", "desktop"):
-        if group not in per_group:
-            continue
-        power = per_group[group]
-        tasks.append(
-            _task(f"Create All {group}", ["host", "create", "--group", group], _presentation())
-        )
-        tasks.append(
-            _task(f"Delete All {group}", ["host", "delete", "--group", group], _presentation())
-        )
-        tasks.append(_from_entry(power["start"]))
-        tasks.append(_from_entry(power["stop"]))
-        tasks.append(_from_entry(power["restart"]))
-        tasks.append(
-            _task(f"Update All {group}", ["host", "update", "--group", group], _presentation())
-        )
-        tasks.append(_from_entry(power["update-images"]))
+        ),
+        _task("Republish Lab", ["host", "republish"], _presentation()),
+    ]
+    for vm in _editor_vms(inventory):
+        tasks.extend(_vm_tasks(vm))
     return {"version": "2.0.0", "tasks": tasks}
 
 

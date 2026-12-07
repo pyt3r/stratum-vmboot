@@ -94,42 +94,91 @@ def _deploy_urls(transport):
 
 
 def test_action_body_creates_or_updates():
-    created = action_body("start-uat-macbook", "", "let code")
-    assert created == {"name": "start-uat-macbook", "config": {"file_contents": "let code"}}
-    updated = action_body("start-uat-macbook", "id-1", "let code")
-    assert updated == {"id": "id-1", "config": {"file_contents": "let code"}}
+    arguments = {"command": "update uat-macbook", "wait": ["stratum-uat-macbook"]}
+    created = action_body("vmboot-update-uat-macbook", "", "let code", arguments)
+    assert created == {
+        "name": "vmboot-update-uat-macbook",
+        "config": {
+            "file_contents": "let code",
+            "arguments": '{"command": "update uat-macbook", "wait": ["stratum-uat-macbook"]}',
+            "arguments_format": "json",
+        },
+    }
+    updated = action_body("vmboot-update-uat-macbook", "id-1", "let code", arguments)
+    assert updated["id"] == "id-1"
+    assert "name" not in updated
+    assert updated["config"]["arguments_format"] == "json"
+    assert json.loads(updated["config"]["arguments"]) == arguments
 
 
 def test_ensure_actions_creates_then_updates():
+    row = {
+        "name": "vmboot-start-uat-macbook",
+        "arguments": {"command": "start uat-macbook", "wait": ["stratum-uat-macbook"]},
+    }
     created = Scripted(
         [
             ("/read/ListActions", "[]"),
-            ("/write/CreateAction", '{"name":"start-uat-macbook"}'),
+            ("/write/CreateAction", '{"name":"vmboot-start-uat-macbook"}'),
         ]
     )
-    KomodoClient(created, "ghcr.io", "pyt3r", attempts=1).ensure_actions(
-        "jwt",
-        [{"name": "start-uat-macbook", "file_contents": "code"}],
-    )
+    KomodoClient(created, "ghcr.io", "pyt3r", attempts=1).ensure_actions("jwt", "let code", [row])
     assert created.calls[0] == ("http://127.0.0.1:9120/read/ListActions", {"limit": 0})
     assert created.calls[1][0].endswith("/write/CreateAction")
-    assert created.calls[1][1] == {
-        "name": "start-uat-macbook",
-        "config": {"file_contents": "code"},
-    }
+    assert created.calls[1][1]["name"] == "vmboot-start-uat-macbook"
+    assert created.calls[1][1]["config"]["file_contents"] == "let code"
+    assert created.calls[1][1]["config"]["arguments_format"] == "json"
+    assert json.loads(created.calls[1][1]["config"]["arguments"]) == row["arguments"]
     updated = Scripted(
         [
-            ("/read/ListActions", '[{"name":"start-uat-macbook","id":"a1"}]'),
-            ("/write/UpdateAction", '{"name":"start-uat-macbook"}'),
+            ("/read/ListActions", '[{"name":"vmboot-start-uat-macbook","id":"a1"}]'),
+            ("/write/UpdateAction", '{"name":"vmboot-start-uat-macbook"}'),
         ]
     )
-    KomodoClient(updated, "ghcr.io", "pyt3r", attempts=1).ensure_actions(
-        "jwt",
-        [{"name": "start-uat-macbook", "file_contents": "code"}],
-    )
+    KomodoClient(updated, "ghcr.io", "pyt3r", attempts=1).ensure_actions("jwt", "let code", [row])
     assert updated.calls[1][0].endswith("/write/UpdateAction")
     assert updated.calls[1][1]["id"] == "a1"
-    assert updated.calls[1][1]["config"]["file_contents"] == "code"
+    assert updated.calls[1][1]["config"]["file_contents"] == "let code"
+    assert json.loads(updated.calls[1][1]["config"]["arguments"])["command"] == "start uat-macbook"
+
+
+def test_ensure_actions_deletes_stale_names():
+    listed = [
+        {"name": "vmboot-start-dev-macbook", "id": "keep"},
+        {"name": "vmboot-start-old", "id": "stale-new"},
+        {"name": "start-dev-macbook", "id": "stale-old"},
+        {"name": "stop-all-macbook", "id": "stale-group"},
+        {"name": "restart-uat-desktop", "id": "stale-restart"},
+        {"name": "update-images-admin-macbook", "id": "stale-images"},
+        {"name": "hello-custom", "id": "custom"},
+    ]
+    transport = Scripted(
+        [
+            ("/read/ListActions", json.dumps(listed)),
+            ("/write/UpdateAction", '{"name":"vmboot-start-dev-macbook"}'),
+            ("/write/DeleteAction", '{"name":"gone"}'),
+        ]
+    )
+    KomodoClient(transport, "ghcr.io", "pyt3r", attempts=1).ensure_actions(
+        "jwt",
+        "let code",
+        [
+            {
+                "name": "vmboot-start-dev-macbook",
+                "arguments": {"command": "start dev-macbook", "wait": ["stratum-dev-macbook"]},
+            }
+        ],
+    )
+    deletes = [body["id"] for url, body in transport.calls if url.endswith("/write/DeleteAction")]
+    assert set(deletes) == {
+        "stale-new",
+        "stale-old",
+        "stale-group",
+        "stale-restart",
+        "stale-images",
+    }
+    assert "custom" not in deletes
+    assert "keep" not in deletes
 
 
 def test_ensure_stacks_deploys_after_create_or_update():

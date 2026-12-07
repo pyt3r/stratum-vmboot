@@ -2,12 +2,14 @@
 
 import json
 import os
+import re
 import urllib.error
 import urllib.request
 
 from vmboot.errors import VmbootError
 
 KOMODO_URL = "http://127.0.0.1:9120"
+_LEGACY_ACTION = re.compile(r"^(?:start|stop|restart|update-images)-")
 
 
 def unwrap(obj):
@@ -144,11 +146,21 @@ def stack_plan(servers, stacks, stack_names, guests, root):
     return rows
 
 
-def action_body(name, action_id, file_contents):
-    config = {"file_contents": file_contents}
+def action_body(name, action_id, file_contents, arguments):
+    config = {
+        "file_contents": file_contents,
+        "arguments": json.dumps(arguments, ensure_ascii=False),
+        "arguments_format": "json",
+    }
     if action_id:
         return {"id": action_id, "config": config}
     return {"name": name, "config": config}
+
+
+def stale_action(name, wanted):
+    if name in wanted:
+        return False
+    return name.startswith("vmboot-") or _LEGACY_ACTION.match(name) is not None
 
 
 def stack_body(stack_name, stack_id, server_id, run_dir, project_name, domain, user):
@@ -304,18 +316,20 @@ class KomodoClient:
                 continue
             self._deploy_stack(jwt, stack_name, redeploy=redeploy)
 
-    def ensure_actions(self, jwt, rows):
+    def ensure_actions(self, jwt, script, rows):
         if not jwt:
             print("Komodo Core did not accept the admin login, so the actions were not configured.")
             return
         existing = names_of(self._request("POST", "/read/ListActions", {"limit": 0}, jwt))
+        wanted = set()
         for row in rows:
             name = row.get("name") or ""
-            contents = row.get("file_contents") or ""
             if not name:
                 continue
+            wanted.add(name)
+            arguments = row.get("arguments") or {}
             action_id = existing.get(name) or ""
-            body = action_body(name, action_id, contents)
+            body = action_body(name, action_id, script, arguments)
             if action_id:
                 print(f"Updating Komodo action {name}.")
                 path = "/write/UpdateAction"
@@ -325,6 +339,17 @@ class KomodoClient:
             result = api_ok(self._request("POST", path, body, jwt), "name", self.domain)
             if result != "ok":
                 print(f"Could not configure Komodo action {name}. {result}")
+        for name, action_id in existing.items():
+            if not stale_action(name, wanted):
+                continue
+            print(f"Deleting Komodo action {name}.")
+            result = api_ok(
+                self._request("POST", "/write/DeleteAction", {"id": action_id or name}, jwt),
+                "name",
+                self.domain,
+            )
+            if result != "ok":
+                print(f"Could not delete Komodo action {name}. {result}")
 
     def _deploy_stack(self, jwt, stack_name, redeploy=False):
         if redeploy:

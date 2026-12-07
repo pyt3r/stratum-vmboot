@@ -327,12 +327,14 @@ def _ensure_actions(client, jwt, paths):
         print(f"Missing {path}, so Komodo actions were not configured.")
         return
     try:
-        rows = json.loads(path.read_text())
+        payload = json.loads(path.read_text())
     except json.JSONDecodeError as exc:
         raise VmbootError(f"Could not read {path}. {exc}") from exc
-    if not isinstance(rows, list):
-        raise VmbootError(f"{path} must be a list.")
-    client.ensure_actions(jwt, rows)
+    rows = payload.get("actions") if isinstance(payload, dict) else None
+    script = payload.get("script") if isinstance(payload, dict) else None
+    if not isinstance(script, str) or not isinstance(rows, list):
+        raise VmbootError(f"{path} must contain a script and an actions list.")
+    client.ensure_actions(jwt, script, rows)
 
 
 def _image_id(runner, image):
