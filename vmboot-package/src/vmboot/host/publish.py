@@ -93,6 +93,20 @@ def stale_files(names, keep=KEEP_VERSIONS):
     return [name for version in ordered[keep:] for name in sorted(versions[version])]
 
 
+def newest_dist_version(names):
+    found = []
+    seen = set()
+    for name in names:
+        match = _DIST_VERSION.match(str(name))
+        if not match or match.group(1) in seen:
+            continue
+        seen.add(match.group(1))
+        found.append(match.group(1))
+    if not found:
+        return ""
+    return max(found, key=lambda version: tuple(int(part) for part in version.split(".")))
+
+
 def stale_tags(tags, keep=KEEP_IMAGE_TAGS):
     """Stamped image tags past the newest `keep`.
 
@@ -193,10 +207,11 @@ class Publisher:
             build_args = []
         else:
             context = self.lab.root / spec.context
+            package_version = self._published_version(spec.package)
             index = self.lab.inventory.lab.pypi_url
             build_args = [
                 "--build-arg",
-                f"PACKAGE_VERSION={version}",
+                f"PACKAGE_VERSION={package_version}",
                 "--build-arg",
                 f"AZURE_INDEX_URL={index}",
             ]
@@ -223,6 +238,20 @@ class Publisher:
         self.lab.runner.run(["docker", "push", latest], check=True, stream=True)
         print(f"Published {tag}.")
         print(f"Published {latest}.")
+
+    def _published_version(self, package):
+        remote = f"/srv/stratum-packages/{package}"
+        listed = self.lab.registry().ssh(f"ls -1 {shlex.quote(remote)}", check=False)
+        names = []
+        if listed.code == 0:
+            names = [line.strip() for line in listed.out.splitlines() if line.strip()]
+        version = newest_dist_version(names)
+        if not version:
+            raise VmbootError(
+                f"{package} is not on the registry. Run vmboot host publish python {package} first."
+            )
+        print(f"Using {package} {version}.")
+        return version
 
     def _prune_images(self, names):
         vg = self.lab.registry()
