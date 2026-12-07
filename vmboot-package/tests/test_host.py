@@ -15,7 +15,13 @@ from vmboot.host.boxes import Boxes, box_role, recompress_box, stale_box_version
 from vmboot.host.hook import install_tools, session_start, tool_report
 from vmboot.host.ops import Lab, accepted_gate, ordered
 from vmboot.host.pipeline import Pipeline
-from vmboot.host.publish import Publisher, release_version, stale_files, stale_tags
+from vmboot.host.publish import (
+    Publisher,
+    newest_dist_version,
+    release_version,
+    stale_files,
+    stale_tags,
+)
 from vmboot.host.remote import remote_args
 from vmboot.host.tailnet import Tailnet, client_id_from
 from vmboot.host.tasks import tasks_text, write_tasks
@@ -432,10 +438,10 @@ def test_tasks_file_matches_the_inventory():
     assert "Package & Push VM registry-macbook" not in text
     assert "Package & Push Python (all)" in text
     assert "Package & Push Images (all)" in text
-    assert "Republish Lab" in text
+    assert "Republish Lab" not in text
     assert "host publish python" in text
     assert "host publish image" in text
-    assert "host republish" in text
+    assert "host republish" not in text
     assert "Build & Create" not in text
     assert "Build & Update" not in text
     assert "All macbook" not in text
@@ -1335,32 +1341,15 @@ def test_stage_parser_accepts_a_package_and_a_stamp():
     assert bare.stamp == ""
 
 
-def test_republish_shares_one_stamp(tmp_path):
-    copy_tree(tmp_path)
-    seen = []
-
-    class Pub:
-        def python(self, name, stamp):
-            seen.append(("python", name, stamp))
-            return 0
-
-        def image(self, name, stamp):
-            seen.append(("image", name, stamp))
-            return 0
-
-    class Box:
-        def package(self, role, stamp=""):
-            seen.append(("package", role, stamp))
-            return 0
-
-    lab = Lab(tmp_path, runner=FakeRunner(lambda *_args: Result(0, "", "")), platform="darwin")
-    assert Pipeline(lab, publisher=Pub(), boxes=Box(), stamp=STAMP).republish() == 0
-    assert seen == [
-        ("python", "", STAMP),
-        ("image", "", STAMP),
-        ("package", "base", STAMP),
-        ("package", "agent", STAMP),
+def test_newest_dist_version_picks_the_highest_stamp():
+    names = [
+        "stratum_package-0.1.20260101000000-py3-none-any.whl",
+        "stratum_package-0.1.20260101000000.tar.gz",
+        "stratum_package-0.2.20251201000000-py3-none-any.whl",
+        "README.txt",
     ]
+    assert newest_dist_version(names) == "0.2.20251201000000"
+    assert newest_dist_version(["README.txt"]) == ""
 
 
 def test_release_parsers_name_a_vm_and_publish_names_are_optional():
@@ -1370,10 +1359,10 @@ def test_release_parsers_name_a_vm_and_publish_names_are_optional():
     assert refresh.name == "uat-macbook"
     named = _build_parser().parse_args(["host", "publish", "image", "hello"])
     bare = _build_parser().parse_args(["host", "publish", "python"])
-    republish = _build_parser().parse_args(["host", "republish"])
     assert named.name == "hello"
     assert bare.name is None
-    assert republish.host_command == "republish"
+    with pytest.raises(SystemExit):
+        _build_parser().parse_args(["host", "republish"])
 
 
 def test_client_id_is_the_middle_segment():
@@ -1702,14 +1691,25 @@ def test_publish_image_pushes_the_version_and_latest(tmp_path, capsys):
     assert f"Published {latest}." in printed
 
 
-def test_publish_hello_passes_the_lab_index(tmp_path):
+def test_publish_hello_installs_the_newest_published_wheel(tmp_path, capsys):
     copy_tree(tmp_path)
     _write_project(tmp_path, "stratum-package", "0.1.6")
     version = f"0.1.{STAMP}"
+    wheel = "0.1.20260101000000"
+    listing = "\n".join(
+        [
+            f"stratum_package-{wheel}-py3-none-any.whl",
+            f"stratum_package-{wheel}.tar.gz",
+            "stratum_package-0.1.20251201000000-py3-none-any.whl",
+            "README.txt",
+        ]
+    )
 
     def handler(args, _input, _cwd):
         if args[:3] == ["vagrant", "status", "--machine-readable"]:
             return status("running")
+        if args[:3] == ["vagrant", "ssh", "-c"] and "/srv/stratum-packages/" in args[3]:
+            return Result(0, listing + "\n", "")
         return Result(0, "", "")
 
     runner = FakeRunner(handler)
@@ -1717,14 +1717,34 @@ def test_publish_hello_passes_the_lab_index(tmp_path):
     assert Publisher(lab).image("hello", STAMP) == 0
     build = next(call for call in runner.calls if call["args"][:2] == ["docker", "build"])
     assert build["args"][-1] == str(tmp_path / "web" / "hello")
-    assert f"PACKAGE_VERSION={version}" in build["args"]
+    assert f"PACKAGE_VERSION={wheel}" in build["args"]
+    assert f"PACKAGE_VERSION={version}" not in build["args"]
     assert f"AZURE_INDEX_URL={lab.inventory.lab.pypi_url}" in build["args"]
+    assert f"Using stratum-package {wheel}." in capsys.readouterr().out
     host = "stratum-registry-macbook.labnet-01.ts.net"
     pushes = [call["args"][2] for call in runner.calls if call["args"][:2] == ["docker", "push"]]
     assert pushes == [
         f"{host}/stratum-platform/hello:{version}",
         f"{host}/stratum-platform/hello:latest",
     ]
+
+
+def test_publish_hello_refuses_when_the_wheel_is_missing(tmp_path):
+    copy_tree(tmp_path)
+    _write_project(tmp_path, "stratum-package", "0.1.6")
+
+    def handler(args, _input, _cwd):
+        if args[:2] == ["docker", "info"]:
+            return Result(0, "", "")
+        if args[:3] == ["vagrant", "status", "--machine-readable"]:
+            return status("running")
+        return Result(1, "", "missing")
+
+    runner = FakeRunner(handler)
+    lab = Lab(tmp_path, runner=runner, platform="darwin")
+    with pytest.raises(VmbootError, match="publish python stratum-package"):
+        Publisher(lab).image("hello", STAMP)
+    assert not [call for call in runner.calls if call["args"][:2] == ["docker", "build"]]
 
 
 def _image_handler(listing):
@@ -1824,6 +1844,13 @@ def _pipeline_handler(catalogs, *, states, boxes=""):
             catalogs[path] = input
             catalogs["written"] = input
             return Result(0, "", "")
+        if (
+            args[:3] == ["vagrant", "ssh", "-c"]
+            and args[3].startswith("ls -1 ")
+            and "/srv/stratum-packages/" in args[3]
+        ):
+            dist = f"pkg-0.1.{STAMP}"
+            return Result(0, f"{dist}-py3-none-any.whl\n{dist}.tar.gz\n", "")
         return box_handler(args, input, cwd)
 
     return handler

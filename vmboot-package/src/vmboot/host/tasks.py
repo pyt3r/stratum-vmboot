@@ -81,7 +81,6 @@ def render_tasks(inventory):
             ["host", "publish", "image"],
             _presentation(),
         ),
-        _task("Republish Lab", ["host", "republish"], _presentation()),
     ]
     for vm in _editor_vms(inventory):
         tasks.extend(_vm_tasks(vm))
