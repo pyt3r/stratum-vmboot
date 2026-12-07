@@ -1,4 +1,4 @@
-"""Komodo Actions that relay one host command for every VM except Core."""
+"""Komodo Actions. Container commands run on the VM. Host commands relay there."""
 
 import json
 
@@ -10,12 +10,12 @@ VM_VERBS = (
     ("stop", False),
     ("restart", True),
     ("update", True),
-    ("update-images", False),
 )
 RELEASE_VERBS = (
     ("release", True),
     ("refresh", True),
 )
+CONTAINER_VERBS = ("pull-images", "update-containers")
 
 
 def release_names(inventory):
@@ -25,35 +25,39 @@ def release_names(inventory):
 
 
 def render_actions(inventory):
-    admin = inventory.vm(inventory.lab.core_vm).hostname
+    admin = inventory.vm(inventory.lab.core_vm)
     releases = set(release_names(inventory))
     rows = []
     for vm in inventory.vms:
         if vm.name == inventory.lab.core_vm:
             continue
         for verb, waits in VM_VERBS:
-            rows.append(_row(verb, vm, waits))
+            rows.append(_host_row(admin, vm, verb, waits))
         if vm.name not in releases:
             continue
         for verb, waits in RELEASE_VERBS:
-            rows.append(_row(verb, vm, waits))
-    return {"script": render_script(admin), "actions": rows}
+            rows.append(_host_row(admin, vm, verb, waits))
+    for vm in inventory.vms:
+        for verb in CONTAINER_VERBS:
+            rows.append(_container_row(vm, verb))
+    return {"script": render_script(), "actions": rows}
 
 
 def actions_text(inventory):
     return json.dumps(render_actions(inventory), indent=2, ensure_ascii=False) + "\n"
 
 
-def render_script(server):
+def render_script():
     lines = [
+        "const server = ARGS.server;",
         "const command = ARGS.command;",
         "const wait = ARGS.wait;",
         'let code = "";',
         "await komodo.execute_server_terminal(",
         "  {",
-        f'    server: "{server}",',
+        "    server: server,",
         '    terminal: "vmboot-" + String(command).replaceAll(" ", "-"),',
-        '    command: "vmboot guest relay " + command,',
+        "    command: command,",
         '    init: { command: "bash", recreate: Types.TerminalRecreateMode.Always },',
         "  },",
         "  {",
@@ -62,28 +66,47 @@ def render_script(server):
         "  },",
         ");",
         'if (code !== "0") throw new Error(`vmboot exited ${code}`);',
-        "for (const server of wait) {",
+        "for (const name of wait) {",
         "  const deadline = Date.now() + 5 * 60 * 1000;",
         '  let status = "";',
         "  while (Date.now() < deadline) {",
-        '    const state = await komodo.read("GetServerState", { server });',
+        '    const state = await komodo.read("GetServerState", { server: name });',
         "    status = state.status;",
         "    if (status === Types.ServerState.Ok) break;",
         "    await new Promise((resolve) => setTimeout(resolve, 2000));",
         "  }",
         "  if (status !== Types.ServerState.Ok) {",
-        "    throw new Error(`${server} did not report Ok`);",
+        "    throw new Error(`${name} did not report Ok`);",
         "  }",
         "}",
     ]
     return "\n".join(lines) + "\n"
 
 
-def _row(verb, vm, waits):
+def _host_command(admin, vm, verb):
+    command = f"vmboot guest relay {vm.host} {verb} {vm.name}"
+    if vm.host != admin.host and verb in {"create", "update"}:
+        command += f" && vmboot guest sync-stacks --server {vm.hostname}"
+    return command
+
+
+def _host_row(admin, vm, verb, waits):
     return {
         "name": f"vmboot-{verb}-{vm.name}",
         "arguments": {
-            "command": f"{verb} {vm.name}",
+            "server": admin.hostname,
+            "command": _host_command(admin, vm, verb),
             "wait": [vm.hostname] if waits else [],
+        },
+    }
+
+
+def _container_row(vm, verb):
+    return {
+        "name": f"vmboot-{verb}-{vm.name}",
+        "arguments": {
+            "server": vm.hostname,
+            "command": f"vmboot guest {verb}",
+            "wait": [],
         },
     }

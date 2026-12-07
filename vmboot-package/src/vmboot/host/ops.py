@@ -25,7 +25,6 @@ GATE_ACTIONS = {
     "stop",
     "restart",
     "update",
-    "update-images",
     "release",
     "refresh",
 }
@@ -164,21 +163,26 @@ class Lab:
         self._wait_periphery(vm)
         return 0
 
-    def update_images(self, name):
+    def pull_images(self, name):
+        return self._guest_command(name, "pull-images")
+
+    def update_containers(self, name):
+        return self._guest_command(name, "update-containers")
+
+    def _guest_command(self, name, command):
         vm = self.inventory.vm(name)
         if not self.is_local(vm):
             self._preflight(vm.host)
-            return self._remote(vm, ["update-images", vm.name], "")
+            return self._remote(vm, [command, vm.name], "")
         vg = self.vagrant_for(vm)
         state = vg.status()
         if state == "not_created":
             raise VmbootError(f"{vm.name} does not exist. Run Create VM {vm.name}.")
         if state != "running":
             raise VmbootError(f"{vm.name} is not running. Run Start VM {vm.name}.")
-        self._ensure_image(vg)
-        result = vg.ssh("sudo vmboot guest update-images")
+        result = vg.ssh(f"sudo vmboot guest {command}")
         if result.code != 0:
-            raise VmbootError(result.detail(f"Image update failed on {vm.name}."))
+            raise VmbootError(result.detail(f"{command} failed on {vm.name}."))
         return 0
 
     def create_group(self, group, *, onboarding_key=""):
@@ -225,7 +229,13 @@ class Lab:
             self._wait_periphery(vm)
         return 0
 
-    def update_images_group(self, group):
+    def pull_images_group(self, group):
+        return self._guest_group(group, "pull-images")
+
+    def update_containers_group(self, group):
+        return self._guest_group(group, "update-containers")
+
+    def _guest_group(self, group, command):
         vms = ordered(self.inventory.group(group), "update")
         if not vms:
             raise VmbootError(f"No VMs in group {group}.")
@@ -233,17 +243,18 @@ class Lab:
             self._preflight(vms[0].host)
             return self._remote_host(
                 self.inventory.hosts[vms[0].host],
-                ["update-images", "--group", group],
+                [command, "--group", group],
                 "",
             )
+        method = getattr(self, command.replace("-", "_"))
         for vm in vms:
-            self.update_images(vm.name)
+            method(vm.name)
         return 0
 
     def relay_key(self, authorized_keys=None):
         admin = self.inventory.vm(self.inventory.lab.core_vm)
         host = self.inventory.hosts[admin.host]
-        if not host.ssh:
+        if not host.relay:
             raise VmbootError(f"Set hosts.{host.name}.ssh in vm/inventory.toml.")
         key_dir = self.root / "secrets" / "vms" / admin.name / "komodo-relay"
         key_dir.mkdir(parents=True, exist_ok=True)
@@ -267,12 +278,26 @@ class Lab:
             if result.code != 0 or not public.is_file():
                 raise VmbootError(result.detail("Could not generate the Komodo relay key."))
             private.chmod(0o600)
-        scan_host = host.ssh.split("@", 1)[1] if "@" in host.ssh else host.ssh
-        scanned = self.runner.run(["ssh-keyscan", "-T", "5", scan_host], check=False)
-        if scanned.code != 0 or not scanned.out.strip():
-            raise VmbootError(scanned.detail(f"Could not collect the host key for {scan_host}."))
+        current = self.current_host()
+        known_lines = []
+        reachable = set()
+        for item in self.inventory.hosts.values():
+            if not item.relay:
+                continue
+            scan_host = item.relay.split("@", 1)[1] if "@" in item.relay else item.relay
+            scanned = self.runner.run(["ssh-keyscan", "-T", "5", scan_host], check=False)
+            if scanned.code != 0 or not scanned.out.strip():
+                if current is not None and item.name == current.name:
+                    raise VmbootError(
+                        scanned.detail(f"Could not collect the host key for {scan_host}.")
+                    )
+                print(f"Could not collect the host key for {scan_host}. Skipping {item.name}.")
+                continue
+            text = scanned.out if scanned.out.endswith("\n") else scanned.out + "\n"
+            known_lines.append(text)
+            reachable.add(item.name)
         known = key_dir / "known_hosts"
-        known.write_text(scanned.out if scanned.out.endswith("\n") else scanned.out + "\n")
+        known.write_text("".join(known_lines))
         known.chmod(0o644)
         pub = public.read_text().strip()
         root = shlex.quote(str(self.root))
@@ -280,13 +305,62 @@ class Lab:
         line = f'restrict,command="{forced}" {pub}'
         destination = Path(authorized_keys or Path.home() / ".ssh" / "authorized_keys")
         _install_authorized_key(destination, line, pub)
+        for item in self.inventory.hosts.values():
+            if not item.repo or not item.ssh:
+                continue
+            if current is not None and item.name == current.name:
+                continue
+            if item.name not in reachable:
+                continue
+            if not self._install_remote_key(item, pub):
+                print(f"{item.name} is not reachable, so the relay key was not installed there.")
         print(f"Relay key is in secrets/vms/{admin.name}/komodo-relay.")
         return 0
+
+    def _install_remote_key(self, host, pub):
+        root = shlex.quote(host.repo)
+        forced = f"cd {root} && PATH={GATE_PATH} .venv/bin/vmboot host gate"
+        line = f'restrict,command="{forced}" {pub}'
+        blob = pub.split()[1] if len(pub.split()) > 1 else pub
+        script = "\n".join(
+            [
+                "set -eu",
+                'dest="$HOME/.ssh/authorized_keys"',
+                'mkdir -p "$HOME/.ssh"',
+                'chmod 700 "$HOME/.ssh"',
+                'touch "$dest"',
+                f"line={shlex.quote(line)}",
+                f"blob={shlex.quote(blob)}",
+                'if grep -qxF "$line" "$dest"; then',
+                '  echo "Relay key already in $dest."',
+                "  exit 0",
+                "fi",
+                'grep -vF "$blob" "$dest" > "$dest.tmp" || true',
+                'printf "%s\\n" "$line" >> "$dest.tmp"',
+                'mv "$dest.tmp" "$dest"',
+                'chmod 600 "$dest"',
+                'echo "Installed the relay key in $dest."',
+                "",
+            ]
+        )
+        result = self.runner.run(
+            ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", host.ssh, "bash", "-s"],
+            input=script,
+            check=False,
+        )
+        if result.code != 0:
+            return False
+        if result.out.strip():
+            print(result.out, end="" if result.out.endswith("\n") else "\n")
+        return True
 
     def gate(self, command=None, invoke=None):
         if command is None:
             command = os.environ.get("SSH_ORIGINAL_COMMAND", "")
-        parts = accepted_gate(command, self.inventory)
+        current = self.current_host()
+        if current is None:
+            raise VmbootError("This machine is not an inventory host.")
+        parts = accepted_gate(command, self.inventory, current.name)
         if invoke is None:
             from vmboot.cli import main
 
@@ -562,18 +636,26 @@ class Lab:
         self.runner.run(["xdg-open", url], check=True)
 
 
-def accepted_gate(command, inventory):
+def accepted_gate(command, inventory, host_name):
     try:
         parts = shlex.split(command or "")
     except ValueError as exc:
         raise VmbootError(f"Could not parse the relay command. {exc}") from exc
+    key_stdin = False
+    if parts[-1:] == ["--key-stdin"]:
+        key_stdin = True
+        parts = parts[:-1]
     if len(parts) != 2 or parts[0] not in GATE_ACTIONS:
         raise VmbootError(f"Refused relay command {command!r}.")
+    if key_stdin and parts[0] not in {"create", "update"}:
+        raise VmbootError(f"Refused relay command {command!r}.")
     vm = inventory.vm(parts[1])
-    if vm.name == inventory.lab.core_vm:
+    if vm.name == inventory.lab.core_vm or vm.host != host_name:
         raise VmbootError(f"Refused relay command {command!r}.")
     if parts[0] in {"release", "refresh"} and vm.name not in release_names(inventory):
         raise VmbootError(f"Refused relay command {command!r}.")
+    if key_stdin:
+        return [*parts, "--key-stdin"]
     return parts
 
 

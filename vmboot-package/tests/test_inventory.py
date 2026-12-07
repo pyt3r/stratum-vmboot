@@ -21,7 +21,11 @@ def test_vmboot_image_floats_to_latest():
     hello = next(item for item in inventory().images if item.name == "hello")
     assert (hello.context, hello.package) == ("web/hello", "stratum-package")
     vmboot = next(item for item in inventory().images if item.name == "vmboot")
-    assert (vmboot.context, vmboot.package) == ("vmboot-package", "vmboot-package")
+    assert (vmboot.context, vmboot.package, vmboot.dockerfile) == (
+        "vmboot-package",
+        "vmboot-package",
+        "Dockerfile.registry",
+    )
 
 
 def test_every_vm_env_names_the_registry():
@@ -41,7 +45,9 @@ def test_admin_env_uses_vm_hostnames():
     assert "TS_TAG=stratum-admin" in text
     assert "KOMODO_HOST=https://stratum-admin-macbook.labnet-01.ts.net" in text
     assert "PERIPHERY_CORE_ADDRESS=ws://127.0.0.1:9120" in text
-    assert "RELAY_SSH=lab@lab-mac" in text
+    assert "RELAY_SSH_MACBOOK=lab@lab-mac" in text
+    assert "RELAY_SSH_DESKTOP=desktop" in text
+    assert "RELAY_SSH=" not in text
     assert "stratum-dev-macbook" in text
     assert "stratum-uat-macbook" in text
     assert "stratum-uat-desktop" in text

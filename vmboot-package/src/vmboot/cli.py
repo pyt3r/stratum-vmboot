@@ -7,11 +7,12 @@ from vmboot.errors import VmbootError
 from vmboot.guest.komodo import file_nonempty, serve_http
 from vmboot.guest.roles import (
     GuestPaths,
+    pull_images,
     relay,
     ssh_relay,
     sync_guest_stacks,
+    update_containers,
     update_guest,
-    update_images,
 )
 from vmboot.host.boxes import Boxes
 from vmboot.host.hook import install_tools, session_start
@@ -65,7 +66,16 @@ def _build_parser():
 
     host = commands.add_parser("host")
     host_commands = host.add_subparsers(dest="host_command", required=True)
-    for name in ("create", "delete", "start", "stop", "update", "restart", "update-images"):
+    for name in (
+        "create",
+        "delete",
+        "start",
+        "stop",
+        "update",
+        "restart",
+        "pull-images",
+        "update-containers",
+    ):
         _add_target(host_commands.add_parser(name))
     host_commands.add_parser("relay-key")
     host_commands.add_parser("gate")
@@ -100,7 +110,8 @@ def _build_parser():
     guest_commands = guest.add_subparsers(dest="guest_command", required=True)
     update = guest_commands.add_parser("update")
     update.add_argument("--vm", required=True)
-    guest_commands.add_parser("update-images")
+    guest_commands.add_parser("pull-images")
+    guest_commands.add_parser("update-containers")
     relay_guest = guest_commands.add_parser("relay")
     relay_guest.add_argument("relay_args", nargs=argparse.REMAINDER)
     sync_guest = guest_commands.add_parser("sync-stacks")
@@ -146,8 +157,10 @@ def _dispatch(args):
         runner = Runner()
         if args.guest_command == "update":
             return update_guest(paths, runner, expect_vm=args.vm)
-        if args.guest_command == "update-images":
-            return update_images(paths, runner)
+        if args.guest_command == "pull-images":
+            return pull_images(paths, runner)
+        if args.guest_command == "update-containers":
+            return update_containers(paths, runner)
         if args.guest_command == "relay":
             return relay(paths, runner, args.relay_args)
         return sync_guest_stacks(paths, runner, server=args.server, redeploy=args.redeploy)
@@ -158,7 +171,16 @@ def _dispatch(args):
         return 0
     lab = _lab()
     command = args.host_command
-    if command in {"create", "delete", "start", "stop", "update", "restart", "update-images"}:
+    if command in {
+        "create",
+        "delete",
+        "start",
+        "stop",
+        "update",
+        "restart",
+        "pull-images",
+        "update-containers",
+    }:
         return _target(lab, command, args)
     if command == "relay-key":
         return lab.relay_key()

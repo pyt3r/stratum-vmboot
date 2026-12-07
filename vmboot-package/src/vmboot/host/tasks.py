@@ -43,7 +43,8 @@ def _vm_tasks(vm):
         ("Stop VM", "stop", _presentation(panel="shared")),
         ("Restart VM", "restart", _presentation()),
         ("Update VM", "update", _presentation()),
-        ("Update Images", "update-images", _presentation()),
+        ("Pull Latest Images", "pull-images", _presentation()),
+        ("Update and Restart Containers", "update-containers", _presentation()),
     )
     rows = [
         _task(f"{label} {vm.name}", ["host", verb, vm.name], presentation)

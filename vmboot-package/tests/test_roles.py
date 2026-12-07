@@ -6,11 +6,12 @@ from vmboot.errors import VmbootError
 from vmboot.guest.roles import (
     GuestPaths,
     _pull_images,
+    pull_images,
     relay,
     ssh_relay,
     sync_guest_stacks,
+    update_containers,
     update_guest,
-    update_images,
 )
 from vmboot.guest.stack import install_stack_files
 from vmboot.inventory import load_inventory
@@ -309,22 +310,50 @@ def test_pull_images_names_a_missing_variable(tmp_path):
 
 
 class ImageRunner:
-    def __init__(self, *, running=(), stack_running=False, changed=()):
+    def __init__(self, *, running=(), stack_running=False, refresh=()):
         self.calls = []
         self.running = set(running)
         self.stack_running = stack_running
-        self.changed = set(changed)
-        self.ids = {}
+        self.refresh = set(refresh)
+        self.pulled = set()
+
+    def _local(self, image):
+        if image in self.pulled and image in self.refresh:
+            return "new"
+        if image in self.refresh:
+            return "old"
+        return "same"
+
+    def _running(self, image):
+        if image in self.refresh:
+            return "old"
+        return "same"
+
+    def _image_for(self, container_id):
+        if container_id == "cid-routes":
+            return "caddy:1"
+        if container_id == "cid-tailscale":
+            return "tailscale:1"
+        if container_id == "stack-hello":
+            return "hello:1"
+        return ""
 
     def run(self, args, *, input=None, cwd=None, env=None, check=False, stream=False):
         self.calls.append(list(args))
         if args[:3] == ["docker", "image", "inspect"]:
-            image = args[-1]
-            return Result(0, self.ids.get(image, "same") + "\n", "")
+            return Result(0, self._local(args[-1]) + "\n", "")
+        if args[:2] == ["docker", "inspect"]:
+            image = self._image_for(args[-1])
+            if not image:
+                return Result(1, "", "missing")
+            template = args[args.index("--format") + 1]
+            if "Config.Image" in template:
+                return Result(0, image + "\n", "")
+            return Result(0, self._running(image) + "\n", "")
         if args[:2] == ["docker", "pull"]:
-            image = args[-1]
-            if image in self.changed:
-                self.ids[image] = "new"
+            self.pulled.add(args[-1])
+            return Result(0, "", "")
+        if args[:2] == ["docker", "login"]:
             return Result(0, "", "")
         if "config" in args and "--images" in args:
             if cwd and str(cwd).endswith("hello"):
@@ -340,9 +369,9 @@ class ImageRunner:
             return Result(0, json.dumps(body), "")
         if "-q" in args and "ps" in args:
             if "-p" in args:
-                return Result(0, "stack\n" if self.stack_running else "", "")
+                return Result(0, "stack-hello\n" if self.stack_running else "", "")
             service = args[-1]
-            return Result(0, "cid\n" if service in self.running else "", "")
+            return Result(0, f"cid-{service}\n" if service in self.running else "", "")
         return Result(0, "", "")
 
 
@@ -359,10 +388,10 @@ def _image_guest(tmp_path):
     return paths
 
 
-def test_update_images_lists_admin_then_stacks_then_overlay(tmp_path):
+def test_pull_images_lists_admin_then_stacks_then_overlay(tmp_path):
     paths = _image_guest(tmp_path)
     runner = ImageRunner()
-    assert update_images(paths, runner) == 0
+    assert pull_images(paths, runner) == 0
     pulls = [args[-1] for args in runner.calls if args[:2] == ["docker", "pull"]]
     assert pulls == ["caddy:1", "tailscale:1", "hello:1", "extra:1"]
     config = [
@@ -371,12 +400,40 @@ def test_update_images_lists_admin_then_stacks_then_overlay(tmp_path):
         if "config" in args and "--images" in args and "--profile" in args
     ]
     assert config and config[0][config[0].index("--profile") + 1] == "hub"
+    assert not any("up" in args for args in runner.calls)
 
 
-def test_update_images_recreates_changed_services_and_holds_the_plane(tmp_path, capsys):
+def test_pull_images_adds_vmboot_and_logs_in_to_ghcr(tmp_path, monkeypatch):
+    monkeypatch.setenv("VMBOOT_SOURCE", "ghcr")
+    monkeypatch.setenv("VMBOOT_IMAGE", "ghcr.io/pyt3r/stratum-platform/vmboot:latest")
+    monkeypatch.setenv("GHCR_DOMAIN", "ghcr.io")
+    monkeypatch.setenv("GHCR_USER", "pyt3r")
     paths = _image_guest(tmp_path)
-    runner = ImageRunner(running={"routes", "tailscale"}, changed={"caddy:1", "tailscale:1"})
-    assert update_images(paths, runner) == 0
+    paths.ghcr_pat.write_text("token\n")
+    runner = ImageRunner()
+    assert pull_images(paths, runner) == 0
+    pulls = [args[-1] for args in runner.calls if args[:2] == ["docker", "pull"]]
+    assert pulls[-1] == "ghcr.io/pyt3r/stratum-platform/vmboot:latest"
+    logins = [args for args in runner.calls if args[:2] == ["docker", "login"]]
+    assert logins and logins[0][2:4] == ["ghcr.io", "-u"]
+    assert not any("up" in args for args in runner.calls)
+
+
+def test_pull_images_skips_vmboot_when_the_source_is_a_mount(tmp_path, monkeypatch):
+    monkeypatch.setenv("VMBOOT_SOURCE", "mount")
+    monkeypatch.setenv("VMBOOT_IMAGE", "vmboot:local")
+    paths = _image_guest(tmp_path)
+    runner = ImageRunner()
+    assert pull_images(paths, runner) == 0
+    pulls = [args[-1] for args in runner.calls if args[:2] == ["docker", "pull"]]
+    assert "vmboot:local" not in pulls
+    assert not any(args[:2] == ["docker", "login"] for args in runner.calls)
+
+
+def test_update_containers_recreates_drifted_services_and_holds_the_plane(tmp_path, capsys):
+    paths = _image_guest(tmp_path)
+    runner = ImageRunner(running={"routes", "tailscale"}, refresh={"caddy:1", "tailscale:1"})
+    assert update_containers(paths, runner) == 0
     ups = [args for args in runner.calls if "up" in args]
     assert len(ups) == 1
     assert ups[0][-4:] == ["up", "-d", "--no-deps", "routes"]
@@ -384,26 +441,39 @@ def test_update_images_recreates_changed_services_and_holds_the_plane(tmp_path, 
     assert not any("-p" in args and "up" in args for args in runner.calls)
 
 
-def test_update_images_skips_a_stopped_stack_and_recreates_a_running_one(tmp_path):
+def test_update_containers_skips_a_stopped_stack_and_recreates_a_running_one(tmp_path):
     paths = _image_guest(tmp_path)
-    stopped = ImageRunner(changed={"hello:1"})
-    assert update_images(paths, stopped) == 0
+    stopped = ImageRunner(refresh={"hello:1"})
+    assert update_containers(paths, stopped) == 0
     assert not any("up" in args for args in stopped.calls)
-    running = ImageRunner(stack_running=True, changed={"hello:1"})
-    assert update_images(paths, running) == 0
+    running = ImageRunner(stack_running=True, refresh={"hello:1"})
+    assert update_containers(paths, running) == 0
     ups = [args for args in running.calls if "up" in args]
     assert len(ups) == 1
     assert "-p" in ups[0] and "hello" in ups[0]
     assert ups[0][-2:] == ["up", "-d"]
 
 
+def test_pull_then_update_recreates_containers_whose_image_changed(tmp_path):
+    paths = _image_guest(tmp_path)
+    runner = ImageRunner(running={"routes"}, stack_running=True, refresh={"caddy:1", "hello:1"})
+    assert pull_images(paths, runner) == 0
+    assert not any("up" in args for args in runner.calls)
+    runner.calls.clear()
+    assert update_containers(paths, runner) == 0
+    ups = [args for args in runner.calls if "up" in args]
+    assert any(args[-4:] == ["up", "-d", "--no-deps", "routes"] for args in ups)
+    assert any("-p" in args and "hello" in args and args[-2:] == ["up", "-d"] for args in ups)
+
+
 def test_relay_uses_the_tailscale_network(tmp_path, monkeypatch):
     monkeypatch.setenv("VMBOOT_IMAGE", "vmboot:test")
     paths = guest_paths(tmp_path, "admin-macbook")
     runner = FakeRunner()
-    assert relay(paths, runner, ["restart", "uat-macbook"]) == 0
+    assert relay(paths, runner, ["macbook", "restart", "uat-macbook"]) == 0
     docker = [call for call in runner.calls if call["args"][:2] == ["docker", "run"]]
     assert docker[0]["stream"] is True
+    assert docker[0]["input"] is None
     assert docker[0]["args"] == [
         "docker",
         "run",
@@ -422,6 +492,20 @@ def test_relay_uses_the_tailscale_network(tmp_path, monkeypatch):
     ]
 
 
+def test_relay_sends_the_onboarding_key_for_the_named_host(tmp_path, monkeypatch):
+    monkeypatch.setenv("VMBOOT_IMAGE", "vmboot:test")
+    paths = guest_paths(tmp_path, "admin-macbook")
+    (paths.secrets / "komodo.env").write_text("KOMODO_ONBOARDING_KEY=relay-key\n")
+    runner = FakeRunner()
+    assert relay(paths, runner, ["desktop", "create", "uat-desktop"]) == 0
+    docker = [call for call in runner.calls if call["args"][:2] == ["docker", "run"]]
+    assert docker[0]["input"] == "relay-key\n"
+    assert docker[0]["args"][-4:] == ["ssh", "create", "uat-desktop", "--key-stdin"]
+    assert "RELAY_SSH=desktop" in docker[0]["args"]
+    with pytest.raises(VmbootError, match="RELAY_SSH_MISSING"):
+        relay(paths, runner, ["missing", "start", "uat-desktop"])
+
+
 def test_ssh_relay_pins_the_known_hosts():
     seen = {}
 
@@ -433,7 +517,7 @@ def test_ssh_relay_pins_the_known_hosts():
 
     assert (
         ssh_relay(
-            ["update-images", "--group", "macbook"],
+            ["restart", "uat-macbook"],
             runner=Recorder(),
             environ={"RELAY_SSH": "lab@lab-mac"},
         )
@@ -451,9 +535,8 @@ def test_ssh_relay_pins_the_known_hosts():
         "-o",
         "BatchMode=yes",
         "lab@lab-mac",
-        "update-images",
-        "--group",
-        "macbook",
+        "restart",
+        "uat-macbook",
     ]
 
 
