@@ -88,6 +88,37 @@ def box_role(vm):
     return "agent"
 
 
+def _json_object(text):
+    """The first JSON object in text. Vagrant can print around a remote cat."""
+    decoder = json.JSONDecoder()
+    index = 0
+    fallback = None
+    while True:
+        start = text.find("{", index)
+        if start < 0:
+            break
+        try:
+            value, end = decoder.raw_decode(text, start)
+        except json.JSONDecodeError:
+            index = start + 1
+            continue
+        if isinstance(value, dict):
+            if "versions" in value:
+                return value
+            fallback = fallback if fallback is not None else value
+        index = max(end, start + 1)
+    if fallback is not None:
+        return fallback
+    raise json.JSONDecodeError("Expecting object", text, 0)
+
+
+def _json_excerpt(text):
+    excerpt = " ".join(text.split())
+    if len(excerpt) > 180:
+        return excerpt[:180] + "..."
+    return excerpt
+
+
 def _compressed_clusters(text):
     try:
         info = json.loads(text)
@@ -339,11 +370,11 @@ class Boxes:
         if result.code != 0 or not result.out.strip():
             return {"name": name, "versions": []}
         try:
-            catalog = json.loads(result.out)
+            catalog = _json_object(result.out)
         except json.JSONDecodeError as exc:
-            raise VmbootError(f"{path} is not valid JSON.") from exc
-        if not isinstance(catalog, dict):
-            raise VmbootError(f"{path} is not valid JSON.")
+            excerpt = _json_excerpt(result.out)
+            detail = f" {excerpt}" if excerpt else ""
+            raise VmbootError(f"{path} is not valid JSON.{detail}") from exc
         catalog.setdefault("versions", [])
         return catalog
 
