@@ -2,12 +2,14 @@
 
 import os
 import shlex
+import struct
 import sys
 from pathlib import Path
 
 from vmboot.envfile import load, upsert
 from vmboot.errors import VmbootError
 from vmboot.host.actions import release_names
+from vmboot.host.pipeline import update_local_box
 from vmboot.host.registry_store import restore, snapshot
 from vmboot.host.remote import run_remote
 from vmboot.host.tailnet import Tailnet
@@ -30,6 +32,8 @@ GATE_ACTIONS = {
 }
 GATE_PATH = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 PERIPHERY_POLLS = 150
+_QCOW_MAGIC = b"QFI\xfb"
+_QCOW_BACKING_MAX = 1023
 IMAGE_SCRIPT = (
     "set -eu; "
     ". /opt/stratum-generated/bootstrap.env; "
@@ -103,6 +107,7 @@ class Lab:
         vm = self.inventory.vm(name)
         if not self.is_local(vm):
             return self._remote_action(vm, "create", onboarding_key, sync)
+        self._refresh_floating_box(vm)
         self.delete(name)
         self.prepare(vm)
         vg = self.vagrant_for(vm)
@@ -129,6 +134,7 @@ class Lab:
         vg = self.vagrant_for(vm)
         if vg.status() == "not_created":
             raise VmbootError(f"{vm.name} does not exist. Run Create VM {vm.name}.")
+        self._require_linked_backing(vm)
         print(f"Updating {vm.name}.")
         vg.up(provision=False)
         if vm.sync == "copy":
@@ -494,6 +500,7 @@ class Lab:
             if status == "running":
                 print(f"{vm.name} is already running.")
                 return 0
+            self._require_linked_backing(vm)
             print(f"Starting {vm.name}.")
             vg.up(provision=False)
             return 0
@@ -572,6 +579,18 @@ class Lab:
         if result.code != 0:
             raise VmbootError(result.detail("Could not prepare the vmboot image."))
 
+    def _refresh_floating_box(self, vm):
+        box = _floating_stratum_box(self.inventory, vm)
+        if box:
+            update_local_box(self, vm, box)
+
+    def _require_linked_backing(self, vm):
+        missing = _missing_linked_backing(machine_dir(self.root, vm.name))
+        if missing is not None:
+            raise VmbootError(
+                f"The backing file {missing} for {vm.name} is missing. Run Create VM {vm.name}."
+            )
+
     def _preflight(self, host_name):
         admin = self.inventory.vm(self.inventory.lab.core_vm)
         if host_name == admin.host or not self.is_local(admin):
@@ -634,6 +653,45 @@ class Lab:
             self.runner.run(["open", url], check=True)
             return
         self.runner.run(["xdg-open", url], check=True)
+
+
+def _floating_stratum_box(inventory, vm):
+    """Unpinned stratum/* box this VM boots. Empty when the box stays pinned."""
+    box = vm.box or inventory.lab.box
+    if vm.box_version or box == inventory.lab.box or not box.startswith("stratum/"):
+        return ""
+    return box
+
+
+def _qcow_backing(image):
+    """Backing path stored in a qcow2 header, or None when the image has none."""
+    try:
+        with image.open("rb") as handle:
+            header = handle.read(20)
+            if len(header) < 20 or header[:4] != _QCOW_MAGIC:
+                return None
+            offset, size = struct.unpack(">QI", header[8:20])
+            if offset == 0 or size == 0 or size > _QCOW_BACKING_MAX:
+                return None
+            handle.seek(offset)
+            raw = handle.read(size)
+    except OSError:
+        return None
+    if len(raw) != size:
+        return None
+    path = Path(raw.decode("utf-8", "surrogateescape"))
+    if not path.is_absolute():
+        path = image.parent / path
+    return path
+
+
+def _missing_linked_backing(machine):
+    qemu = machine / ".vagrant" / "machines" / "default" / "qemu"
+    for image in sorted(qemu.glob("*/linked-box*.img")):
+        backing = _qcow_backing(image)
+        if backing is not None and not backing.is_file():
+            return backing
+    return None
 
 
 def accepted_gate(command, inventory, host_name):

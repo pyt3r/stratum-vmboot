@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 
 from vmboot.errors import VmbootError
-from vmboot.host.boxes import Boxes, box_role
+from vmboot.host.boxes import BOX_FORMAT, Boxes, box_role
 from vmboot.host.publish import Publisher, utc_stamp
 from vmboot.inventory import machine_dir
 
@@ -55,33 +55,31 @@ class Pipeline:
             raise VmbootError(f"{vm.name} does not exist. Run Create VM {vm.name}.")
 
     def _update_local_box(self, vm, role):
-        if not self.lab.is_local(vm):
-            return
-        box = f"stratum/{role}"
-        if not _box_installed(self.lab, box):
-            return
-        catalog = f"{self.lab.inventory.lab.boxes_url}/{box}/catalog.json"
-        _point_box_at_catalog(box, catalog)
-        self.lab.runner.run(
-            [
-                "vagrant",
-                "box",
-                "update",
-                "--box",
-                box,
-                "--provider",
-                host_provider(self.lab.platform),
-            ],
-            cwd=machine_dir(self.lab.root, vm.name),
-            check=True,
-            stream=True,
-        )
+        update_local_box(self.lab, vm, f"stratum/{role}")
 
 
-def host_provider(platform):
-    if platform == "darwin":
-        return "qemu"
-    return "libvirt"
+def update_local_box(lab, vm, box):
+    """Point an installed box at the lab catalog, then download a newer version."""
+    if not lab.is_local(vm):
+        return
+    if not _box_installed(lab, box):
+        return
+    catalog = f"{lab.inventory.lab.boxes_url}/{box}/catalog.json"
+    _point_box_at_catalog(box, catalog)
+    lab.runner.run(
+        [
+            "vagrant",
+            "box",
+            "update",
+            "--box",
+            box,
+            "--provider",
+            BOX_FORMAT,
+        ],
+        cwd=machine_dir(lab.root, vm.name),
+        check=True,
+        stream=True,
+    )
 
 
 def _vagrant_home():

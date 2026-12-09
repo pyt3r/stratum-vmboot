@@ -1,6 +1,7 @@
 import hashlib
 import json
 import shutil
+import struct
 import tarfile
 import tomllib
 import urllib.error
@@ -423,6 +424,7 @@ def test_create_and_delete_stream_vagrant_output(tmp_path):
     assert lab.create("uat-macbook") == 0
     create = [call for call in runner.calls if call["args"][0] == "vagrant"]
     assert [(call["args"][1], call["stream"]) for call in create] == [
+        ("box", False),
         ("status", False),
         ("up", True),
         ("rsync", True),
@@ -431,7 +433,8 @@ def test_create_and_delete_stream_vagrant_output(tmp_path):
         ("status", False),
         ("ssh", False),
     ]
-    assert create[1]["args"] == ["vagrant", "up", "--no-provision"]
+    assert create[0]["args"] == ["vagrant", "box", "list"]
+    assert create[2]["args"] == ["vagrant", "up", "--no-provision"]
     assert [call["args"][3] for call in create if call["args"][1] == "provision"] == [
         "bootstrap",
         "vmboot",
@@ -1035,6 +1038,137 @@ def test_create_replaces_an_existing_guest_before_it_joins(tmp_path):
     sync = [call for call in runner.calls if "sync-stacks" in _argv(call)]
     assert len(sync) == 1
     assert "--server stratum-uat-macbook" in _argv(sync[0])
+
+
+def _installed_boxes(*names):
+    return "".join(f"{name} (libvirt, 0.1.20261129214510)\n" for name in names)
+
+
+def _box_home(tmp_path, monkeypatch, box):
+    vagrant_home = tmp_path / "vagrant-home"
+    box_dir = vagrant_home / "boxes" / box.replace("/", "-VAGRANTSLASH-")
+    box_dir.mkdir(parents=True)
+    (box_dir / "metadata_url").write_text("https://example.invalid/old.json")
+    monkeypatch.setenv("VAGRANT_HOME", str(vagrant_home))
+    return box_dir
+
+
+def _create_handler(boxes):
+    def handler(args, _input, _cwd):
+        if args[:3] == ["vagrant", "box", "list"]:
+            return Result(0, boxes, "")
+        if args[:3] == ["vagrant", "status", "--machine-readable"]:
+            return status("not_created")
+        return Result(0, "", "")
+
+    return handler
+
+
+def test_create_updates_an_installed_unpinned_stratum_box_before_up(tmp_path, monkeypatch):
+    copy_tree(tmp_path)
+    box_dir = _box_home(tmp_path, monkeypatch, "stratum/agent")
+    runner = FakeRunner(_create_handler(_installed_boxes("stratum/agent", "debian/trixie64")))
+    lab = Lab(tmp_path, runner=runner, platform="darwin", tailnet=RecordingTailnet())
+    assert lab.create("uat-macbook") == 0
+    update = _call_at(runner.calls, lambda call: call["args"][:3] == ["vagrant", "box", "update"])
+    up = _call_at(runner.calls, lambda call: _is_up(call, "uat-macbook"))
+    assert update < up
+    assert runner.calls[update]["args"] == [
+        "vagrant",
+        "box",
+        "update",
+        "--box",
+        "stratum/agent",
+        "--provider",
+        "libvirt",
+    ]
+    assert Path(runner.calls[update]["cwd"]) == tmp_path / "vm" / "machines" / "uat-macbook"
+    catalog = "https://stratum-registry-macbook.labnet-01.ts.net/boxes/stratum/agent/catalog.json"
+    assert (box_dir / "metadata_url").read_text() == catalog
+
+
+def test_create_leaves_a_pinned_box_installed(tmp_path, monkeypatch):
+    copy_tree(tmp_path)
+    _box_home(tmp_path, monkeypatch, "debian/trixie64")
+    agent = tmp_path / "vagrant-home" / "boxes" / "stratum-VAGRANTSLASH-agent"
+    agent.mkdir(parents=True)
+    (agent / "metadata_url").write_text("https://example.invalid/old.json")
+    runner = FakeRunner(_create_handler(_installed_boxes("stratum/agent", "debian/trixie64")))
+    lab = Lab(tmp_path, runner=runner, platform="darwin", tailnet=RecordingTailnet())
+    assert lab.create("admin-macbook") == 0
+    assert not any(call["args"][:3] == ["vagrant", "box", "update"] for call in runner.calls)
+
+
+def test_create_skips_box_update_when_the_box_is_not_installed(tmp_path):
+    copy_tree(tmp_path)
+    runner = FakeRunner(_create_handler(""))
+    lab = Lab(tmp_path, runner=runner, platform="darwin", tailnet=RecordingTailnet())
+    assert lab.create("uat-macbook") == 0
+    assert any(_is_up(call, "uat-macbook") for call in runner.calls)
+    assert not any(call["args"][:3] == ["vagrant", "box", "update"] for call in runner.calls)
+
+
+def _write_linked_box(path, backing):
+    name = str(backing).encode()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(struct.pack(">4sIQI", b"QFI\xfb", 3, 20, len(name)) + name)
+
+
+def _linked_box(tmp_path, name="uat-macbook"):
+    return (
+        tmp_path
+        / "vm"
+        / "machines"
+        / name
+        / ".vagrant"
+        / "machines"
+        / "default"
+        / "qemu"
+        / "vq_test"
+        / "linked-box.img"
+    )
+
+
+def test_start_refuses_a_missing_backing_file_before_up(tmp_path):
+    copy_tree(tmp_path)
+    missing = tmp_path / "gone" / "box.img"
+    image = _linked_box(tmp_path)
+    _write_linked_box(image, missing)
+
+    def handler(args, _input, _cwd):
+        if args[:3] == ["vagrant", "status", "--machine-readable"]:
+            return status("poweroff")
+        return Result(0, "", "")
+
+    runner = FakeRunner(handler)
+    lab = Lab(tmp_path, runner=runner, platform="darwin")
+    with pytest.raises(VmbootError, match=r"box\.img") as caught:
+        lab.start("uat-macbook")
+    assert "Run Create VM uat-macbook." in str(caught.value)
+    with pytest.raises(VmbootError, match="Run Create VM uat-macbook."):
+        lab.update("uat-macbook")
+    with pytest.raises(VmbootError, match="Run Create VM uat-macbook."):
+        lab.restart("uat-macbook")
+    assert image.is_file()
+    assert not any(call["args"][:2] == ["vagrant", "up"] for call in runner.calls)
+    assert not any(call["args"][:2] == ["vagrant", "destroy"] for call in runner.calls)
+
+
+def test_start_boots_when_the_backing_file_is_present(tmp_path):
+    copy_tree(tmp_path)
+    backing = tmp_path / "box.img"
+    backing.write_bytes(b"base")
+    _write_linked_box(_linked_box(tmp_path), backing)
+    runner = FakeRunner(
+        lambda args, _input, _cwd: (
+            status("poweroff")
+            if args[:3] == ["vagrant", "status", "--machine-readable"]
+            else Result(0, "", "")
+        )
+    )
+    lab = Lab(tmp_path, runner=runner, platform="darwin")
+    assert lab.start("uat-macbook") == 0
+    assert any(call["args"][:2] == ["vagrant", "up"] for call in runner.calls)
 
 
 def test_update_reclaims_the_hostname_and_syncs_that_server(tmp_path):
@@ -2023,7 +2157,7 @@ def test_release_orders_start_publish_box_and_create(tmp_path, monkeypatch):
         "--box",
         "stratum/agent",
         "--provider",
-        "qemu",
+        "libvirt",
     ]
     assert Path(calls[update]["cwd"]) == tmp_path / "vm" / "machines" / "uat-macbook"
     catalog = "https://stratum-registry-macbook.labnet-01.ts.net/boxes/stratum/agent/catalog.json"
