@@ -691,7 +691,9 @@ def test_tasks_file_matches_the_inventory():
         assert stage_actions(check, "wait") == [registry_wait]
         assert stage_actions(check, "report") == [f"vmboot-artifacts-{vm.name}"]
         apply = procedures[f"vmboot-apply-{vm.name}"]
-        assert [stage["name"] for stage in apply] == ["registry", "wait", "pull", "update", "report"]
+        assert [stage["name"] for stage in apply] == (
+            ["registry", "wait", "pull", "update", "report"]
+        )
         assert stage_actions(apply, "pull") == [f"vmboot-pull-images-{vm.name}"]
         assert stage_actions(apply, "update") == [f"vmboot-update-containers-{vm.name}"]
         assert stage_actions(apply, "report") == [f"vmboot-artifacts-{vm.name}"]
