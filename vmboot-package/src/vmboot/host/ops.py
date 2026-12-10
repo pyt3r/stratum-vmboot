@@ -128,6 +128,8 @@ class Lab:
         if vm.sync == "copy":
             vg.rsync()
         self._upload_pat(vm, vg)
+        if vm.role == "admin":
+            self._install_inventory(vg)
         vg.provision("bootstrap")
         if vm.role == "registry":
             restore(self, vm, vg)
@@ -152,6 +154,8 @@ class Lab:
         if vm.sync == "copy":
             vg.rsync()
         self._upload_pat(vm, vg)
+        if vm.role == "admin":
+            self._install_inventory(vg)
         self._ensure_image(vg)
         self._stage_if_needed(vm, vg, onboarding_key)
         vg.provision("vmboot")
@@ -632,6 +636,18 @@ class Lab:
         )
         if result.code != 0:
             raise VmbootError(f"Could not install the GHCR token on {vm.name}.")
+
+    def _install_inventory(self, vg):
+        source = self.root / "vm" / "inventory.toml"
+        if not source.is_file():
+            raise VmbootError(f"Missing {source}.")
+        command = (
+            "sudo mkdir -p /work/stratum-platform/vm && "
+            "sudo tee /work/stratum-platform/vm/inventory.toml >/dev/null"
+        )
+        result = vg.ssh(command, input=source.read_text())
+        if result.code != 0:
+            raise VmbootError(result.detail("Could not install the inventory on the admin guest."))
 
     def _ensure_image(self, vg):
         result = vg.ssh("sudo bash -lc " + shlex.quote(IMAGE_SCRIPT))
