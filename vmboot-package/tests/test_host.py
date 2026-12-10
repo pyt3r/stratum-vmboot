@@ -488,6 +488,17 @@ def test_tasks_file_matches_the_inventory():
     assert "Package & Push VM registry-macbook" not in text
     assert "Package & Push Python (all)" in text
     assert "Package & Push Images (all)" in text
+    chain = next(
+        task
+        for task in json.loads(text)["tasks"]
+        if task["label"] == "Package & Push Python then Images (all)"
+    )
+    assert chain["dependsOn"] == [
+        "Package & Push Python (all)",
+        "Package & Push Images (all)",
+    ]
+    assert chain["dependsOrder"] == "sequence"
+    assert "command" not in chain
     assert "Check Artifacts (all)" in text
     assert "Republish Lab" not in text
     assert "host publish python" in text

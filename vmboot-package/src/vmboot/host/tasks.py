@@ -29,6 +29,15 @@ def _task(label, args, presentation):
     }
 
 
+def _sequence(label, labels):
+    return {
+        "label": label,
+        "dependsOn": list(labels),
+        "dependsOrder": "sequence",
+        "problemMatcher": [],
+    }
+
+
 def _editor_vms(inventory):
     names = {inventory.lab.core_vm, inventory.lab.registry_vm}
     return [vm for vm in inventory.vms if vm.name in names]
@@ -81,6 +90,10 @@ def render_tasks(inventory):
             "Package & Push Images (all)",
             ["host", "publish", "image"],
             _presentation(),
+        ),
+        _sequence(
+            "Package & Push Python then Images (all)",
+            ["Package & Push Python (all)", "Package & Push Images (all)"],
         ),
         _task("Check Artifacts (all)", ["host", "artifacts"], _presentation()),
     ]
