@@ -82,6 +82,7 @@ def render_tasks(inventory):
             ["host", "publish", "image"],
             _presentation(),
         ),
+        _task("Check Artifacts (all)", ["host", "artifacts"], _presentation()),
     ]
     for vm in _editor_vms(inventory):
         tasks.extend(_vm_tasks(vm))

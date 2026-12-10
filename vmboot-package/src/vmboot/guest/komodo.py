@@ -163,6 +163,19 @@ def stale_action(name, wanted):
     return name.startswith("vmboot-") or _LEGACY_ACTION.match(name) is not None
 
 
+def procedure_body(name, procedure_id, stages):
+    config = {"stages": stages}
+    if procedure_id:
+        return {"id": procedure_id, "config": config}
+    return {"name": name, "config": config}
+
+
+def stale_procedure(name, wanted):
+    if name in wanted:
+        return False
+    return name.startswith("vmboot-")
+
+
 def stack_body(stack_name, stack_id, server_id, run_dir, project_name, domain, user):
     config = {
         "server_id": server_id,
@@ -351,6 +364,46 @@ class KomodoClient:
             if result != "ok":
                 print(f"Could not delete Komodo action {name}. {result}")
 
+    def ensure_procedures(self, jwt, rows):
+        if not jwt:
+            print(
+                "Komodo Core did not accept the admin login, so the procedures were not configured."
+            )
+            return
+        existing = names_of(self._request("POST", "/read/ListProcedures", {"limit": 0}, jwt))
+        wanted = set()
+        for row in rows:
+            name = row.get("name") or ""
+            if not name:
+                continue
+            wanted.add(name)
+            stages = row.get("stages") or []
+            procedure_id = existing.get(name) or ""
+            body = procedure_body(name, procedure_id, stages)
+            if procedure_id:
+                print(f"Updating Komodo procedure {name}.")
+                path = "/write/UpdateProcedure"
+            else:
+                print(f"Creating Komodo procedure {name}.")
+                path = "/write/CreateProcedure"
+            result = api_ok(self._request("POST", path, body, jwt), "name", self.domain)
+            if result != "ok":
+                print(f"Could not configure Komodo procedure {name}. {result}")
+        for name, procedure_id in existing.items():
+            if not stale_procedure(name, wanted):
+                continue
+            print(f"Deleting Komodo procedure {name}.")
+            result = api_ok(
+                self._request("POST", "/write/DeleteProcedure", {"id": procedure_id or name}, jwt),
+                "name",
+                self.domain,
+            )
+            if result != "ok":
+                print(f"Could not delete Komodo procedure {name}. {result}")
+
+    def read(self, jwt, method, params):
+        return unwrap(self._request("POST", f"/read/{method}", params or {}, jwt))
+
     def _deploy_stack(self, jwt, stack_name, redeploy=False):
         if redeploy:
             print(f"Redeploying Komodo stack {stack_name}.")
@@ -382,9 +435,20 @@ class DockerNetworkTransport:
         self.container_id = container_id
 
     def request(self, method, url, body, headers):
+        _status, _headers, response = self.exchange(method, url, body, headers)
+        return response
+
+    def exchange(self, method, url, body, headers, *, response_headers=False):
         if not self.container_id:
             raise VmbootError("Komodo container id is empty.")
-        payload = json.dumps({"method": method, "url": url, "body": body, "headers": headers})
+        payload = {
+            "method": method,
+            "url": url,
+            "body": body,
+            "headers": headers,
+        }
+        if response_headers:
+            payload["response_headers"] = True
         result = self.runner.run(
             [
                 "docker",
@@ -396,12 +460,22 @@ class DockerNetworkTransport:
                 "internal",
                 "http",
             ],
-            input=payload,
+            input=json.dumps(payload),
         )
         if result.code != 0:
-            return ""
-        _status, _sep, response = result.out.partition("\n")
-        return response
+            return 0, {}, ""
+        status_line, _sep, rest = result.out.partition("\n")
+        try:
+            status = int(status_line)
+        except ValueError:
+            return 0, {}, result.out
+        if not response_headers:
+            return status, {}, rest
+        header_line, _sep, response = rest.partition("\n")
+        parsed = _loads(header_line)
+        if not isinstance(parsed, dict):
+            parsed = {}
+        return status, {str(key).lower(): value for key, value in parsed.items()}, response
 
 
 def serve_http(raw):
@@ -419,12 +493,17 @@ def serve_http(raw):
         with urllib.request.urlopen(req) as response:
             body = response.read()
             status = response.status
+            header_items = response.headers.items()
     except urllib.error.HTTPError as exc:
         status = exc.code
         body = exc.read()
+        header_items = exc.headers.items() if exc.headers else []
     except urllib.error.URLError:
         return 1
     os.write(1, f"{status}\n".encode())
+    if request.get("response_headers"):
+        header_map = {str(key).lower(): value for key, value in header_items}
+        os.write(1, (json.dumps(header_map) + "\n").encode())
     os.write(1, body)
     return 0
 

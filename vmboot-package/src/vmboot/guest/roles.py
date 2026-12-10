@@ -6,6 +6,7 @@ import string
 from dataclasses import dataclass
 from pathlib import Path
 
+from vmboot.artifacts import gather_report, render_json, render_table
 from vmboot.envfile import load, normalize_authkey, upsert
 from vmboot.errors import VmbootError
 from vmboot.guest.komodo import DockerNetworkTransport, KomodoClient
@@ -20,6 +21,7 @@ from vmboot.guest.stack import (
     recreate_project,
     stack_images,
 )
+from vmboot.inventory import load_inventory
 from vmboot.run import Runner
 
 PERIPHERY_VOLUME_KEY = "/var/lib/docker/volumes/stratum-vps_komodo-keys/_data/periphery.key"
@@ -333,9 +335,15 @@ def _ensure_actions(client, jwt, paths):
         raise VmbootError(f"Could not read {path}. {exc}") from exc
     rows = payload.get("actions") if isinstance(payload, dict) else None
     script = payload.get("script") if isinstance(payload, dict) else None
-    if not isinstance(script, str) or not isinstance(rows, list):
-        raise VmbootError(f"{path} must contain a script and an actions list.")
+    procedures = payload.get("procedures") if isinstance(payload, dict) else None
+    if (
+        not isinstance(script, str)
+        or not isinstance(rows, list)
+        or not isinstance(procedures, list)
+    ):
+        raise VmbootError(f"{path} must contain a script, an actions list, and a procedures list.")
     client.ensure_actions(jwt, script, rows)
+    client.ensure_procedures(jwt, procedures)
 
 
 def _image_id(runner, image):
@@ -464,7 +472,86 @@ def update_containers(paths, runner):
     return 0
 
 
-def relay(paths, runner, args):
+def guest_artifacts(paths, runner, *, vm="", as_json=False, fetch=None, read=None, box_status=None):
+    inventory = load_inventory(Path(paths.work) / "vm" / "inventory.toml")
+    if vm:
+        inventory.vm(vm)
+    if fetch is None or read is None or box_status is None:
+        vm_env, _auth = _load_guest(paths)
+        if vm_env.get("STRATUM_ROLE") != "admin":
+            raise VmbootError("The artifact report runs on the admin guest.")
+    if fetch is None:
+        fetch = _registry_fetch(paths, runner)
+    status, _headers, _body = fetch("/v2/")
+    if status != 200:
+        hint = f"vmboot-check-{vm}" if vm else "vmboot-check-all"
+        raise VmbootError(f"The registry is not answering /v2/. Run {hint}.")
+    if read is None:
+        read = _komodo_read(paths, runner)
+    if box_status is None:
+        box_status = _box_status(paths, runner)
+    rows = gather_report(inventory, fetch, read, box_status, vm=vm)
+    text = render_json(rows) if as_json else render_table(rows)
+    print(text, end="" if text.endswith("\n") else "\n")
+    return 0
+
+
+def _registry_fetch(paths, runner):
+    stack = _compose(runner, paths, {})
+    container_id = stack.service_id("tailscale")
+    if not container_id:
+        raise VmbootError("The tailscale container is not running.")
+    image = os.environ.get("VMBOOT_IMAGE", "")
+    if not image:
+        raise VmbootError("VMBOOT_IMAGE is empty.")
+    transport = DockerNetworkTransport(runner, image, container_id)
+    inventory = load_inventory(Path(paths.work) / "vm" / "inventory.toml")
+    base = inventory.lab.registry_url
+
+    def fetch(path, headers=None):
+        status, response_headers, body = transport.exchange(
+            "GET",
+            base + path,
+            "",
+            headers or {},
+            response_headers=True,
+        )
+        return status, response_headers, body
+
+    return fetch
+
+
+def _komodo_read(paths, runner):
+    vm_env, _auth = _load_guest(paths)
+    komodo_env = load(paths.secrets / "komodo.env")
+    stack = _compose(runner, paths, {})
+    container_id = stack.service_id("komodo")
+    if not container_id:
+        raise VmbootError("The komodo container is not running.")
+    client = _client(runner, container_id, None, None, 30)
+    jwt = client.login(
+        vm_env.get("KOMODO_INIT_ADMIN_USERNAME", ""),
+        komodo_env.get("KOMODO_INIT_ADMIN_PASSWORD", ""),
+    )
+    if not jwt:
+        raise VmbootError("Komodo Core did not accept the admin login.")
+
+    def read(method, params):
+        return client.read(jwt, method, params)
+
+    return read
+
+
+def _box_status(paths, runner):
+    def box_status(host):
+        result = relay(paths, runner, [host, "box-status"], capture=True)
+        text = "\n".join(part for part in (result.out, result.err) if part)
+        return result.code, text
+
+    return box_status
+
+
+def relay(paths, runner, args, *, capture=False):
     args = list(args)
     if args[:1] == ["--"]:
         args = args[1:]
@@ -512,8 +599,10 @@ def relay(paths, runner, args):
             *command,
         ],
         input=stdin,
-        stream=True,
+        stream=not capture,
     )
+    if capture:
+        return result
     return result.code
 
 
