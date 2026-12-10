@@ -156,14 +156,25 @@ def render_procedures(inventory):
                 "stages": [
                     _stage("registry", [start]),
                     _stage("wait", [wait]),
+                    _stage("pull", [f"vmboot-pull-images-{vm.name}"]),
                     _stage("update", [f"vmboot-update-containers-{vm.name}"]),
                     _stage("report", [report]),
                 ],
             }
         )
+    pulls = [f"vmboot-pull-images-{vm.name}" for vm in inventory.vms]
     updates = [f"vmboot-update-containers-{vm.name}" for vm in inventory.vms]
     reports = [f"vmboot-artifacts-{vm.name}" for vm in inventory.vms]
-    rows.append({"name": "vmboot-update-containers-all", "stages": [_stage("update", updates)]})
+    rows.append({"name": "vmboot-pull-images-all", "stages": [_stage("pull", pulls)]})
+    rows.append(
+        {
+            "name": "vmboot-update-containers-all",
+            "stages": [
+                _stage("pull", procedures=["vmboot-pull-images-all"]),
+                _stage("update", updates),
+            ],
+        }
+    )
     rows.append({"name": "vmboot-artifacts-all", "stages": [_stage("report", reports)]})
     rows.append(
         {
@@ -181,7 +192,7 @@ def render_procedures(inventory):
             "stages": [
                 _stage("registry", [start]),
                 _stage("wait", [wait]),
-                _stage("update", updates),
+                _stage("update", procedures=["vmboot-update-containers-all"]),
                 _stage("report", reports),
             ],
         }
@@ -201,18 +212,22 @@ def _followup(admin, vm, verb):
     return {"name": name, "stages": stages}
 
 
-def _stage(name, actions):
-    return {
-        "name": name,
-        "enabled": True,
-        "executions": [
-            {
-                "enabled": True,
-                "execution": {"type": "RunAction", "params": {"action": action}},
-            }
-            for action in actions
-        ],
-    }
+def _stage(name, actions=(), procedures=()):
+    executions = [
+        {
+            "enabled": True,
+            "execution": {"type": "RunAction", "params": {"action": action}},
+        }
+        for action in actions
+    ]
+    executions.extend(
+        {
+            "enabled": True,
+            "execution": {"type": "RunProcedure", "params": {"procedure": procedure}},
+        }
+        for procedure in procedures
+    )
+    return {"name": name, "enabled": True, "executions": executions}
 
 
 def _arguments(server, command=None):
