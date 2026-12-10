@@ -711,7 +711,9 @@ class Lab:
         if missing:
             names = ", ".join(missing)
             verb = "is" if len(missing) == 1 else "are"
-            raise VmbootError(f"{names} {verb} missing on {vm.name}. Run vmboot-update-{vm.name}.")
+            raise VmbootError(
+                f"{names} {verb} missing on {vm.name}. Run vmboot-update-and-wait-{vm.name}."
+            )
         stopped = [
             name
             for name, state in listed.items()

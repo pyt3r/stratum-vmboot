@@ -334,16 +334,23 @@ def _ensure_actions(client, jwt, paths):
     except json.JSONDecodeError as exc:
         raise VmbootError(f"Could not read {path}. {exc}") from exc
     rows = payload.get("actions") if isinstance(payload, dict) else None
-    script = payload.get("script") if isinstance(payload, dict) else None
+    scripts = payload.get("scripts") if isinstance(payload, dict) else None
     procedures = payload.get("procedures") if isinstance(payload, dict) else None
-    if (
-        not isinstance(script, str)
-        or not isinstance(rows, list)
-        or not isinstance(procedures, list)
-    ):
-        raise VmbootError(f"{path} must contain a script, an actions list, and a procedures list.")
-    client.ensure_actions(jwt, script, rows)
+    if not _scripts_map(scripts) or not isinstance(rows, list) or not isinstance(procedures, list):
+        raise VmbootError(
+            f"{path} must contain a scripts map, an actions list, and a procedures list."
+        )
+    client.ensure_actions(jwt, scripts, rows)
     client.ensure_procedures(jwt, procedures)
+
+
+def _scripts_map(value):
+    if not isinstance(value, dict) or not value:
+        return False
+    return all(
+        isinstance(key, str) and key and isinstance(body, str) and body
+        for key, body in value.items()
+    )
 
 
 def _image_id(runner, image):

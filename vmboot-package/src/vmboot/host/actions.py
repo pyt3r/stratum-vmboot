@@ -1,8 +1,8 @@
-"""Komodo Actions. Container commands run on the VM. Host commands relay there."""
+"""Komodo actions and procedures. Each action runs one command on one server."""
 
 import json
 
-# Each verb, and whether the action waits until the guest reports Ok.
+# Each verb, and whether a procedure waits until the guest reports Ok.
 VM_VERBS = (
     ("create", True),
     ("delete", False),
@@ -16,6 +16,7 @@ RELEASE_VERBS = (
     ("refresh", True),
 )
 CONTAINER_VERBS = ("pull-images", "update-containers")
+_SYNC_VERBS = frozenset({"create", "update"})
 
 
 def release_names(inventory):
@@ -31,36 +32,37 @@ def render_actions(inventory):
     for vm in inventory.vms:
         if vm.name == inventory.lab.core_vm:
             continue
-        for verb, waits in VM_VERBS:
-            rows.append(_host_row(admin, vm, verb, waits))
-        if vm.name not in releases:
-            continue
-        for verb, waits in RELEASE_VERBS:
-            rows.append(_host_row(admin, vm, verb, waits))
+        for verb, _waits in VM_VERBS:
+            rows.append(
+                _run_row(f"vmboot-{verb}-{vm.name}", admin.hostname, _host_command(vm, verb))
+            )
+        if vm.name in releases:
+            for verb, _waits in RELEASE_VERBS:
+                rows.append(
+                    _run_row(f"vmboot-{verb}-{vm.name}", admin.hostname, _host_command(vm, verb))
+                )
+        rows.append(_wait_row(f"vmboot-wait-{vm.name}", vm.hostname))
+        if vm.host != admin.host:
+            rows.append(
+                _run_row(
+                    f"vmboot-sync-stacks-{vm.name}",
+                    admin.hostname,
+                    f"vmboot guest sync-stacks --server {vm.hostname}",
+                )
+            )
     for vm in inventory.vms:
         for verb in CONTAINER_VERBS:
-            rows.append(_container_row(vm, verb))
+            rows.append(_run_row(f"vmboot-{verb}-{vm.name}", vm.hostname, f"vmboot guest {verb}"))
     for vm in inventory.vms:
-        rows.append(_artifacts_row(admin, vm))
-    rows.append(
-        {
-            "name": "vmboot-artifacts-all",
-            "arguments": _arguments([admin.hostname], "vmboot guest artifacts", []),
-        }
-    )
-    rows.append(
-        {
-            "name": "vmboot-update-containers-all",
-            "arguments": _arguments(
-                [vm.hostname for vm in inventory.vms],
-                "vmboot guest update-containers",
-                [],
-                skip_down=True,
-            ),
-        }
-    )
+        rows.append(
+            _run_row(
+                f"vmboot-artifacts-{vm.name}",
+                admin.hostname,
+                f"vmboot guest artifacts --vm {vm.name}",
+            )
+        )
     return {
-        "script": render_script(),
+        "scripts": render_scripts(),
         "actions": rows,
         "procedures": render_procedures(inventory),
     }
@@ -70,59 +72,72 @@ def actions_text(inventory):
     return json.dumps(render_actions(inventory), indent=2, ensure_ascii=False) + "\n"
 
 
-def render_script():
+def render_scripts():
+    return {"run": _run_script(), "wait": _wait_script()}
+
+
+def _run_script():
     lines = [
-        "const servers = ARGS.servers;",
+        "const server = ARGS.server;",
         "const command = ARGS.command;",
-        "const wait = ARGS.wait;",
-        "const skipDown = ARGS.skip_down;",
-        "for (const server of servers) {",
-        "  if (skipDown) {",
-        '    const state = await komodo.read("GetServerState", { server });',
-        "    if (state.status !== Types.ServerState.Ok) continue;",
-        "  }",
-        '  let code = "";',
-        "  await komodo.execute_server_terminal(",
-        "    {",
-        "      server: server,",
-        '      terminal: "vmboot-" + String(command).replaceAll(" ", "-"),',
-        "      command: command,",
-        '      init: { command: "bash", recreate: Types.TerminalRecreateMode.Always },',
-        "    },",
-        "    {",
-        "      onLine: (l) => console.log(l),",
-        "      onFinish: (c) => { code = String(c); },",
-        "    },",
-        "  );",
-        '  if (code !== "0") throw new Error(`vmboot exited ${code}`);',
+        'let code = "";',
+        "await komodo.execute_server_terminal(",
+        "  {",
+        "    server: server,",
+        '    terminal: "vmboot-" + String(command).replaceAll(" ", "-"),',
+        "    command: command,",
+        '    init: { command: "bash", recreate: Types.TerminalRecreateMode.Always },',
+        "  },",
+        "  {",
+        "    onLine: (l) => console.log(l),",
+        "    onFinish: (c) => { code = String(c); },",
+        "  },",
+        ");",
+        'if (code !== "0") throw new Error(`vmboot exited ${code}`);',
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def _wait_script():
+    lines = [
+        "const server = ARGS.server;",
+        "const deadline = Date.now() + 5 * 60 * 1000;",
+        'let status = "";',
+        "while (Date.now() < deadline) {",
+        '  const state = await komodo.read("GetServerState", { server });',
+        "  status = state.status;",
+        "  if (status === Types.ServerState.Ok) break;",
+        "  await new Promise((resolve) => setTimeout(resolve, 2000));",
         "}",
-        "for (const name of wait) {",
-        "  const deadline = Date.now() + 5 * 60 * 1000;",
-        '  let status = "";',
-        "  while (Date.now() < deadline) {",
-        '    const state = await komodo.read("GetServerState", { server: name });',
-        "    status = state.status;",
-        "    if (status === Types.ServerState.Ok) break;",
-        "    await new Promise((resolve) => setTimeout(resolve, 2000));",
-        "  }",
-        "  if (status !== Types.ServerState.Ok) {",
-        "    throw new Error(`${name} did not report Ok`);",
-        "  }",
+        "if (status !== Types.ServerState.Ok) {",
+        "  throw new Error(`${server} did not report Ok`);",
         "}",
     ]
     return "\n".join(lines) + "\n"
 
 
-def _host_command(admin, vm, verb):
-    command = f"vmboot guest relay {vm.host} {verb} {vm.name}"
-    if vm.host != admin.host and verb in {"create", "update"}:
-        command += f" && vmboot guest sync-stacks --server {vm.hostname}"
-    return command
+def _host_command(vm, verb):
+    return f"vmboot guest relay {vm.host} {verb} {vm.name}"
 
 
 def render_procedures(inventory):
-    start = f"vmboot-start-{inventory.lab.registry_vm}"
+    admin = inventory.vm(inventory.lab.core_vm)
+    releases = set(release_names(inventory))
+    registry = inventory.lab.registry_vm
+    start = f"vmboot-start-{registry}"
+    wait = f"vmboot-wait-{registry}"
     rows = []
+    for vm in inventory.vms:
+        if vm.name == inventory.lab.core_vm:
+            continue
+        for verb, waits in VM_VERBS:
+            if waits:
+                rows.append(_followup(admin, vm, verb))
+        if vm.name not in releases:
+            continue
+        for verb, waits in RELEASE_VERBS:
+            if waits:
+                rows.append(_followup(admin, vm, verb))
     for vm in inventory.vms:
         report = f"vmboot-artifacts-{vm.name}"
         rows.append(
@@ -130,6 +145,7 @@ def render_procedures(inventory):
                 "name": f"vmboot-check-{vm.name}",
                 "stages": [
                     _stage("registry", [start]),
+                    _stage("wait", [wait]),
                     _stage("report", [report]),
                 ],
             }
@@ -139,17 +155,23 @@ def render_procedures(inventory):
                 "name": f"vmboot-apply-{vm.name}",
                 "stages": [
                     _stage("registry", [start]),
+                    _stage("wait", [wait]),
                     _stage("update", [f"vmboot-update-containers-{vm.name}"]),
                     _stage("report", [report]),
                 ],
             }
         )
+    updates = [f"vmboot-update-containers-{vm.name}" for vm in inventory.vms]
+    reports = [f"vmboot-artifacts-{vm.name}" for vm in inventory.vms]
+    rows.append({"name": "vmboot-update-containers-all", "stages": [_stage("update", updates)]})
+    rows.append({"name": "vmboot-artifacts-all", "stages": [_stage("report", reports)]})
     rows.append(
         {
             "name": "vmboot-check-all",
             "stages": [
                 _stage("registry", [start]),
-                _stage("report", ["vmboot-artifacts-all"]),
+                _stage("wait", [wait]),
+                _stage("report", reports),
             ],
         }
     )
@@ -158,12 +180,25 @@ def render_procedures(inventory):
             "name": "vmboot-apply-all",
             "stages": [
                 _stage("registry", [start]),
-                _stage("update", ["vmboot-update-containers-all"]),
-                _stage("report", ["vmboot-artifacts-all"]),
+                _stage("wait", [wait]),
+                _stage("update", updates),
+                _stage("report", reports),
             ],
         }
     )
     return rows
+
+
+def _followup(admin, vm, verb):
+    remote = vm.host != admin.host and verb in _SYNC_VERBS
+    name = (
+        f"vmboot-{verb}-sync-and-wait-{vm.name}" if remote else f"vmboot-{verb}-and-wait-{vm.name}"
+    )
+    stages = [_stage("run", [f"vmboot-{verb}-{vm.name}"])]
+    if remote:
+        stages.append(_stage("sync", [f"vmboot-sync-stacks-{vm.name}"]))
+    stages.append(_stage("wait", [f"vmboot-wait-{vm.name}"]))
+    return {"name": name, "stages": stages}
 
 
 def _stage(name, actions):
@@ -180,39 +215,15 @@ def _stage(name, actions):
     }
 
 
-def _arguments(servers, command, wait, *, skip_down=False):
-    return {
-        "servers": list(servers),
-        "command": command,
-        "wait": list(wait),
-        "skip_down": skip_down,
-    }
+def _arguments(server, command=None):
+    if command is None:
+        return {"server": server}
+    return {"server": server, "command": command}
 
 
-def _host_row(admin, vm, verb, waits):
-    return {
-        "name": f"vmboot-{verb}-{vm.name}",
-        "arguments": _arguments(
-            [admin.hostname],
-            _host_command(admin, vm, verb),
-            [vm.hostname] if waits else [],
-        ),
-    }
+def _run_row(name, server, command):
+    return {"name": name, "script": "run", "arguments": _arguments(server, command)}
 
 
-def _container_row(vm, verb):
-    return {
-        "name": f"vmboot-{verb}-{vm.name}",
-        "arguments": _arguments([vm.hostname], f"vmboot guest {verb}", []),
-    }
-
-
-def _artifacts_row(admin, vm):
-    return {
-        "name": f"vmboot-artifacts-{vm.name}",
-        "arguments": _arguments(
-            [admin.hostname],
-            f"vmboot guest artifacts --vm {vm.name}",
-            [],
-        ),
-    }
+def _wait_row(name, server):
+    return {"name": name, "script": "wait", "arguments": _arguments(server)}

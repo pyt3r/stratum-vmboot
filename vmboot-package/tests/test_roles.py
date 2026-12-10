@@ -561,13 +561,14 @@ def test_admin_update_installs_actions_when_the_manifest_exists(tmp_path):
     (manifest / "actions.json").write_text(
         json.dumps(
             {
-                "script": "const command = ARGS.command;\n",
+                "scripts": {"run": "const command = ARGS.command;\n"},
                 "actions": [
                     {
                         "name": "vmboot-start-dev-macbook",
+                        "script": "run",
                         "arguments": {
+                            "server": "stratum-admin-macbook",
                             "command": "start dev-macbook",
-                            "wait": ["stratum-dev-macbook"],
                         },
                     }
                 ],
