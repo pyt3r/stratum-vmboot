@@ -207,7 +207,7 @@ def _guests(vm_env):
     ]
 
 
-def _admin_hub(paths, runner, vm_env, token, names, stack, transport, sleep, attempts):
+def _admin_hub(paths, runner, vm_env, names, stack, transport, sleep, attempts):
     komodo_env = load(paths.secrets / "komodo.env")
     db_pass = komodo_env.get("KOMODO_DATABASE_PASSWORD", "")
     admin_pass = komodo_env.get("KOMODO_INIT_ADMIN_PASSWORD", "")
@@ -230,7 +230,6 @@ def _admin_hub(paths, runner, vm_env, token, names, stack, transport, sleep, att
     key = client.create_onboarding_key(jwt, komodo_env.get("KOMODO_ONBOARDING_KEY", ""))
     if key:
         _publish_key(paths, key)
-    client.ensure_registry(jwt, token)
     client.ensure_stacks(jwt, names, _guests(vm_env), "/etc/komodo/stacks")
     _ensure_actions(client, jwt, paths)
 
@@ -241,14 +240,10 @@ def update_guest(paths, runner, *, expect_vm="", transport=None, sleep=None, att
         raise VmbootError(f"This guest is {vm_env['STRATUM_VM']}, not {expect_vm}.")
     role = vm_env["STRATUM_ROLE"]
     domain = os.environ.get("GHCR_DOMAIN", "ghcr.io")
-    user = os.environ.get("GHCR_USER", "pyt3r")
     image = os.environ.get("VMBOOT_IMAGE", "")
     extra = {"TS_AUTHKEY": auth, "PERIPHERY_ONBOARDING_KEY": ""}
-    token = ""
     if role == "admin":
-        token = _ghcr_login(runner, domain, user, paths.ghcr_pat)
-        if token:
-            _pull_images(runner, paths.work, vm_env)
+        _pull_images(runner, paths.work, vm_env)
     else:
         runner.run(["docker", "logout", domain])
     names = install_stack_files(paths.work, paths.komodo, vm_env)
@@ -256,7 +251,7 @@ def update_guest(paths, runner, *, expect_vm="", transport=None, sleep=None, att
     stack.run(["up", "-d"])
     stack.run(["up", "-d", "--force-recreate", "--no-deps", "routes", "dozzle-agent"])
     if role == "admin":
-        _admin_hub(paths, runner, vm_env, token, names, stack, transport, sleep, attempts)
+        _admin_hub(paths, runner, vm_env, names, stack, transport, sleep, attempts)
     else:
         staged = _onboarding_for_periphery(paths, runner, image)
         stack.extra["PERIPHERY_ONBOARDING_KEY"] = staged

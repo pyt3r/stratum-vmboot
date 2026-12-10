@@ -103,6 +103,7 @@ def test_admin_update_mints_a_key_and_starts_the_hub(tmp_path):
     hello = stacks / "hello"
     hello.mkdir()
     (hello / "compose.yaml").write_text("name: hello\n")
+    paths.ghcr_pat.write_text("token\n")
     runner = FakeRunner()
     transport = FakeTransport()
     assert update_guest(paths, runner, transport=transport, attempts=1) == 0
@@ -117,6 +118,8 @@ def test_admin_update_mints_a_key_and_starts_the_hub(tmp_path):
     written = (paths.komodo / "stacks" / "hello" / ".env").read_text()
     assert written == "STRATUM_REGISTRY=stratum-registry-macbook.labnet-01.ts.net\n"
     assert any(url.endswith("/write/CreateOnboardingKey") for url in transport.urls)
+    assert not any("ImageRegistry" in url for url in transport.urls)
+    assert not any(call["args"][:2] == ["docker", "login"] for call in runner.calls)
     auth = [
         call["env"]["TS_AUTHKEY"]
         for call in runner.calls
