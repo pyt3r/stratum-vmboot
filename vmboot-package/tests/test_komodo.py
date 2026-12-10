@@ -7,6 +7,7 @@ from vmboot.guest.komodo import (
     count_of,
     jwt_from,
     private_key_from,
+    procedure_body,
     registry_body,
     registry_id_from,
     stack_body,
@@ -140,6 +141,52 @@ def test_ensure_actions_creates_then_updates():
     assert updated.calls[1][1]["id"] == "a1"
     assert updated.calls[1][1]["config"]["file_contents"] == "let code"
     assert json.loads(updated.calls[1][1]["config"]["arguments"])["command"] == "start uat-macbook"
+
+
+def test_procedure_body_creates_or_updates():
+    stage = {
+        "name": "report",
+        "enabled": True,
+        "executions": [
+            {
+                "enabled": True,
+                "execution": {"type": "RunAction", "params": {"action": "vmboot-artifacts-all"}},
+            }
+        ],
+    }
+    created = procedure_body("vmboot-check-all", "", [stage])
+    assert created["name"] == "vmboot-check-all"
+    assert created["config"]["stages"] == [stage]
+    updated = procedure_body("vmboot-check-all", "p1", [stage])
+    assert updated["id"] == "p1"
+    assert "name" not in updated
+
+
+def test_ensure_procedures_creates_and_deletes_stale_names():
+    row = {
+        "name": "vmboot-check-all",
+        "stages": [{"name": "registry", "enabled": True, "executions": []}],
+    }
+    transport = Scripted(
+        [
+            (
+                "/read/ListProcedures",
+                '[{"name":"vmboot-check-all","id":"keep"},{"name":"vmboot-old","id":"stale"},'
+                '{"name":"custom","id":"custom"}]',
+            ),
+            ("/write/UpdateProcedure", '{"name":"vmboot-check-all"}'),
+            ("/write/DeleteProcedure", '{"name":"gone"}'),
+        ]
+    )
+    KomodoClient(transport, "ghcr.io", "pyt3r", attempts=1).ensure_procedures("jwt", [row])
+    assert transport.calls[0][0].endswith("/read/ListProcedures")
+    assert transport.calls[1][0].endswith("/write/UpdateProcedure")
+    assert transport.calls[1][1]["id"] == "keep"
+    assert transport.calls[1][1]["config"]["stages"] == row["stages"]
+    deletes = [
+        body["id"] for url, body in transport.calls if url.endswith("/write/DeleteProcedure")
+    ]
+    assert deletes == ["stale"]
 
 
 def test_ensure_actions_deletes_stale_names():

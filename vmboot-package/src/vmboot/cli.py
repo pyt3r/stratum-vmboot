@@ -7,6 +7,7 @@ from vmboot.errors import VmbootError
 from vmboot.guest.komodo import file_nonempty, serve_http
 from vmboot.guest.roles import (
     GuestPaths,
+    guest_artifacts,
     pull_images,
     relay,
     ssh_relay,
@@ -79,6 +80,9 @@ def _build_parser():
         _add_target(host_commands.add_parser(name))
     host_commands.add_parser("relay-key")
     host_commands.add_parser("gate")
+    host_commands.add_parser("box-status")
+    artifacts = host_commands.add_parser("artifacts")
+    artifacts.add_argument("name", nargs="?")
     for name in ("open", "open-browser"):
         sub = host_commands.add_parser(name)
         sub.add_argument("name")
@@ -112,6 +116,9 @@ def _build_parser():
     update.add_argument("--vm", required=True)
     guest_commands.add_parser("pull-images")
     guest_commands.add_parser("update-containers")
+    report = guest_commands.add_parser("artifacts")
+    report.add_argument("--vm", default="")
+    report.add_argument("--json", action="store_true", dest="as_json")
     relay_guest = guest_commands.add_parser("relay")
     relay_guest.add_argument("relay_args", nargs=argparse.REMAINDER)
     sync_guest = guest_commands.add_parser("sync-stacks")
@@ -161,6 +168,8 @@ def _dispatch(args):
             return pull_images(paths, runner)
         if args.guest_command == "update-containers":
             return update_containers(paths, runner)
+        if args.guest_command == "artifacts":
+            return guest_artifacts(paths, runner, vm=args.vm, as_json=args.as_json)
         if args.guest_command == "relay":
             return relay(paths, runner, args.relay_args)
         return sync_guest_stacks(paths, runner, server=args.server, redeploy=args.redeploy)
@@ -186,6 +195,10 @@ def _dispatch(args):
         return lab.relay_key()
     if command == "gate":
         return lab.gate()
+    if command == "box-status":
+        return lab.box_status()
+    if command == "artifacts":
+        return lab.artifacts(args.name or "")
     if command == "open":
         return lab.open(args.name)
     if command == "open-browser":

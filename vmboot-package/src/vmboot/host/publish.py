@@ -7,6 +7,7 @@ import tomllib
 from datetime import UTC, datetime
 from pathlib import Path
 
+from vmboot.artifacts import STAMPED_TAG
 from vmboot.errors import VmbootError
 from vmboot.host.registry_store import IMAGES_CONTAINER
 
@@ -20,7 +21,6 @@ _STAGE_IGNORE = shutil.ignore_patterns(
 KEEP_VERSIONS = 10
 KEEP_IMAGE_TAGS = 10
 REGISTRY_POLLS = 30
-_STAMPED_TAG = re.compile(r"^\d+\.\d+\.\d{14}$")
 
 
 def utc_stamp(moment=None):
@@ -116,7 +116,7 @@ def stale_tags(tags, keep=KEEP_IMAGE_TAGS):
     seen = set()
     for tag in tags:
         tag = str(tag)
-        if not tag or tag in seen or not _STAMPED_TAG.fullmatch(tag):
+        if not tag or tag in seen or not STAMPED_TAG.fullmatch(tag):
             continue
         seen.add(tag)
         stamped.append(tag)
@@ -208,6 +208,8 @@ class Publisher:
         build_args = [
             "--build-arg",
             f"PACKAGE_VERSION={package_version}",
+            "--build-arg",
+            f"IMAGE_VERSION={version}",
             "--build-arg",
             f"AZURE_INDEX_URL={index}",
         ]

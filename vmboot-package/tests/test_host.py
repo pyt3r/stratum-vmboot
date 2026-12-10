@@ -115,6 +115,12 @@ def _record_power(events, states):
             if "docker restart" in args[3]:
                 events.append(("periphery", name))
             elif "docker ps" in args[3]:
+                if ".Names" in args[3]:
+                    lines = [
+                        f"stratum-vps-{service}-1\tUp"
+                        for service in ("tailscale", "routes", "boxes", "pypi", "images", "catalog")
+                    ]
+                    return Result(0, "\n".join(lines) + "\n", "")
                 events.append(("wait", name))
                 return Result(0, "Up 2 seconds\n", "")
         return Result(0, "", "")
@@ -155,7 +161,13 @@ def test_restart_group_stops_in_reverse_and_starts_forward(tmp_path):
         for name in ("admin-macbook", "registry-macbook", "dev-macbook", "uat-macbook")
     }
     runner = FakeRunner(_record_power(events, states))
-    lab = Lab(tmp_path, runner=runner, platform="darwin", sleep=slept.append)
+    lab = Lab(
+        tmp_path,
+        runner=runner,
+        platform="darwin",
+        sleep=slept.append,
+        http=lambda _url: 200,
+    )
     assert lab.restart_group("macbook") == 0
     assert [name for kind, name in events if kind == "halt"] == [
         "uat-macbook",
@@ -238,6 +250,8 @@ def test_gate_allows_inventory_targets_and_rejects_the_rest():
         "uat-desktop",
         "--key-stdin",
     ]
+    assert accepted_gate("box-status", inventory, "macbook") == ["box-status"]
+    assert accepted_gate("box-status", inventory, "desktop") == ["box-status"]
     for command in (
         "update admin-macbook",
         "delete admin-macbook",
@@ -260,6 +274,8 @@ def test_gate_allows_inventory_targets_and_rejects_the_rest():
         "start dev-macbook --key-stdin",
         "create uat-desktop",
         "start dev-macbook",
+        "box-status uat-macbook",
+        "box-status --key-stdin",
     ):
         host = "desktop" if "dev-macbook" in command and command.startswith("start ") else "macbook"
         if command == "create uat-desktop":
@@ -472,6 +488,7 @@ def test_tasks_file_matches_the_inventory():
     assert "Package & Push VM registry-macbook" not in text
     assert "Package & Push Python (all)" in text
     assert "Package & Push Images (all)" in text
+    assert "Check Artifacts (all)" in text
     assert "Republish Lab" not in text
     assert "host publish python" in text
     assert "host publish image" in text
@@ -502,7 +519,8 @@ def test_tasks_file_matches_the_inventory():
     assert actions == actions_text(inventory)
     payload = json.loads(actions)
     script = payload["script"]
-    assert "ARGS.server" in script
+    assert "const servers = ARGS.servers;" in script
+    assert "ARGS.skip_down" in script
     assert "ARGS.command" in script
     assert "ARGS.wait" in script
     assert "GetServerState" in script
@@ -523,13 +541,15 @@ def test_tasks_file_matches_the_inventory():
             command = f"vmboot guest relay {vm.host} {verb} {vm.name}"
             if vm.host != admin.host and verb in {"create", "update"}:
                 command += f" && vmboot guest sync-stacks --server {vm.hostname}"
-            assert row["server"] == admin.hostname
+            assert row["servers"] == [admin.hostname]
+            assert row["skip_down"] is False
             assert row["command"] == command
             assert row["wait"] == ([vm.hostname] if verb in waiting else [])
         for verb in ("release", "refresh"):
             key = f"vmboot-{verb}-{vm.name}"
             if vm.name in releases:
-                assert by_name[key]["server"] == admin.hostname
+                assert by_name[key]["servers"] == [admin.hostname]
+                assert by_name[key]["skip_down"] is False
                 assert by_name[key]["command"] == f"vmboot guest relay {vm.host} {verb} {vm.name}"
                 assert by_name[key]["wait"] == [vm.hostname]
             else:
@@ -537,14 +557,39 @@ def test_tasks_file_matches_the_inventory():
     for vm in inventory.vms:
         for verb in ("pull-images", "update-containers"):
             row = by_name[f"vmboot-{verb}-{vm.name}"]
-            assert row["server"] == vm.hostname
+            assert row["servers"] == [vm.hostname]
+            assert row["skip_down"] is False
             assert row["command"] == f"vmboot guest {verb}"
             assert row["wait"] == []
+        assert by_name[f"vmboot-artifacts-{vm.name}"]["command"] == (
+            f"vmboot guest artifacts --vm {vm.name}"
+        )
+        assert by_name[f"vmboot-artifacts-{vm.name}"]["servers"] == [admin.hostname]
     assert all(name.startswith("vmboot-") for name in by_name)
     assert "vmboot-pull-images-admin-macbook" in by_name
     assert "vmboot-create-admin-macbook" not in by_name
     assert not any("update-images" in name for name in by_name)
     assert not any("--group" in row["arguments"]["command"] for row in rows)
+    every = [vm.hostname for vm in inventory.vms]
+    assert by_name["vmboot-update-containers-all"]["servers"] == every
+    assert by_name["vmboot-update-containers-all"]["skip_down"] is True
+    assert by_name["vmboot-artifacts-all"]["command"] == "vmboot guest artifacts"
+    procedures = {row["name"]: row["stages"] for row in payload["procedures"]}
+    assert procedures["vmboot-check-all"][0]["executions"][0]["execution"] == {
+        "type": "RunAction",
+        "params": {"action": "vmboot-start-registry-macbook"},
+    }
+    assert procedures["vmboot-check-all"][1]["executions"][0]["execution"]["params"] == {
+        "action": "vmboot-artifacts-all"
+    }
+    assert [stage["name"] for stage in procedures["vmboot-apply-uat-macbook"]] == [
+        "registry",
+        "update",
+        "report",
+    ]
+    assert procedures["vmboot-apply-all"][1]["executions"][0]["execution"]["params"] == {
+        "action": "vmboot-update-containers-all"
+    }
 
 
 def test_tasks_check_covers_both_files(tmp_path):
@@ -1910,6 +1955,7 @@ def test_publish_vmboot_installs_the_newest_published_wheel(tmp_path, capsys):
     assert build["args"][-1] == str(tmp_path / "vmboot-package")
     assert build["args"][build["args"].index("-f") + 1].endswith("Dockerfile.registry")
     assert f"PACKAGE_VERSION={wheel}" in build["args"]
+    assert f"IMAGE_VERSION={version}" in build["args"]
     assert f"PACKAGE_VERSION={version}" not in build["args"]
     assert f"AZURE_INDEX_URL={lab.inventory.lab.pypi_url}" in build["args"]
     assert not (tmp_path / "build" / "stage" / "vmboot-package").exists()
@@ -1948,6 +1994,7 @@ def test_publish_hello_installs_the_newest_published_wheel(tmp_path, capsys):
     build = next(call for call in runner.calls if call["args"][:2] == ["docker", "build"])
     assert build["args"][-1] == str(tmp_path / "web" / "hello")
     assert f"PACKAGE_VERSION={wheel}" in build["args"]
+    assert f"IMAGE_VERSION={version}" in build["args"]
     assert f"PACKAGE_VERSION={version}" not in build["args"]
     assert f"AZURE_INDEX_URL={lab.inventory.lab.pypi_url}" in build["args"]
     assert f"Using stratum-package {wheel}." in capsys.readouterr().out
@@ -2071,6 +2118,12 @@ def _pipeline_handler(catalogs, *, states, boxes=""):
             return Result(0, "", "")
         if args[:2] == ["vagrant", "up"]:
             booted.add(name)
+        if args[:3] == ["vagrant", "ssh", "-c"] and "docker ps -a" in args[3]:
+            lines = [
+                f"stratum-vps-{service}-1\tUp"
+                for service in ("tailscale", "routes", "boxes", "pypi", "images", "catalog")
+            ]
+            return Result(0, "\n".join(lines) + "\n", "")
         if args[:3] == ["vagrant", "status", "--machine-readable"]:
             if name in states:
                 state = "running" if states[name] == "poweroff" and name in booted else states[name]
@@ -2134,7 +2187,13 @@ def test_release_orders_start_publish_box_and_create(tmp_path, monkeypatch):
     states = {"admin-macbook": "poweroff", "registry-macbook": "poweroff"}
     installed = "stratum/agent (libvirt, 2026.1128.1)\n"
     runner = FakeRunner(_pipeline_handler({}, states=states, boxes=installed))
-    lab = Lab(tmp_path, runner=runner, platform="darwin", tailnet=RecordingTailnet())
+    lab = Lab(
+        tmp_path,
+        runner=runner,
+        platform="darwin",
+        tailnet=RecordingTailnet(),
+        http=lambda _url: 200,
+    )
     assert Pipeline(lab, stamp=STAMP).release("uat-macbook") == 0
     calls = runner.calls
     admin = _call_at(calls, lambda call: _is_up(call, "admin-macbook"))
@@ -2197,7 +2256,13 @@ def test_release_skips_base_boxes_that_are_already_published(tmp_path):
         "registry-macbook": "running",
     }
     runner = FakeRunner(_pipeline_handler(catalogs, states=states))
-    lab = Lab(tmp_path, runner=runner, platform="darwin", tailnet=RecordingTailnet())
+    lab = Lab(
+        tmp_path,
+        runner=runner,
+        platform="darwin",
+        tailnet=RecordingTailnet(),
+        http=lambda _url: 200,
+    )
     assert Pipeline(lab, stamp=STAMP).release("uat-macbook") == 0
     calls = runner.calls
     assert not any(call["args"][:3] == ["vagrant", "box", "repackage"] for call in calls)
@@ -2219,7 +2284,13 @@ def test_refresh_orders_start_publish_and_redeploy(tmp_path):
         "uat-macbook": "running",
     }
     runner = FakeRunner(_pipeline_handler({}, states=states))
-    lab = Lab(tmp_path, runner=runner, platform="darwin", tailnet=RecordingTailnet())
+    lab = Lab(
+        tmp_path,
+        runner=runner,
+        platform="darwin",
+        tailnet=RecordingTailnet(),
+        http=lambda _url: 200,
+    )
     assert Pipeline(lab, stamp=STAMP).refresh("uat-macbook") == 0
     calls = runner.calls
     admin = _call_at(calls, lambda call: _is_up(call, "admin-macbook"))
@@ -2244,10 +2315,121 @@ def test_refresh_refuses_a_missing_vm(tmp_path):
     copy_tree(tmp_path)
     states = {"admin-macbook": "running", "registry-macbook": "running"}
     runner = FakeRunner(_pipeline_handler({}, states=states))
-    lab = Lab(tmp_path, runner=runner, platform="darwin")
+    lab = Lab(tmp_path, runner=runner, platform="darwin", http=lambda _url: 200)
     with pytest.raises(VmbootError, match="does not exist"):
         Pipeline(lab, stamp=STAMP).refresh("uat-macbook")
     assert not any(call["args"][:2] == ["uv", "build"] for call in runner.calls)
+
+
+def _registry_lines(*, exited=False, missing=()):
+    lines = []
+    for service in ("tailscale", "routes", "boxes", "pypi", "images", "catalog"):
+        name = f"stratum-vps-{service}-1"
+        if name in missing:
+            continue
+        state = "Exited (0) 1 minute ago" if exited else "Up 3 seconds"
+        lines.append(f"{name}\t{state}")
+    return "\n".join(lines) + "\n"
+
+
+def test_registry_start_starts_exited_containers_then_waits(tmp_path):
+    copy_tree(tmp_path)
+    started = []
+    polls = {"n": 0}
+
+    def http(_url):
+        polls["n"] += 1
+        return 200 if polls["n"] > 1 else 0
+
+    def handler(args, _input, _cwd):
+        if args[:3] == ["vagrant", "status", "--machine-readable"]:
+            return status("running")
+        if args[:3] == ["vagrant", "ssh", "-c"] and "docker ps -a" in args[3]:
+            return Result(0, _registry_lines(exited=True), "")
+        if args[:3] == ["vagrant", "ssh", "-c"] and "docker start" in args[3]:
+            started.append(args[3])
+            return Result(0, "", "")
+        return Result(0, "", "")
+
+    slept = []
+    runner = FakeRunner(handler)
+    lab = Lab(tmp_path, runner=runner, platform="darwin", sleep=slept.append, http=http)
+    assert lab.start("registry-macbook") == 0
+    assert started and "stratum-vps-boxes-1" in started[0]
+    assert "stratum-vps-images-1" in started[0]
+    assert slept == [2]
+    assert not any(call["args"][:2] == ["vagrant", "up"] for call in runner.calls)
+
+
+def test_registry_start_fails_when_a_container_is_missing(tmp_path):
+    copy_tree(tmp_path)
+
+    def handler(args, _input, _cwd):
+        if args[:3] == ["vagrant", "status", "--machine-readable"]:
+            return status("running")
+        if args[:3] == ["vagrant", "ssh", "-c"] and "docker ps -a" in args[3]:
+            return Result(0, _registry_lines(missing={"stratum-vps-pypi-1"}), "")
+        return Result(0, "", "")
+
+    lab = Lab(tmp_path, runner=FakeRunner(handler), platform="darwin", http=lambda _url: 200)
+    with pytest.raises(VmbootError, match="Run vmboot-update-registry-macbook"):
+        lab.start("registry-macbook")
+
+
+def test_box_status_prints_this_hosts_vms(tmp_path, capsys):
+    copy_tree(tmp_path)
+    meta = (
+        tmp_path
+        / "vm"
+        / "machines"
+        / "uat-macbook"
+        / ".vagrant"
+        / "machines"
+        / "default"
+        / "qemu"
+        / "box_meta"
+    )
+    meta.parent.mkdir(parents=True)
+    meta.write_text(
+        '{"name":"stratum/agent","version":"0.1.20261129214510","provider":"libvirt"}\n'
+    )
+
+    def handler(args, _input, cwd):
+        if args[:3] == ["vagrant", "status", "--machine-readable"]:
+            state = "poweroff" if Path(cwd).name == "dev-macbook" else "running"
+            return status(state)
+        return Result(0, "", "")
+
+    lab = Lab(tmp_path, runner=FakeRunner(handler), platform="darwin")
+    assert lab.box_status() == 0
+    payload = json.loads(capsys.readouterr().out)
+    by_name = {row["name"]: row for row in payload["vms"]}
+    assert "uat-desktop" not in by_name
+    assert by_name["uat-macbook"]["box"] == "stratum/agent"
+    assert by_name["uat-macbook"]["version"] == "0.1.20261129214510"
+    assert by_name["uat-macbook"]["state"] == "running"
+    assert by_name["dev-macbook"]["state"] == "poweroff"
+    assert by_name["dev-macbook"]["version"] == ""
+
+
+def test_host_artifacts_starts_the_registry_then_asks_admin(tmp_path, capsys):
+    copy_tree(tmp_path)
+
+    def handler(args, _input, _cwd):
+        if args[:3] == ["vagrant", "status", "--machine-readable"]:
+            return status("running")
+        if args[:3] == ["vagrant", "ssh", "-c"] and "docker ps -a" in args[3]:
+            return Result(0, _registry_lines(), "")
+        if args[:3] == ["vagrant", "ssh", "-c"] and "guest artifacts" in args[3]:
+            return Result(0, "VM  KIND\n", "")
+        return Result(0, "", "")
+
+    runner = FakeRunner(handler)
+    lab = Lab(tmp_path, runner=runner, platform="darwin", http=lambda _url: 200)
+    assert lab.artifacts("uat-macbook") == 0
+    ssh = [call["args"][3] for call in runner.calls if call["args"][:3] == ["vagrant", "ssh", "-c"]]
+    assert "sudo vmboot guest artifacts --vm uat-macbook" in ssh
+    assert "VM  KIND" in capsys.readouterr().out
 
 
 def test_cleanup_without_a_client_secret_does_not_call_the_api(tmp_path):

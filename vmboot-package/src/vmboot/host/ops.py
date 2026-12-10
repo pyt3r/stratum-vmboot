@@ -1,9 +1,13 @@
 """Create, update, and power the lab. Group order keeps Core first."""
 
+import json
 import os
 import shlex
 import struct
 import sys
+import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 from vmboot.envfile import load, upsert
@@ -32,6 +36,11 @@ GATE_ACTIONS = {
 }
 GATE_PATH = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 PERIPHERY_POLLS = 150
+REGISTRY_READY_POLLS = 60
+REGISTRY_CONTAINERS = tuple(
+    f"stratum-vps-{name}-1"
+    for name in ("tailscale", "routes", "boxes", "pypi", "images", "catalog")
+)
 _QCOW_MAGIC = b"QFI\xfb"
 _QCOW_BACKING_MAX = 1023
 IMAGE_SCRIPT = (
@@ -71,14 +80,17 @@ class Lab:
         sleep=None,
         opener=None,
         tailnet=None,
+        http=None,
     ):
         self.root = Path(root)
         self.runner = runner or Runner()
         self.inventory = inventory or load_inventory(self.root / "vm" / "inventory.toml")
         self.platform = platform or sys.platform
+        self._sleep_override = sleep is not None
         self.sleep = sleep or (lambda _seconds: None)
         self.opener = opener
         self.tailnet = tailnet or Tailnet()
+        self.http = http or _http_status
 
     def current_host(self):
         return self.inventory.host_for_platform(self.platform)
@@ -421,6 +433,51 @@ class Lab:
             self._open_url(url)
         return 0
 
+    def box_status(self):
+        current = self.current_host()
+        if current is None:
+            raise VmbootError("This machine is not an inventory host.")
+        rows = []
+        for vm in self.inventory.vms:
+            if vm.host != current.name:
+                continue
+            meta = _read_box_meta(machine_dir(self.root, vm.name))
+            rows.append(
+                {
+                    "name": vm.name,
+                    "state": self.vagrant_for(vm).status(),
+                    "box": meta.get("name") or "",
+                    "version": meta.get("version") or "",
+                }
+            )
+        print(json.dumps({"vms": rows}, indent=2))
+        return 0
+
+    def artifacts(self, name=""):
+        if name:
+            self.inventory.vm(name)
+        admin = self.inventory.vm(self.inventory.lab.core_vm)
+        if not self.is_local(admin):
+            self._preflight(admin.host)
+            args = ["artifacts", name] if name else ["artifacts"]
+            return self._remote_capture(admin.host, args)
+        self.start(admin.name)
+        registry = self.inventory.vm(self.inventory.lab.registry_vm)
+        if self.is_local(registry):
+            self.start(registry.name)
+        else:
+            self._preflight(registry.host)
+            self._remote(registry, ["start", registry.name], "")
+        command = "sudo vmboot guest artifacts"
+        if name:
+            command += " --vm " + shlex.quote(name)
+        result = self.vagrant_for(admin).ssh(command)
+        if result.code != 0:
+            raise VmbootError(result.detail(f"artifacts failed on {admin.name}."))
+        if result.out:
+            print(result.out, end="" if result.out.endswith("\n") else "\n")
+        return 0
+
     def view(self):
         current = self.current_host()
         print("Vagrant guests on this machine:")
@@ -499,10 +556,12 @@ class Lab:
         if action == "start":
             if status == "running":
                 print(f"{vm.name} is already running.")
-                return 0
-            self._require_linked_backing(vm)
-            print(f"Starting {vm.name}.")
-            vg.up(provision=False)
+            else:
+                self._require_linked_backing(vm)
+                print(f"Starting {vm.name}.")
+                vg.up(provision=False)
+            if vm.role == "registry":
+                self._ensure_registry(vm, vg)
             return 0
         if status != "running":
             print(f"{vm.name} is already stopped.")
@@ -630,6 +689,58 @@ class Lab:
             drop_connected=drop_connected,
         )
 
+    def _ensure_registry(self, vm, vg):
+        listed = self._registry_containers(vg)
+        missing = [name for name in REGISTRY_CONTAINERS if name not in listed]
+        if missing:
+            names = ", ".join(missing)
+            verb = "is" if len(missing) == 1 else "are"
+            raise VmbootError(f"{names} {verb} missing on {vm.name}. Run vmboot-update-{vm.name}.")
+        stopped = [
+            name
+            for name, state in listed.items()
+            if name in REGISTRY_CONTAINERS and not state.lower().startswith("up")
+        ]
+        if stopped:
+            command = "sudo docker start " + " ".join(shlex.quote(name) for name in stopped)
+            started = vg.ssh(command, check=False)
+            if started.code != 0:
+                raise VmbootError(started.detail("Could not start the registry containers."))
+        base = self.inventory.lab.registry_url
+        targets = (f"{base}/v2/", self.inventory.lab.pypi_url)
+        for _ in range(REGISTRY_READY_POLLS):
+            if all(self.http(url) == 200 for url in targets):
+                return
+            self._pause(2)
+        raise VmbootError("The registry did not answer.")
+
+    def _registry_containers(self, vg):
+        command = "sudo docker ps -a --format '{{.Names}}\t{{.Status}}'"
+        result = None
+        for _ in range(REGISTRY_READY_POLLS):
+            result = vg.ssh(command, check=False)
+            if result.code == 0:
+                return _container_states(result.out)
+            self._pause(2)
+        raise VmbootError(result.detail("Could not list registry containers."))
+
+    def _pause(self, seconds):
+        if self._sleep_override:
+            self.sleep(seconds)
+            return
+        time.sleep(seconds)
+
+    def _remote_capture(self, host_name, args):
+        host = self.inventory.hosts[host_name]
+        self._require_remote(host)
+        print(f"Running {' '.join(args)} on {host.name}.")
+        result = run_remote(self.runner, host.ssh, host.repo, args, None)
+        if result.code != 0:
+            raise VmbootError(result.detail(f"{' '.join(args)} failed on {host.name}."))
+        if result.out:
+            print(result.out, end="" if result.out.endswith("\n") else "\n")
+        return 0
+
     def _remote(self, vm, args, key):
         return self._remote_host(self.inventory.hosts[vm.host], args, key)
 
@@ -703,6 +814,8 @@ def accepted_gate(command, inventory, host_name):
     if parts[-1:] == ["--key-stdin"]:
         key_stdin = True
         parts = parts[:-1]
+    if parts == ["box-status"] and not key_stdin:
+        return parts
     if len(parts) != 2 or parts[0] not in GATE_ACTIONS:
         raise VmbootError(f"Refused relay command {command!r}.")
     if key_stdin and parts[0] not in {"create", "update"}:
@@ -715,6 +828,39 @@ def accepted_gate(command, inventory, host_name):
     if key_stdin:
         return [*parts, "--key-stdin"]
     return parts
+
+
+def _http_status(url):
+    try:
+        with urllib.request.urlopen(url, timeout=5) as response:
+            return response.status
+    except urllib.error.HTTPError as exc:
+        return exc.code
+    except OSError:
+        return 0
+
+
+def _container_states(text):
+    found = {}
+    for line in text.splitlines():
+        name, sep, status = line.strip().partition("\t")
+        if sep and name:
+            found[name] = status.strip()
+    return found
+
+
+def _read_box_meta(machine):
+    root = Path(machine) / ".vagrant" / "machines" / "default"
+    if not root.is_dir():
+        return {}
+    for path in sorted(root.glob("*/box_meta")):
+        try:
+            data = json.loads(path.read_text())
+        except (OSError, json.JSONDecodeError):
+            continue
+        if isinstance(data, dict):
+            return {"name": data.get("name") or "", "version": data.get("version") or ""}
+    return {}
 
 
 def _install_authorized_key(path, line, pub):

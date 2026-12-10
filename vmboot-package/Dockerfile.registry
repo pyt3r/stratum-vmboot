@@ -18,4 +18,9 @@ RUN --mount=from=uvbin,source=/uv,target=/bin/uv \
       --extra-index-url https://pypi.org/simple \
       "vmboot-package==${PACKAGE_VERSION}"
 
+ARG IMAGE_VERSION
+LABEL org.opencontainers.image.version=$IMAGE_VERSION \
+      io.stratum.package.name=vmboot-package \
+      io.stratum.package.version=$PACKAGE_VERSION
+
 ENTRYPOINT ["vmboot"]

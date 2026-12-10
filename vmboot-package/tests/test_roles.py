@@ -506,6 +506,17 @@ def test_relay_sends_the_onboarding_key_for_the_named_host(tmp_path, monkeypatch
         relay(paths, runner, ["missing", "start", "uat-desktop"])
 
 
+def test_relay_can_capture_the_remote_output(tmp_path, monkeypatch):
+    monkeypatch.setenv("VMBOOT_IMAGE", "vmboot:test")
+    paths = guest_paths(tmp_path, "admin-macbook")
+    runner = FakeRunner()
+    result = relay(paths, runner, ["macbook", "box-status"], capture=True)
+    assert result.code == 0
+    docker = [call for call in runner.calls if call["args"][:2] == ["docker", "run"]]
+    assert docker[0]["stream"] is False
+    assert docker[0]["args"][-2:] == ["ssh", "box-status"]
+
+
 def test_ssh_relay_pins_the_known_hosts():
     seen = {}
 
@@ -560,6 +571,7 @@ def test_admin_update_installs_actions_when_the_manifest_exists(tmp_path):
                         },
                     }
                 ],
+                "procedures": [],
             }
         )
         + "\n"
@@ -575,6 +587,7 @@ def test_admin_update_installs_actions_when_the_manifest_exists(tmp_path):
     assert created[0]["config"]["file_contents"] == "const command = ARGS.command;\n"
     assert created[0]["config"]["arguments_format"] == "json"
     assert json.loads(created[0]["config"]["arguments"])["command"] == "start dev-macbook"
+    assert any(url.endswith("/read/ListProcedures") for url in transport.urls)
 
 
 def test_wrong_vm_name_is_refused(tmp_path):
