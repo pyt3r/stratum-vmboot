@@ -499,6 +499,17 @@ def test_tasks_file_matches_the_inventory():
     ]
     assert chain["dependsOrder"] == "sequence"
     assert "command" not in chain
+    updates = next(
+        task
+        for task in json.loads(text)["tasks"]
+        if task["label"] == "Update VM registry-macbook then admin-macbook"
+    )
+    assert updates["dependsOn"] == [
+        "Update VM registry-macbook",
+        "Update VM admin-macbook",
+    ]
+    assert updates["dependsOrder"] == "sequence"
+    assert "command" not in updates
     assert "Check Artifacts (all)" in text
     assert "Republish Lab" not in text
     assert "host publish python" in text
