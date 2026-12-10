@@ -99,6 +99,14 @@ def render_tasks(inventory):
     ]
     for vm in _editor_vms(inventory):
         tasks.extend(_vm_tasks(vm))
+    registry = inventory.lab.registry_vm
+    admin = inventory.lab.core_vm
+    tasks.append(
+        _sequence(
+            f"Update VM {registry} then {admin}",
+            [f"Update VM {registry}", f"Update VM {admin}"],
+        )
+    )
     return {"version": "2.0.0", "tasks": tasks}
 
 
