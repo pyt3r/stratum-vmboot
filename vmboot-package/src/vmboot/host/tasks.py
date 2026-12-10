@@ -101,10 +101,17 @@ def render_tasks(inventory):
         tasks.extend(_vm_tasks(vm))
     registry = inventory.lab.registry_vm
     admin = inventory.lab.core_vm
+    update_both = f"Update VM {registry} then {admin}"
     tasks.append(
         _sequence(
-            f"Update VM {registry} then {admin}",
+            update_both,
             [f"Update VM {registry}", f"Update VM {admin}"],
+        )
+    )
+    tasks.append(
+        _sequence(
+            "Package, Push, & Update (registry & admin)",
+            ["Package & Push Python then Images (all)", update_both],
         )
     )
     return {"version": "2.0.0", "tasks": tasks}

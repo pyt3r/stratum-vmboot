@@ -510,6 +510,17 @@ def test_tasks_file_matches_the_inventory():
     ]
     assert updates["dependsOrder"] == "sequence"
     assert "command" not in updates
+    publish_and_update = next(
+        task
+        for task in json.loads(text)["tasks"]
+        if task["label"] == "Package, Push, & Update (registry & admin)"
+    )
+    assert publish_and_update["dependsOn"] == [
+        "Package & Push Python then Images (all)",
+        "Update VM registry-macbook then admin-macbook",
+    ]
+    assert publish_and_update["dependsOrder"] == "sequence"
+    assert "command" not in publish_and_update
     assert "Check Artifacts (all)" in text
     assert "Republish Lab" not in text
     assert "host publish python" in text
