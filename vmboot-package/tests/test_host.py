@@ -1402,6 +1402,14 @@ def test_update_uploads_the_ghcr_token_for_a_ghcr_guest(tmp_path):
     assert "/opt/stratum-ghcr-pat" in ssh[0]
 
 
+def test_update_does_not_upload_the_ghcr_token_to_admin(tmp_path):
+    copy_tree(tmp_path)
+    _write_pat(tmp_path)
+    runner = FakeRunner(_running)
+    assert Lab(tmp_path, runner=runner, platform="darwin").update("admin-macbook") == 0
+    assert not [call for call in runner.calls if call["args"][:2] == ["vagrant", "upload"]]
+
+
 def test_update_skips_the_ghcr_token_for_a_registry_guest(tmp_path):
     copy_tree(tmp_path)
     _write_pat(tmp_path)

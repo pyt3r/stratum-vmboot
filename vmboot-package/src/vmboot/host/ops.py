@@ -624,7 +624,7 @@ class Lab:
 
     def _upload_pat(self, vm, vg):
         source, _image = self.inventory.lab.vmboot_for(vm)
-        if vm.role != "admin" and source != "ghcr":
+        if source != "ghcr":
             return
         pat = self.root / "secrets" / "ghcr-pat"
         if not pat.is_file():
