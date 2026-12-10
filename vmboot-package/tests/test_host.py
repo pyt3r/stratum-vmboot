@@ -598,6 +598,7 @@ def test_tasks_file_matches_the_inventory():
     assert "vmboot-pull-images-admin-macbook" in by_name
     assert "vmboot-create-admin-macbook" not in by_name
     assert "vmboot-wait-admin-macbook" not in by_name
+    assert "vmboot-pull-images-all" not in by_name
     assert "vmboot-update-containers-all" not in by_name
     assert "vmboot-artifacts-all" not in by_name
     assert not any("update-images" in name for name in by_name)
@@ -605,14 +606,21 @@ def test_tasks_file_matches_the_inventory():
     procedures = {row["name"]: row["stages"] for row in payload["procedures"]}
     assert len(procedures) == len(payload["procedures"])
 
-    def stage_actions(stages, name):
+    def stage_targets(stages, name, key):
         stage = next(item for item in stages if item["name"] == name)
-        return [item["execution"]["params"]["action"] for item in stage["executions"]]
+        return [item["execution"]["params"][key] for item in stage["executions"]]
+
+    def stage_actions(stages, name):
+        return stage_targets(stages, name, "action")
+
+    def stage_procedures(stages, name):
+        return stage_targets(stages, name, "procedure")
 
     registry = inventory.lab.registry_vm
     start = f"vmboot-start-{registry}"
     registry_wait = f"vmboot-wait-{registry}"
     reports = [f"vmboot-artifacts-{vm.name}" for vm in inventory.vms]
+    pulls = [f"vmboot-pull-images-{vm.name}" for vm in inventory.vms]
     updates = [f"vmboot-update-containers-{vm.name}" for vm in inventory.vms]
     for vm in non_admin:
         for verb in power:
@@ -650,11 +658,16 @@ def test_tasks_file_matches_the_inventory():
         assert stage_actions(check, "wait") == [registry_wait]
         assert stage_actions(check, "report") == [f"vmboot-artifacts-{vm.name}"]
         apply = procedures[f"vmboot-apply-{vm.name}"]
-        assert [stage["name"] for stage in apply] == ["registry", "wait", "update", "report"]
+        assert [stage["name"] for stage in apply] == ["registry", "wait", "pull", "update", "report"]
+        assert stage_actions(apply, "pull") == [f"vmboot-pull-images-{vm.name}"]
         assert stage_actions(apply, "update") == [f"vmboot-update-containers-{vm.name}"]
         assert stage_actions(apply, "report") == [f"vmboot-artifacts-{vm.name}"]
-    assert stage_actions(procedures["vmboot-update-containers-all"], "update") == updates
-    assert len(procedures["vmboot-update-containers-all"]) == 1
+    assert stage_actions(procedures["vmboot-pull-images-all"], "pull") == pulls
+    assert len(procedures["vmboot-pull-images-all"]) == 1
+    update_all = procedures["vmboot-update-containers-all"]
+    assert [stage["name"] for stage in update_all] == ["pull", "update"]
+    assert stage_procedures(update_all, "pull") == ["vmboot-pull-images-all"]
+    assert stage_actions(update_all, "update") == updates
     assert stage_actions(procedures["vmboot-artifacts-all"], "report") == reports
     assert len(procedures["vmboot-artifacts-all"]) == 1
     check_all = procedures["vmboot-check-all"]
@@ -664,7 +677,7 @@ def test_tasks_file_matches_the_inventory():
     assert stage_actions(check_all, "report") == reports
     apply_all = procedures["vmboot-apply-all"]
     assert [stage["name"] for stage in apply_all] == ["registry", "wait", "update", "report"]
-    assert stage_actions(apply_all, "update") == updates
+    assert stage_procedures(apply_all, "update") == ["vmboot-update-containers-all"]
     assert stage_actions(apply_all, "report") == reports
 
 
