@@ -115,15 +115,17 @@ def test_action_body_creates_or_updates():
 def test_ensure_actions_creates_then_updates():
     row = {
         "name": "vmboot-start-uat-macbook",
-        "arguments": {"command": "start uat-macbook", "wait": ["stratum-uat-macbook"]},
+        "script": "run",
+        "arguments": {"server": "stratum-admin-macbook", "command": "start uat-macbook"},
     }
+    scripts = {"run": "let code", "wait": "let wait"}
     created = Scripted(
         [
             ("/read/ListActions", "[]"),
             ("/write/CreateAction", '{"name":"vmboot-start-uat-macbook"}'),
         ]
     )
-    KomodoClient(created, "ghcr.io", "pyt3r", attempts=1).ensure_actions("jwt", "let code", [row])
+    KomodoClient(created, "ghcr.io", "pyt3r", attempts=1).ensure_actions("jwt", scripts, [row])
     assert created.calls[0] == ("http://127.0.0.1:9120/read/ListActions", {"limit": 0})
     assert created.calls[1][0].endswith("/write/CreateAction")
     assert created.calls[1][1]["name"] == "vmboot-start-uat-macbook"
@@ -136,11 +138,39 @@ def test_ensure_actions_creates_then_updates():
             ("/write/UpdateAction", '{"name":"vmboot-start-uat-macbook"}'),
         ]
     )
-    KomodoClient(updated, "ghcr.io", "pyt3r", attempts=1).ensure_actions("jwt", "let code", [row])
+    KomodoClient(updated, "ghcr.io", "pyt3r", attempts=1).ensure_actions("jwt", scripts, [row])
     assert updated.calls[1][0].endswith("/write/UpdateAction")
     assert updated.calls[1][1]["id"] == "a1"
     assert updated.calls[1][1]["config"]["file_contents"] == "let code"
     assert json.loads(updated.calls[1][1]["config"]["arguments"])["command"] == "start uat-macbook"
+
+
+def test_ensure_actions_skips_an_unknown_script(capsys):
+    transport = Scripted(
+        [
+            ("/read/ListActions", "[]"),
+            ("/write/CreateAction", '{"name":"vmboot-start-dev-macbook"}'),
+        ]
+    )
+    KomodoClient(transport, "ghcr.io", "pyt3r", attempts=1).ensure_actions(
+        "jwt",
+        {"run": "let code"},
+        [
+            {
+                "name": "vmboot-start-dev-macbook",
+                "script": "run",
+                "arguments": {"server": "stratum-admin-macbook", "command": "start"},
+            },
+            {
+                "name": "vmboot-wait-dev-macbook",
+                "script": "missing",
+                "arguments": {"server": "stratum-dev-macbook"},
+            },
+        ],
+    )
+    written = [body["name"] for url, body in transport.calls if url.endswith("/write/CreateAction")]
+    assert written == ["vmboot-start-dev-macbook"]
+    assert "unknown script" in capsys.readouterr().out
 
 
 def test_procedure_body_creates_or_updates():
@@ -208,11 +238,12 @@ def test_ensure_actions_deletes_stale_names():
     )
     KomodoClient(transport, "ghcr.io", "pyt3r", attempts=1).ensure_actions(
         "jwt",
-        "let code",
+        {"run": "let code"},
         [
             {
                 "name": "vmboot-start-dev-macbook",
-                "arguments": {"command": "start dev-macbook", "wait": ["stratum-dev-macbook"]},
+                "script": "run",
+                "arguments": {"server": "stratum-admin-macbook", "command": "start dev-macbook"},
             }
         ],
     )

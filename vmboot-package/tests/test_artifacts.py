@@ -54,7 +54,7 @@ def test_action_rules_for_boxes_images_containers_and_wheels():
     assert box.current == OLD
     assert box.latest == NEW
     assert box.behind == "1"
-    assert box.action == "vmboot-create-uat-macbook (rebuilds VM)"
+    assert box.action == "vmboot-create-and-wait-uat-macbook (rebuilds VM)"
     assert rows[("dev-macbook", "box", "stratum/agent")].action == "-"
     assert rows[("admin-macbook", "box", "debian/trixie64")].action == "Create VM admin-macbook"
     assert rows[("registry-macbook", "package", "vmboot")].current == "ghcr, not compared"
@@ -68,11 +68,14 @@ def test_action_rules_for_boxes_images_containers_and_wheels():
         "Update VM admin-macbook"
     )
     assert rows[("uat-desktop", "vm", "-")].current == "stopped"
-    assert rows[("uat-desktop", "vm", "-")].action == "vmboot-start-uat-desktop"
+    assert rows[("uat-desktop", "vm", "-")].action == "vmboot-start-and-wait-uat-desktop"
+    assert rows[("uat-desktop", "box", "stratum/agent")].action == (
+        "vmboot-create-sync-and-wait-uat-desktop (rebuilds VM)"
+    )
     refresh = rows[("uat-macbook", "package", "stratum-package")]
     assert refresh.current == MID
     assert refresh.latest == WHEEL
-    assert refresh.action == "vmboot-refresh-uat-macbook"
+    assert refresh.action == "vmboot-refresh-and-wait-uat-macbook"
     publish = rows[("-", "package", "vmboot-package")]
     assert publish.action == "Package & Push Images (all)"
     scoped = report_rows(inventory, _registry(), _guests(), vm="dev-macbook")

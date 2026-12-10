@@ -268,7 +268,15 @@ def _container_rows(inventory, registry, vm, guest):
 def _refresh_rows(inventory, registry, vm_name):
     if vm_name not in release_names(inventory):
         return []
-    return [_wheel_row(registry, vm_name, "hello", "stratum-package", f"vmboot-refresh-{vm_name}")]
+    return [
+        _wheel_row(
+            registry,
+            vm_name,
+            "hello",
+            "stratum-package",
+            _wait_procedure(inventory, "refresh", vm_name),
+        )
+    ]
 
 
 def _publish_rows(inventory, registry):
@@ -289,24 +297,33 @@ def _wheel_row(registry, vm, image, package, action_if_behind):
     return ReportRow(vm, "package", package, current, stamped or latest, behind, action)
 
 
+def _wait_procedure(inventory, verb, name):
+    admin = inventory.vm(inventory.lab.core_vm)
+    vm = inventory.vm(name)
+    if vm.host != admin.host and verb in {"create", "update"}:
+        return f"vmboot-{verb}-sync-and-wait-{name}"
+    return f"vmboot-{verb}-and-wait-{name}"
+
+
 def _create_action(inventory, name, *, rebuild):
     if name == inventory.lab.core_vm:
         return f"Create VM {name}"
+    action = _wait_procedure(inventory, "create", name)
     if rebuild:
-        return f"vmboot-create-{name} (rebuilds VM)"
-    return f"vmboot-create-{name}"
+        return f"{action} (rebuilds VM)"
+    return action
 
 
 def _start_action(inventory, name):
     if name == inventory.lab.core_vm:
         return f"Start VM {name}"
-    return f"vmboot-start-{name}"
+    return _wait_procedure(inventory, "start", name)
 
 
 def _update_action(inventory, name):
     if name == inventory.lab.core_vm:
         return f"Update VM {name}"
-    return f"vmboot-update-{name}"
+    return _wait_procedure(inventory, "update", name)
 
 
 def _guest_image(guest, name):

@@ -518,16 +518,22 @@ def test_tasks_file_matches_the_inventory():
     actions = (ROOT / "vm" / "guest" / "komodo" / "actions.json").read_text()
     assert actions == actions_text(inventory)
     payload = json.loads(actions)
-    script = payload["script"]
-    assert "const servers = ARGS.servers;" in script
-    assert "ARGS.skip_down" in script
-    assert "ARGS.command" in script
-    assert "ARGS.wait" in script
-    assert "GetServerState" in script
-    assert "vmboot guest relay" not in script
+    scripts = payload["scripts"]
+    assert set(scripts) == {"run", "wait"}
+    assert "const server = ARGS.server;" in scripts["run"]
+    assert "const command = ARGS.command;" in scripts["run"]
+    assert "execute_server_terminal" in scripts["run"]
+    assert "for (const" not in scripts["run"]
+    assert "skip_down" not in scripts["run"]
+    assert "ARGS.wait" not in scripts["run"]
+    assert "const server = ARGS.server;" in scripts["wait"]
+    assert "GetServerState" in scripts["wait"]
+    assert "did not report Ok" in scripts["wait"]
+    assert "execute_server_terminal" not in scripts["wait"]
+    assert "vmboot guest relay" not in scripts["run"]
     rows = payload["actions"]
     assert rows and all("file_contents" not in row for row in rows)
-    by_name = {row["name"]: row["arguments"] for row in rows}
+    by_name = {row["name"]: row for row in rows}
     assert len(by_name) == len(rows)
     waiting = {"create", "start", "restart", "update", "release", "refresh"}
     power = ("create", "delete", "start", "stop", "restart", "update")
@@ -535,61 +541,131 @@ def test_tasks_file_matches_the_inventory():
     non_admin = [vm for vm in inventory.vms if vm.name != inventory.lab.core_vm]
     registry_host = inventory.vm(inventory.lab.registry_vm).host
     releases = {vm.name for vm in non_admin if vm.role == "uat" and vm.host == registry_host}
+    for row in rows:
+        assert row["script"] in scripts
+        arguments = row["arguments"]
+        assert "servers" not in arguments
+        assert "wait" not in arguments
+        assert "skip_down" not in arguments
+        assert "&&" not in arguments.get("command", "")
+        if row["script"] == "wait":
+            assert set(arguments) == {"server"}
+        else:
+            assert row["script"] == "run"
+            assert set(arguments) == {"server", "command"}
     for vm in non_admin:
         for verb in power:
             row = by_name[f"vmboot-{verb}-{vm.name}"]
-            command = f"vmboot guest relay {vm.host} {verb} {vm.name}"
-            if vm.host != admin.host and verb in {"create", "update"}:
-                command += f" && vmboot guest sync-stacks --server {vm.hostname}"
-            assert row["servers"] == [admin.hostname]
-            assert row["skip_down"] is False
-            assert row["command"] == command
-            assert row["wait"] == ([vm.hostname] if verb in waiting else [])
+            assert row["script"] == "run"
+            assert row["arguments"] == {
+                "server": admin.hostname,
+                "command": f"vmboot guest relay {vm.host} {verb} {vm.name}",
+            }
         for verb in ("release", "refresh"):
             key = f"vmboot-{verb}-{vm.name}"
             if vm.name in releases:
-                assert by_name[key]["servers"] == [admin.hostname]
-                assert by_name[key]["skip_down"] is False
-                assert by_name[key]["command"] == f"vmboot guest relay {vm.host} {verb} {vm.name}"
-                assert by_name[key]["wait"] == [vm.hostname]
+                assert by_name[key]["script"] == "run"
+                assert by_name[key]["arguments"] == {
+                    "server": admin.hostname,
+                    "command": f"vmboot guest relay {vm.host} {verb} {vm.name}",
+                }
             else:
                 assert key not in by_name
+        wait = by_name[f"vmboot-wait-{vm.name}"]
+        assert wait["script"] == "wait"
+        assert wait["arguments"] == {"server": vm.hostname}
+        sync_name = f"vmboot-sync-stacks-{vm.name}"
+        if vm.host != admin.host:
+            assert by_name[sync_name]["arguments"] == {
+                "server": admin.hostname,
+                "command": f"vmboot guest sync-stacks --server {vm.hostname}",
+            }
+        else:
+            assert sync_name not in by_name
     for vm in inventory.vms:
         for verb in ("pull-images", "update-containers"):
             row = by_name[f"vmboot-{verb}-{vm.name}"]
-            assert row["servers"] == [vm.hostname]
-            assert row["skip_down"] is False
-            assert row["command"] == f"vmboot guest {verb}"
-            assert row["wait"] == []
-        assert by_name[f"vmboot-artifacts-{vm.name}"]["command"] == (
-            f"vmboot guest artifacts --vm {vm.name}"
-        )
-        assert by_name[f"vmboot-artifacts-{vm.name}"]["servers"] == [admin.hostname]
+            assert row["script"] == "run"
+            assert row["arguments"] == {
+                "server": vm.hostname,
+                "command": f"vmboot guest {verb}",
+            }
+        assert by_name[f"vmboot-artifacts-{vm.name}"]["arguments"] == {
+            "server": admin.hostname,
+            "command": f"vmboot guest artifacts --vm {vm.name}",
+        }
     assert all(name.startswith("vmboot-") for name in by_name)
     assert "vmboot-pull-images-admin-macbook" in by_name
     assert "vmboot-create-admin-macbook" not in by_name
+    assert "vmboot-wait-admin-macbook" not in by_name
+    assert "vmboot-update-containers-all" not in by_name
+    assert "vmboot-artifacts-all" not in by_name
     assert not any("update-images" in name for name in by_name)
-    assert not any("--group" in row["arguments"]["command"] for row in rows)
-    every = [vm.hostname for vm in inventory.vms]
-    assert by_name["vmboot-update-containers-all"]["servers"] == every
-    assert by_name["vmboot-update-containers-all"]["skip_down"] is True
-    assert by_name["vmboot-artifacts-all"]["command"] == "vmboot guest artifacts"
+    assert not any("--group" in row["arguments"].get("command", "") for row in rows)
     procedures = {row["name"]: row["stages"] for row in payload["procedures"]}
-    assert procedures["vmboot-check-all"][0]["executions"][0]["execution"] == {
-        "type": "RunAction",
-        "params": {"action": "vmboot-start-registry-macbook"},
-    }
-    assert procedures["vmboot-check-all"][1]["executions"][0]["execution"]["params"] == {
-        "action": "vmboot-artifacts-all"
-    }
-    assert [stage["name"] for stage in procedures["vmboot-apply-uat-macbook"]] == [
-        "registry",
-        "update",
-        "report",
-    ]
-    assert procedures["vmboot-apply-all"][1]["executions"][0]["execution"]["params"] == {
-        "action": "vmboot-update-containers-all"
-    }
+    assert len(procedures) == len(payload["procedures"])
+
+    def stage_actions(stages, name):
+        stage = next(item for item in stages if item["name"] == name)
+        return [item["execution"]["params"]["action"] for item in stage["executions"]]
+
+    registry = inventory.lab.registry_vm
+    start = f"vmboot-start-{registry}"
+    registry_wait = f"vmboot-wait-{registry}"
+    reports = [f"vmboot-artifacts-{vm.name}" for vm in inventory.vms]
+    updates = [f"vmboot-update-containers-{vm.name}" for vm in inventory.vms]
+    for vm in non_admin:
+        for verb in power:
+            and_wait = f"vmboot-{verb}-and-wait-{vm.name}"
+            sync_wait = f"vmboot-{verb}-sync-and-wait-{vm.name}"
+            if verb not in waiting:
+                assert and_wait not in procedures
+                assert sync_wait not in procedures
+                continue
+            remote = vm.host != admin.host and verb in {"create", "update"}
+            chosen = sync_wait if remote else and_wait
+            other = and_wait if remote else sync_wait
+            stages = procedures[chosen]
+            assert other not in procedures
+            assert [stage["name"] for stage in stages] == (
+                ["run", "sync", "wait"] if remote else ["run", "wait"]
+            )
+            assert stage_actions(stages, "run") == [f"vmboot-{verb}-{vm.name}"]
+            assert stage_actions(stages, "wait") == [f"vmboot-wait-{vm.name}"]
+            if remote:
+                assert stage_actions(stages, "sync") == [f"vmboot-sync-stacks-{vm.name}"]
+        for verb in ("release", "refresh"):
+            key = f"vmboot-{verb}-and-wait-{vm.name}"
+            if vm.name in releases:
+                stages = procedures[key]
+                assert [stage["name"] for stage in stages] == ["run", "wait"]
+                assert stage_actions(stages, "run") == [f"vmboot-{verb}-{vm.name}"]
+                assert stage_actions(stages, "wait") == [f"vmboot-wait-{vm.name}"]
+            else:
+                assert key not in procedures
+    for vm in inventory.vms:
+        check = procedures[f"vmboot-check-{vm.name}"]
+        assert [stage["name"] for stage in check] == ["registry", "wait", "report"]
+        assert stage_actions(check, "registry") == [start]
+        assert stage_actions(check, "wait") == [registry_wait]
+        assert stage_actions(check, "report") == [f"vmboot-artifacts-{vm.name}"]
+        apply = procedures[f"vmboot-apply-{vm.name}"]
+        assert [stage["name"] for stage in apply] == ["registry", "wait", "update", "report"]
+        assert stage_actions(apply, "update") == [f"vmboot-update-containers-{vm.name}"]
+        assert stage_actions(apply, "report") == [f"vmboot-artifacts-{vm.name}"]
+    assert stage_actions(procedures["vmboot-update-containers-all"], "update") == updates
+    assert len(procedures["vmboot-update-containers-all"]) == 1
+    assert stage_actions(procedures["vmboot-artifacts-all"], "report") == reports
+    assert len(procedures["vmboot-artifacts-all"]) == 1
+    check_all = procedures["vmboot-check-all"]
+    assert [stage["name"] for stage in check_all] == ["registry", "wait", "report"]
+    assert stage_actions(check_all, "registry") == [start]
+    assert stage_actions(check_all, "wait") == [registry_wait]
+    assert stage_actions(check_all, "report") == reports
+    apply_all = procedures["vmboot-apply-all"]
+    assert [stage["name"] for stage in apply_all] == ["registry", "wait", "update", "report"]
+    assert stage_actions(apply_all, "update") == updates
+    assert stage_actions(apply_all, "report") == reports
 
 
 def test_tasks_check_covers_both_files(tmp_path):
@@ -2387,7 +2463,7 @@ def test_registry_start_fails_when_a_container_is_missing(tmp_path):
         return Result(0, "", "")
 
     lab = Lab(tmp_path, runner=FakeRunner(handler), platform="darwin", http=lambda _url: 200)
-    with pytest.raises(VmbootError, match="Run vmboot-update-registry-macbook"):
+    with pytest.raises(VmbootError, match="Run vmboot-update-and-wait-registry-macbook"):
         lab.start("registry-macbook")
 
 

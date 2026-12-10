@@ -329,15 +329,21 @@ class KomodoClient:
                 continue
             self._deploy_stack(jwt, stack_name, redeploy=redeploy)
 
-    def ensure_actions(self, jwt, script, rows):
+    def ensure_actions(self, jwt, scripts, rows):
         if not jwt:
             print("Komodo Core did not accept the admin login, so the actions were not configured.")
             return
+        if not isinstance(scripts, dict):
+            scripts = {}
         existing = names_of(self._request("POST", "/read/ListActions", {"limit": 0}, jwt))
         wanted = set()
         for row in rows:
             name = row.get("name") or ""
             if not name:
+                continue
+            script = scripts.get(row.get("script"))
+            if not isinstance(script, str):
+                print(f"Komodo action {name} names an unknown script, so it was skipped.")
                 continue
             wanted.add(name)
             arguments = row.get("arguments") or {}
