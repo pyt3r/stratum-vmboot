@@ -1250,6 +1250,21 @@ def _running(args, _input, _cwd):
     return Result(0, "", "")
 
 
+def test_update_copies_the_inventory_onto_admin(tmp_path):
+    copy_tree(tmp_path)
+    runner = FakeRunner(_running)
+    assert Lab(tmp_path, runner=runner, platform="darwin").update("admin-macbook") == 0
+    installed = [
+        call
+        for call in runner.calls
+        if call["args"][:3] == ["vagrant", "ssh", "-c"] and "inventory.toml" in call["args"][3]
+    ]
+    assert len(installed) == 1
+    assert installed[0]["input"] == (tmp_path / "vm" / "inventory.toml").read_text()
+    rsync = _call_at(runner.calls, lambda call: call["args"][:2] == ["vagrant", "rsync"])
+    assert rsync < runner.calls.index(installed[0])
+
+
 def test_update_uploads_the_ghcr_token_for_a_ghcr_guest(tmp_path):
     copy_tree(tmp_path)
     pat = _write_pat(tmp_path)
