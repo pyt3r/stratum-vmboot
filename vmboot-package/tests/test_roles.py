@@ -313,12 +313,23 @@ def test_pull_images_names_a_missing_variable(tmp_path):
 
 
 class ImageRunner:
-    def __init__(self, *, running=(), stack_running=False, refresh=()):
+    def __init__(self, *, running=(), stack_running=False, refresh=(), versions=None):
         self.calls = []
         self.running = set(running)
         self.stack_running = stack_running
         self.refresh = set(refresh)
         self.pulled = set()
+        self.versions = dict(versions or {})
+
+    def _version(self, image):
+        pair = self.versions.get(image)
+        if not pair:
+            return Result(0, "<no value>\n", "")
+        before, after = pair
+        chosen = after if image in self.pulled else before
+        if chosen is None:
+            return Result(1, "", "missing")
+        return Result(0, chosen + "\n", "")
 
     def _local(self, image):
         if image in self.pulled and image in self.refresh:
@@ -344,6 +355,9 @@ class ImageRunner:
     def run(self, args, *, input=None, cwd=None, env=None, check=False, stream=False):
         self.calls.append(list(args))
         if args[:3] == ["docker", "image", "inspect"]:
+            template = args[args.index("--format") + 1] if "--format" in args else ""
+            if "image.version" in template:
+                return self._version(args[-1])
             return Result(0, self._local(args[-1]) + "\n", "")
         if args[:2] == ["docker", "inspect"]:
             image = self._image_for(args[-1])
@@ -404,6 +418,27 @@ def test_pull_images_lists_admin_then_stacks_then_overlay(tmp_path):
     ]
     assert config and config[0][config[0].index("--profile") + 1] == "hub"
     assert not any("up" in args for args in runner.calls)
+
+
+def test_pull_images_prints_the_version_before_and_after(tmp_path, capsys):
+    paths = _image_guest(tmp_path)
+    (paths.work / "images").write_text("registry.example/stratum-platform/hello:latest\n")
+    runner = ImageRunner(
+        versions={
+            "registry.example/stratum-platform/hello:latest": (
+                "0.1.20260101000000",
+                "0.1.20260201000000",
+            ),
+            "caddy:1": ("", ""),
+        }
+    )
+    assert pull_images(paths, runner) == 0
+    printed = capsys.readouterr().out
+    assert (
+        "Pulled registry.example/stratum-platform/hello:latest. "
+        "0.1.20260101000000 -> 0.1.20260201000000"
+    ) in printed
+    assert "Pulled caddy:1. 1 -> 1" in printed
 
 
 def test_pull_images_adds_vmboot_and_logs_in_to_ghcr(tmp_path, monkeypatch):

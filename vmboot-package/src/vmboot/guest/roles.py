@@ -6,7 +6,7 @@ import string
 from dataclasses import dataclass
 from pathlib import Path
 
-from vmboot.artifacts import gather_report, render_json, render_table
+from vmboot.artifacts import VERSION_LABEL, gather_report, render_json, render_table
 from vmboot.envfile import load, normalize_authkey, upsert
 from vmboot.errors import VmbootError
 from vmboot.guest.komodo import DockerNetworkTransport, KomodoClient
@@ -410,12 +410,49 @@ def _collect_images(paths, runner):
     return stack, images, stack.config_services(profiles), projects
 
 
+def _label_version(runner, image):
+    result = runner.run(
+        [
+            "docker",
+            "image",
+            "inspect",
+            "--format",
+            f'{{{{index .Config.Labels "{VERSION_LABEL}"}}}}',
+            image,
+        ],
+        check=False,
+    )
+    if result.code != 0:
+        return None
+    version = result.out.strip()
+    if version in {"", "<no value>"}:
+        return ""
+    return version
+
+
+def _shown_version(image, version, *, present):
+    if not present:
+        return "missing"
+    if version:
+        return version
+    name = image.rsplit("/", 1)[-1]
+    tag = name.rsplit(":", 1)[-1] if ":" in name else ""
+    if tag and tag != "latest":
+        return tag
+    return "unlabeled"
+
+
 def _pull_listed(runner, images):
     for image in images:
+        before = _label_version(runner, image)
+        before_text = _shown_version(image, before, present=before is not None)
         print(f"Pulling {image}.")
         result = runner.run(["docker", "pull", image])
         if result.code != 0:
             raise VmbootError(result.detail(f"Could not pull {image}."))
+        after = _label_version(runner, image)
+        after_text = _shown_version(image, after, present=True)
+        print(f"Pulled {image}. {before_text} -> {after_text}")
 
 
 def _inspect(runner, container_id, template):
