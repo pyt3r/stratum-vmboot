@@ -59,9 +59,9 @@ def rewrite_version(path, version):
     path.write_text(updated)
 
 
-def stage_package(root, package, stamp):
+def stage_package(root, package, source, stamp):
     root = Path(root)
-    source = root / package
+    source = Path(source)
     project = source / "pyproject.toml"
     if not project.is_file():
         raise VmbootError(f"Missing {project}.")
@@ -152,7 +152,8 @@ class Publisher:
         return tuple(item for item in self.lab.inventory.images if item.package == package)
 
     def _python_one(self, package, stamp):
-        _stage, version = stage_package(self.lab.root, package, stamp)
+        source = self.lab.inventory.package_dir(self.lab.root, package)
+        _stage, version = stage_package(self.lab.root, package, source, stamp)
         out_dir = self.lab.root / "build" / package / version
         self.lab.runner.run(
             ["uv", "build", "--out-dir", str(out_dir)],
@@ -200,9 +201,10 @@ class Publisher:
         print(f"Published {package} {version}.")
 
     def _image_one(self, spec, stamp):
-        base = read_version(self.lab.root / spec.package / "pyproject.toml")
+        source = self.lab.inventory.package_dir(self.lab.root, spec.package)
+        context = self.lab.inventory.context_dir(self.lab.root, spec.context)
+        base = read_version(source / "pyproject.toml")
         version = release_version(base, stamp)
-        context = self.lab.root / spec.context
         package_version = self._published_version(spec.package)
         index = self.lab.inventory.lab.pypi_url
         build_args = [

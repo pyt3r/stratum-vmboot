@@ -1911,14 +1911,30 @@ def _write_root(root, version="0.1.0"):
 
 def _write_project(root, name, version):
     package = root / name
-    package.mkdir()
+    package.mkdir(parents=True)
     (package / "pyproject.toml").write_text(f'[project]\nname = "{name}"\nversion = "{version}"\n')
 
 
-def _projects(root):
-    _write_root(root)
-    _write_project(root, "stratum-package", "0.1.6")
-    _write_project(root, "vmboot-package", "0.1.3")
+def _lab_root(tmp_path):
+    root = tmp_path / "stratum-platform"
+    root.mkdir()
+    copy_tree(root)
+    return root
+
+
+def _apps_package(platform, name, version):
+    _write_project(platform.parent / "stratum-apps", name, version)
+
+
+def _apps_hello(platform):
+    (platform.parent / "stratum-apps" / "web" / "hello").mkdir(parents=True, exist_ok=True)
+
+
+def _projects(platform):
+    _write_root(platform)
+    _apps_package(platform, "stratum-package", "0.1.6")
+    _apps_hello(platform)
+    _write_project(platform, "vmboot-package", "0.1.3")
 
 
 def _dist_names(dist, version):
@@ -2115,8 +2131,9 @@ def test_publish_vmboot_installs_the_newest_published_wheel(tmp_path, capsys):
 
 
 def test_publish_hello_installs_the_newest_published_wheel(tmp_path, capsys):
-    copy_tree(tmp_path)
-    _write_project(tmp_path, "stratum-package", "0.1.6")
+    root = _lab_root(tmp_path)
+    _apps_package(root, "stratum-package", "0.1.6")
+    _apps_hello(root)
     version = f"0.1.{STAMP}"
     wheel = "0.1.20260101000000"
     listing = "\n".join(
@@ -2136,10 +2153,11 @@ def test_publish_hello_installs_the_newest_published_wheel(tmp_path, capsys):
         return Result(0, "", "")
 
     runner = FakeRunner(handler)
-    lab = Lab(tmp_path, runner=runner, platform="darwin")
+    lab = Lab(root, runner=runner, platform="darwin")
     assert Publisher(lab).image("hello", STAMP) == 0
     build = next(call for call in runner.calls if call["args"][:2] == ["docker", "build"])
-    assert build["args"][-1] == str(tmp_path / "web" / "hello")
+    hello = tmp_path / "stratum-apps" / "web" / "hello"
+    assert build["args"][-1] == str(hello.resolve())
     assert f"PACKAGE_VERSION={wheel}" in build["args"]
     assert f"IMAGE_VERSION={version}" in build["args"]
     assert f"PACKAGE_VERSION={version}" not in build["args"]
@@ -2154,8 +2172,9 @@ def test_publish_hello_installs_the_newest_published_wheel(tmp_path, capsys):
 
 
 def test_publish_hello_refuses_when_the_wheel_is_missing(tmp_path):
-    copy_tree(tmp_path)
-    _write_project(tmp_path, "stratum-package", "0.1.6")
+    root = _lab_root(tmp_path)
+    _apps_package(root, "stratum-package", "0.1.6")
+    _apps_hello(root)
 
     def handler(args, _input, _cwd):
         if args[:2] == ["docker", "info"]:
@@ -2165,10 +2184,26 @@ def test_publish_hello_refuses_when_the_wheel_is_missing(tmp_path):
         return Result(1, "", "missing")
 
     runner = FakeRunner(handler)
-    lab = Lab(tmp_path, runner=runner, platform="darwin")
+    lab = Lab(root, runner=runner, platform="darwin")
     with pytest.raises(VmbootError, match="publish python stratum-package"):
         Publisher(lab).image("hello", STAMP)
     assert not [call for call in runner.calls if call["args"][:2] == ["docker", "build"]]
+
+
+def test_publish_hello_asks_for_the_stratum_apps_clone(tmp_path):
+    copy_tree(tmp_path)
+    runner = FakeRunner(lambda *_args: Result(0, "", ""))
+    lab = Lab(tmp_path, runner=runner, platform="darwin")
+    with pytest.raises(VmbootError, match="Clone stratum-apps next to stratum-platform"):
+        Publisher(lab).image("hello", STAMP)
+
+
+def test_publish_python_asks_for_the_stratum_apps_clone(tmp_path):
+    copy_tree(tmp_path)
+    runner = FakeRunner(lambda *_args: Result(0, "", ""))
+    lab = Lab(tmp_path, runner=runner, platform="darwin")
+    with pytest.raises(VmbootError, match="Clone stratum-apps next to stratum-platform"):
+        Publisher(lab).python("stratum-package", STAMP)
 
 
 def _image_handler(listing):
@@ -2322,8 +2357,8 @@ def _layer(call, name):
 
 
 def test_release_orders_start_publish_box_and_create(tmp_path, monkeypatch):
-    copy_tree(tmp_path)
-    _projects(tmp_path)
+    root = _lab_root(tmp_path)
+    _projects(root)
     vagrant_home = tmp_path / "vagrant-home"
     box_dir = vagrant_home / "boxes" / "stratum-VAGRANTSLASH-agent"
     box_dir.mkdir(parents=True)
@@ -2335,7 +2370,7 @@ def test_release_orders_start_publish_box_and_create(tmp_path, monkeypatch):
     installed = "stratum/agent (libvirt, 2026.1128.1)\n"
     runner = FakeRunner(_pipeline_handler({}, states=states, boxes=installed))
     lab = Lab(
-        tmp_path,
+        root,
         runner=runner,
         platform="darwin",
         tailnet=RecordingTailnet(),
@@ -2365,7 +2400,7 @@ def test_release_orders_start_publish_box_and_create(tmp_path, monkeypatch):
         "--provider",
         "libvirt",
     ]
-    assert Path(calls[update]["cwd"]) == tmp_path / "vm" / "machines" / "uat-macbook"
+    assert Path(calls[update]["cwd"]) == root / "vm" / "machines" / "uat-macbook"
     catalog = "https://stratum-registry-macbook.labnet-01.ts.net/boxes/stratum/agent/catalog.json"
     assert (box_dir / "metadata_url").read_text() == catalog
     version = f"0.1.{STAMP}"
@@ -2374,10 +2409,10 @@ def test_release_orders_start_publish_box_and_create(tmp_path, monkeypatch):
         for call in calls
         if call["args"][:2] == ["vagrant", "package"]
     ]
-    assert str(tmp_path / "build" / "boxes" / f"stratum-base-{version}.box") in outputs
-    assert str(tmp_path / "build" / "boxes" / f"stratum-agent-{version}.box") in outputs
+    assert str(root / "build" / "boxes" / f"stratum-base-{version}.box") in outputs
+    assert str(root / "build" / "boxes" / f"stratum-agent-{version}.box") in outputs
     vmboot_args = calls[vmboot_image]["args"]
-    assert calls[vmboot_image]["args"][-1] == str(tmp_path / "vmboot-package")
+    assert calls[vmboot_image]["args"][-1] == str(root / "vmboot-package")
     assert f"PACKAGE_VERSION={version}" in vmboot_args
     assert vmboot_args[vmboot_args.index("-f") + 1].endswith("Dockerfile.registry")
     hello_args = calls[hello]["args"]
@@ -2388,8 +2423,8 @@ def test_release_orders_start_publish_box_and_create(tmp_path, monkeypatch):
 
 
 def test_release_skips_base_boxes_that_are_already_published(tmp_path):
-    copy_tree(tmp_path)
-    _projects(tmp_path)
+    root = _lab_root(tmp_path)
+    _projects(root)
     catalogs = {
         "/srv/stratum-boxes/debian/trixie64/catalog.json": json.dumps(
             {"name": "debian/trixie64", "versions": [{"version": "13.20260519.1"}]}
@@ -2404,7 +2439,7 @@ def test_release_skips_base_boxes_that_are_already_published(tmp_path):
     }
     runner = FakeRunner(_pipeline_handler(catalogs, states=states))
     lab = Lab(
-        tmp_path,
+        root,
         runner=runner,
         platform="darwin",
         tailnet=RecordingTailnet(),
@@ -2423,8 +2458,8 @@ def test_release_skips_base_boxes_that_are_already_published(tmp_path):
 
 
 def test_refresh_orders_start_publish_and_redeploy(tmp_path):
-    copy_tree(tmp_path)
-    _projects(tmp_path)
+    root = _lab_root(tmp_path)
+    _projects(root)
     states = {
         "admin-macbook": "poweroff",
         "registry-macbook": "poweroff",
@@ -2432,7 +2467,7 @@ def test_refresh_orders_start_publish_and_redeploy(tmp_path):
     }
     runner = FakeRunner(_pipeline_handler({}, states=states))
     lab = Lab(
-        tmp_path,
+        root,
         runner=runner,
         platform="darwin",
         tailnet=RecordingTailnet(),
