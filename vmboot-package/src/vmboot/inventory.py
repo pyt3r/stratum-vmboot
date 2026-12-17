@@ -56,9 +56,13 @@ class Host:
     relay: str = ""
 
 
+CLONE_APPS = "Clone stratum-apps next to stratum-platform."
+
+
 @dataclass(frozen=True)
 class PythonPackage:
     name: str
+    path: str
 
 
 @dataclass(frozen=True)
@@ -113,6 +117,15 @@ class Inventory:
         if name not in self.hosts:
             raise VmbootError(f"Unknown host group {name}.")
         return [item for item in self.vms if item.host == name]
+
+    def package_dir(self, root, name):
+        for item in self.python:
+            if item.name == name:
+                return _require_tree(root, item.path, package=True)
+        raise VmbootError(f"Unknown python {name}.")
+
+    def context_dir(self, root, relative):
+        return _require_tree(root, relative, package=False)
 
 
 def load_inventory(path):
@@ -202,7 +215,33 @@ def _load_named(data, key):
 
 
 def _load_python(data):
-    return tuple(PythonPackage(name=raw["name"]) for raw in _load_named(data, "python"))
+    rows = []
+    for raw in _load_named(data, "python"):
+        rows.append(PythonPackage(name=raw["name"], path=raw.get("path") or raw["name"]))
+    return tuple(rows)
+
+
+def _locate(root, relative):
+    root = Path(root)
+    raw = root / relative
+    resolved = raw.resolve()
+    try:
+        resolved.relative_to(root.resolve())
+    except ValueError:
+        return resolved, True
+    return raw, False
+
+
+def _require_tree(root, relative, *, package):
+    path, outside = _locate(root, relative)
+    marker = path / "pyproject.toml" if package else path
+    exists = marker.is_file() if package else path.is_dir()
+    if exists:
+        return path
+    if outside:
+        raise VmbootError(CLONE_APPS)
+    missing = path / "pyproject.toml" if package else path
+    raise VmbootError(f"Missing {missing}.")
 
 
 def _load_images(data):

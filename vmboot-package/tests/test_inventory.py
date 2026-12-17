@@ -17,9 +17,13 @@ def test_vmboot_image_floats_to_latest():
     assert lab.vmboot_image.endswith(":latest")
     assert lab.vmboot_registry_image.endswith("/vmboot:latest")
     assert lab.vmboot_source == "registry"
-    assert [item.name for item in inventory().python] == ["stratum-package", "vmboot-package"]
+    packages = {item.name: item.path for item in inventory().python}
+    assert packages == {
+        "stratum-package": "../stratum-apps/stratum-package",
+        "vmboot-package": "vmboot-package",
+    }
     hello = next(item for item in inventory().images if item.name == "hello")
-    assert (hello.context, hello.package) == ("web/hello", "stratum-package")
+    assert (hello.context, hello.package) == ("../stratum-apps/web/hello", "stratum-package")
     vmboot = next(item for item in inventory().images if item.name == "vmboot")
     assert (vmboot.context, vmboot.package, vmboot.dockerfile) == (
         "vmboot-package",

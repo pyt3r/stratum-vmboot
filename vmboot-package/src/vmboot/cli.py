@@ -175,7 +175,9 @@ def _dispatch(args):
         return sync_guest_stacks(paths, runner, server=args.server, redeploy=args.redeploy)
     if args.command == "stage":
         root = find_root()
-        _dest, version = stage_package(root, args.package, args.stamp or utc_stamp())
+        inventory = load_inventory(root / "vm" / "inventory.toml")
+        source = inventory.package_dir(root, args.package)
+        _dest, version = stage_package(root, args.package, source, args.stamp or utc_stamp())
         print(version)
         return 0
     lab = _lab()
