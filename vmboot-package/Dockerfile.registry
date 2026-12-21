@@ -13,6 +13,7 @@ COPY --from=dockercli /usr/local/libexec/docker/cli-plugins/docker-compose /usr/
 ARG AZURE_INDEX_URL
 ARG PACKAGE_VERSION
 RUN --mount=from=uvbin,source=/uv,target=/bin/uv \
+    --mount=type=secret,id=azure_netrc,target=/root/.netrc,required=false \
     uv pip install --system --no-cache --index-strategy first-index \
       --index-url "${AZURE_INDEX_URL}" \
       --extra-index-url https://pypi.org/simple \

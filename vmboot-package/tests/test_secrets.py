@@ -3,11 +3,11 @@ from pathlib import Path
 from vmboot.envfile import load
 from vmboot.secrets import prepare
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parent / "fixtures"
 
 
 def test_prepare_seeds_missing_files_without_overwriting(tmp_path):
-    template = ROOT / "vm" / "secrets-template"
+    template = ROOT / "secrets-template"
     dest_root = tmp_path / "vm" / "secrets-template"
     for path in template.rglob("*.example"):
         target = dest_root / path.relative_to(template)

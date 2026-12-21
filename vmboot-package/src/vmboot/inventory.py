@@ -56,7 +56,11 @@ class Host:
     relay: str = ""
 
 
-CLONE_APPS = "Clone stratum-apps next to stratum-platform."
+def _clone_sibling(relative):
+    for part in Path(relative).parts:
+        if part not in {".", ".."}:
+            return f"Clone {part} next to stratum-platform."
+    return "Clone the missing sibling next to stratum-platform."
 
 
 @dataclass(frozen=True)
@@ -239,7 +243,7 @@ def _require_tree(root, relative, *, package):
     if exists:
         return path
     if outside:
-        raise VmbootError(CLONE_APPS)
+        raise VmbootError(_clone_sibling(relative))
     missing = path / "pyproject.toml" if package else path
     raise VmbootError(f"Missing {missing}.")
 

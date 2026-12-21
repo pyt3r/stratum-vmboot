@@ -1,0 +1,44 @@
+# Python
+__pycache__/
+*.py[cod]
+*.so
+.Python
+
+# Virtual environments and uv
+.venv/
+.venv*/
+.uv-cache/
+**/.uv-cache/
+
+# Build artifacts
+build/
+dist/
+*.egg-info/
+*.egg
+
+# Test and lint caches
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+.coverage.*
+htmlcov/
+
+# Node
+node_modules/
+**/node_modules/
+
+# Secrets and local overrides
+secrets/
+.env
+.env.*
+!.env.example
+*.local
+
+# Editor and OS
+.idea/
+*.swp
+*.swo
+.DS_Store
+scratch.py
+scratch.ipynb

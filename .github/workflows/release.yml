@@ -1,0 +1,153 @@
+# Publish on every push to master, after CI passes.
+# One UTC stamp, MAJOR.MINOR.YYYYMMDDHHMMSS, is shared by the wheel and the vmboot image in that run.
+# People set MAJOR.MINOR in pyproject.toml with patch 0. scripts/stage.sh replaces the patch
+# on a copy under build/stage and leaves the checkout alone.
+# The vmboot image is pushed as that version and as :latest. It is built from Dockerfile.registry
+# and installs the wheel that was just published to Azure Artifacts.
+# Azure Artifacts keeps a file once it is uploaded. A later release of the same name leaves that file.
+#
+# Repository secret:
+#   AZURE_ARTIFACTS_PAT          Azure DevOps PAT with Packaging Read & write
+# Repository variable:
+#   AZURE_ARTIFACTS_SIMPLE_URL   feed "Connect to feed" pip URL, ending in /simple/
+#
+# Sign in at https://dev.azure.com and create the organization first.
+# A new organization needs an Azure subscription. Steps: raw/stratum/azure-onboarding
+# in the vault. The Azure Portal is only where that subscription comes from.
+#
+# Add another Python package by listing it in the matrix below.
+
+name: Release
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  stamp:
+    needs: ci
+    runs-on: ubuntu-24.04
+    outputs:
+      value: ${{ steps.stamp.outputs.value }}
+    steps:
+      - id: stamp
+        run: echo "value=$(date -u +%Y%m%d%H%M%S)" >> "$GITHUB_OUTPUT"
+
+  publish-python:
+    needs: stamp
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        package:
+          - vmboot-package
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v7
+      - name: Require the feed URL and token
+        env:
+          AZURE_ARTIFACTS_SIMPLE_URL: ${{ vars.AZURE_ARTIFACTS_SIMPLE_URL }}
+          AZURE_ARTIFACTS_PAT: ${{ secrets.AZURE_ARTIFACTS_PAT }}
+        run: |
+          test -n "$AZURE_ARTIFACTS_SIMPLE_URL" || {
+            echo "Set repository variable AZURE_ARTIFACTS_SIMPLE_URL"
+            exit 1
+          }
+          test -n "$AZURE_ARTIFACTS_PAT" || {
+            echo "Set repository secret AZURE_ARTIFACTS_PAT"
+            exit 1
+          }
+          case "${AZURE_ARTIFACTS_SIMPLE_URL%/}" in
+            */simple) ;;
+            *) echo "AZURE_ARTIFACTS_SIMPLE_URL must end in /simple/"; exit 1 ;;
+          esac
+      - name: Build and publish
+        env:
+          AZURE_ARTIFACTS_SIMPLE_URL: ${{ vars.AZURE_ARTIFACTS_SIMPLE_URL }}
+          AZURE_ARTIFACTS_PAT: ${{ secrets.AZURE_ARTIFACTS_PAT }}
+          STAMP: ${{ needs.stamp.outputs.value }}
+        run: |
+          simple="${AZURE_ARTIFACTS_SIMPLE_URL%/}"
+          publish="${simple%/simple}/upload"
+          echo "::add-mask::$AZURE_ARTIFACTS_PAT"
+          scripts/stage.sh "${{ matrix.package }}" "$STAMP"
+          uv build --out-dir "dist/${{ matrix.package }}" "build/stage/${{ matrix.package }}"
+          for file in "dist/${{ matrix.package }}"/*; do
+            set +e
+            output="$(
+              UV_PUBLISH_USERNAME=dummy \
+              UV_PUBLISH_PASSWORD="$AZURE_ARTIFACTS_PAT" \
+              uv publish --publish-url "$publish" "$file" 2>&1
+            )"
+            code=$?
+            set -e
+            printf '%s\n' "$output"
+            if [ "$code" -eq 0 ]; then
+              continue
+            fi
+            if printf '%s\n' "$output" | grep -q 'PackageAlreadyExistsException'; then
+              echo "Already on the feed: ${file##*/}"
+              continue
+            fi
+            exit "$code"
+          done
+
+  publish-vmboot-image:
+    needs: [stamp, publish-python]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v5
+      - name: Netrc for the image build
+        env:
+          AZURE_ARTIFACTS_PAT: ${{ secrets.AZURE_ARTIFACTS_PAT }}
+        run: |
+          echo "::add-mask::$AZURE_ARTIFACTS_PAT"
+          umask 077
+          printf 'machine pkgs.dev.azure.com\nlogin dummy\npassword %s\n' "$AZURE_ARTIFACTS_PAT" \
+            > "$RUNNER_TEMP/azure.netrc"
+      - id: image
+        env:
+          STAMP: ${{ needs.stamp.outputs.value }}
+        run: |
+          repo="$(printf '%s' '${{ github.repository }}' | tr '[:upper:]' '[:lower:]')"
+          version="$(scripts/stage.sh vmboot-package "$STAMP")"
+          echo "name=ghcr.io/${repo}/vmboot" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v7
+        with:
+          context: vmboot-package
+          file: vmboot-package/Dockerfile.registry
+          push: true
+          tags: |
+            ${{ steps.image.outputs.name }}:${{ steps.image.outputs.version }}
+            ${{ steps.image.outputs.name }}:latest
+          labels: |
+            org.opencontainers.image.version=${{ steps.image.outputs.version }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          secret-files: |
+            azure_netrc=${{ runner.temp }}/azure.netrc
+          build-args: |
+            AZURE_INDEX_URL=${{ vars.AZURE_ARTIFACTS_SIMPLE_URL }}
+            PACKAGE_VERSION=${{ steps.image.outputs.version }}
+            IMAGE_VERSION=${{ steps.image.outputs.version }}

@@ -4,7 +4,7 @@ Distribution name `vmboot-package`. Import name `vmboot`. The console script is 
 
 The package is the host and guest side of the Stratum lab. On the machine that owns a VM it wraps Vagrant. Inside a guest it starts Docker Compose and talks to Komodo. The standard library is enough. Nothing in this package is installed from Azure Artifacts.
 
-The guest runs the published image `ghcr.io/pyt3r/stratum-platform/vmboot:latest`.
+The guest runs the published image `ghcr.io/pyt3r/stratum-vmboot/vmboot:latest`.
 
 From the workspace root:
 

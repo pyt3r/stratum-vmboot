@@ -18,7 +18,7 @@ from vmboot.inventory import load_inventory
 from vmboot.render import render_vm_env
 from vmboot.run import Result
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parent / "fixtures"
 
 
 class FakeRunner:
@@ -73,7 +73,7 @@ class FakeTransport:
 
 
 def guest_paths(tmp_path, vm_name):
-    inventory = load_inventory(ROOT / "vm" / "inventory.toml")
+    inventory = load_inventory(ROOT / "inventory.toml")
     paths = GuestPaths(
         work=tmp_path / "work",
         generated=tmp_path / "generated",
@@ -443,7 +443,7 @@ def test_pull_images_prints_the_version_before_and_after(tmp_path, capsys):
 
 def test_pull_images_adds_vmboot_and_logs_in_to_ghcr(tmp_path, monkeypatch):
     monkeypatch.setenv("VMBOOT_SOURCE", "ghcr")
-    monkeypatch.setenv("VMBOOT_IMAGE", "ghcr.io/pyt3r/stratum-platform/vmboot:latest")
+    monkeypatch.setenv("VMBOOT_IMAGE", "ghcr.io/pyt3r/stratum-vmboot/vmboot:latest")
     monkeypatch.setenv("GHCR_DOMAIN", "ghcr.io")
     monkeypatch.setenv("GHCR_USER", "pyt3r")
     paths = _image_guest(tmp_path)
@@ -451,7 +451,7 @@ def test_pull_images_adds_vmboot_and_logs_in_to_ghcr(tmp_path, monkeypatch):
     runner = ImageRunner()
     assert pull_images(paths, runner) == 0
     pulls = [args[-1] for args in runner.calls if args[:2] == ["docker", "pull"]]
-    assert pulls[-1] == "ghcr.io/pyt3r/stratum-platform/vmboot:latest"
+    assert pulls[-1] == "ghcr.io/pyt3r/stratum-vmboot/vmboot:latest"
     logins = [args for args in runner.calls if args[:2] == ["docker", "login"]]
     assert logins and logins[0][2:4] == ["ghcr.io", "-u"]
     assert not any("up" in args for args in runner.calls)
