@@ -16,7 +16,7 @@ from vmboot.errors import VmbootError
 from vmboot.guest.roles import GuestPaths, guest_artifacts
 from vmboot.inventory import load_inventory
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parent / "fixtures"
 OLD = "0.1.20261129214510"
 MID = "0.1.20261207120518"
 NEW = "0.1.20261210141429"
@@ -33,7 +33,7 @@ def test_stamped_versions_ignore_latest_and_count_what_is_newer():
 
 
 def test_table_aligns_columns_and_json_keeps_the_same_fields():
-    inventory = load_inventory(ROOT / "vm" / "inventory.toml")
+    inventory = load_inventory(ROOT / "inventory.toml")
     rows = report_rows(inventory, _registry(), _guests(), vm="dev-macbook")
     text = render_table(rows)
     header, first = text.splitlines()[:2]
@@ -45,7 +45,7 @@ def test_table_aligns_columns_and_json_keeps_the_same_fields():
 
 
 def test_action_rules_for_boxes_images_containers_and_wheels():
-    inventory = load_inventory(ROOT / "vm" / "inventory.toml")
+    inventory = load_inventory(ROOT / "inventory.toml")
     rows = {
         (row.vm, row.kind, row.artifact): row
         for row in report_rows(inventory, _registry(), _guests())
@@ -83,7 +83,7 @@ def test_action_rules_for_boxes_images_containers_and_wheels():
 
 
 def test_gather_matches_digests_and_reports_a_refused_host():
-    inventory = load_inventory(ROOT / "vm" / "inventory.toml")
+    inventory = load_inventory(ROOT / "inventory.toml")
     rows = gather_report(inventory, _fetch, _read, _box_status)
     by_key = {(row.vm, row.kind, row.artifact): row for row in rows}
     image = by_key[("dev-macbook", "image", "vmboot:latest")]
@@ -98,7 +98,7 @@ def test_gather_matches_digests_and_reports_a_refused_host():
 def test_guest_artifacts_fails_when_the_registry_is_down(tmp_path):
     work = tmp_path / "work"
     (work / "vm").mkdir(parents=True)
-    (work / "vm" / "inventory.toml").write_text((ROOT / "vm" / "inventory.toml").read_text())
+    (work / "vm" / "inventory.toml").write_text((ROOT / "inventory.toml").read_text())
     paths = GuestPaths(work=work)
 
     def fetch(path, headers=None):

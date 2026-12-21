@@ -1,0 +1,36 @@
+[project]
+name = "stratum-vmboot"
+version = "0.1.0"
+description = "Stratum vmboot workspace. Shared baseline for every package."
+requires-python = ">=3.12"
+# Shared third-party baseline installed into the root .venv.
+# Package-specific libraries belong in that member's pyproject.toml.
+dependencies = [
+    "pydantic>=2.14.3",
+]
+
+[tool.uv]
+package = false
+default-groups = ["dev"]
+
+[dependency-groups]
+dev = [
+  "pytest>=8",
+  "ruff>=0.8",
+]
+ide = [
+  "jupyter>=1.1.1",
+]
+
+[tool.uv.workspace]
+members = ["vmboot-package"]
+
+[tool.pytest.ini_options]
+testpaths = ["vmboot-package/tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP"]
