@@ -42,6 +42,7 @@ def render_actions(inventory):
                     _run_row(f"vmboot-{verb}-{vm.name}", admin.hostname, _host_command(vm, verb))
                 )
         rows.append(_wait_row(f"vmboot-wait-{vm.name}", vm.hostname))
+        rows.append(_running_row(f"vmboot-running-{vm.name}", vm.hostname))
         if vm.host != admin.host:
             rows.append(
                 _run_row(
@@ -73,7 +74,7 @@ def actions_text(inventory):
 
 
 def render_scripts():
-    return {"run": _run_script(), "wait": _wait_script()}
+    return {"run": _run_script(), "wait": _wait_script(), "running": _running_script()}
 
 
 def _run_script():
@@ -116,6 +117,17 @@ def _wait_script():
     return "\n".join(lines) + "\n"
 
 
+def _running_script():
+    lines = [
+        "const server = ARGS.server;",
+        'const state = await komodo.read("GetServerState", { server });',
+        "if (state.status !== Types.ServerState.Ok) {",
+        "  throw new Error(`${server} is not running`);",
+        "}",
+    ]
+    return "\n".join(lines) + "\n"
+
+
 def _host_command(vm, verb):
     return f"vmboot guest relay {vm.host} {verb} {vm.name}"
 
@@ -138,6 +150,18 @@ def render_procedures(inventory):
         for verb, waits in RELEASE_VERBS:
             if waits:
                 rows.append(_followup(admin, vm, verb))
+    for vm in inventory.vms:
+        if vm.name == inventory.lab.core_vm:
+            continue
+        rows.append(
+            {
+                "name": f"vmboot-delete-vm-{vm.name}",
+                "stages": [
+                    _stage("running", [f"vmboot-running-{vm.name}"]),
+                    _stage("delete", [f"vmboot-delete-{vm.name}"]),
+                ],
+            }
+        )
     for vm in inventory.vms:
         report = f"vmboot-artifacts-{vm.name}"
         rows.append(
@@ -242,3 +266,7 @@ def _run_row(name, server, command):
 
 def _wait_row(name, server):
     return {"name": name, "script": "wait", "arguments": _arguments(server)}
+
+
+def _running_row(name, server):
+    return {"name": name, "script": "running", "arguments": _arguments(server)}
