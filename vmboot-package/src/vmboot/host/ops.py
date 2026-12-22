@@ -49,8 +49,8 @@ IMAGE_SCRIPT = (
     'if [ "$VMBOOT_SOURCE" = mount ]; then '
     'docker build -t "$VMBOOT_IMAGE" /opt/vmboot-src; '
     "else "
-    'if [ "$VMBOOT_SOURCE" = ghcr ] && [ -s /opt/stratum-ghcr-pat ]; then '
-    "tr -d '[:space:]' < /opt/stratum-ghcr-pat | "
+    'if [ "$VMBOOT_SOURCE" = ghcr ] && [ -s /opt/stratum-ghcr-token ]; then '
+    "tr -d '[:space:]' < /opt/stratum-ghcr-token | "
     'docker login "$GHCR_DOMAIN" -u "$GHCR_USER" --password-stdin >/dev/null; '
     "fi; "
     'docker pull "$VMBOOT_IMAGE"; '
@@ -626,13 +626,13 @@ class Lab:
         source, _image = self.inventory.lab.vmboot_for(vm)
         if source != "ghcr":
             return
-        pat = self.root / "secrets" / "ghcr-pat"
+        pat = self.root / "secrets" / "ghcr-token"
         if not pat.is_file():
             return
-        vg.upload(pat, "/tmp/stratum-ghcr-pat")
+        vg.upload(pat, "/tmp/stratum-ghcr-token")
         result = vg.ssh(
-            "sudo install -m 600 -o root -g root /tmp/stratum-ghcr-pat /opt/stratum-ghcr-pat "
-            "&& sudo rm -f /tmp/stratum-ghcr-pat"
+            "sudo install -m 600 -o root -g root /tmp/stratum-ghcr-token /opt/stratum-ghcr-token "
+            "&& sudo rm -f /tmp/stratum-ghcr-token"
         )
         if result.code != 0:
             raise VmbootError(f"Could not install the GHCR token on {vm.name}.")

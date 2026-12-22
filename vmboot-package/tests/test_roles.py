@@ -19,6 +19,8 @@ from vmboot.render import render_vm_env
 from vmboot.run import Result
 
 ROOT = Path(__file__).resolve().parent / "fixtures"
+FIXTURE = load_inventory(ROOT / "inventory.toml")
+REGISTRY_HOST = FIXTURE.lab.registry_host
 
 
 class FakeRunner:
@@ -78,7 +80,7 @@ def guest_paths(tmp_path, vm_name):
         work=tmp_path / "work",
         generated=tmp_path / "generated",
         secrets=tmp_path / "secrets",
-        ghcr_pat=tmp_path / "ghcr-pat",
+        ghcr_token=tmp_path / "ghcr-token",
         komodo=tmp_path / "komodo",
         stage_key=tmp_path / "stage",
         return_key=tmp_path / "return",
@@ -103,7 +105,7 @@ def test_admin_update_mints_a_key_and_starts_the_hub(tmp_path):
     hello = stacks / "hello"
     hello.mkdir()
     (hello / "compose.yaml").write_text("name: hello\n")
-    paths.ghcr_pat.write_text("token\n")
+    paths.ghcr_token.write_text("token\n")
     runner = FakeRunner()
     transport = FakeTransport()
     assert update_guest(paths, runner, transport=transport, attempts=1) == 0
@@ -117,9 +119,9 @@ def test_admin_update_mints_a_key_and_starts_the_hub(tmp_path):
     assert "KOMODO_ONBOARDING_KEY=priv" in (paths.secrets / "komodo.env").read_text()
     written = (paths.komodo / "stacks" / "hello" / ".env").read_text()
     assert written == (
-        "STRATUM_REGISTRY=stratum-registry-macbook.labnet-01.ts.net\n"
-        "STRATUM_IMAGE_HELLO=stratum-registry-macbook.labnet-01.ts.net/stratum-platform/hello:latest\n"
-        "STRATUM_IMAGE_VMBOOT=stratum-registry-macbook.labnet-01.ts.net/stratum-platform/vmboot:latest\n"
+        f"STRATUM_REGISTRY={REGISTRY_HOST}\n"
+        f"STRATUM_IMAGE_HELLO={REGISTRY_HOST}/stratum-platform/hello:latest\n"
+        f"STRATUM_IMAGE_VMBOOT={REGISTRY_HOST}/stratum-platform/vmboot:latest\n"
     )
     assert any(url.endswith("/write/CreateOnboardingKey") for url in transport.urls)
     assert any("ImageRegistry" in url for url in transport.urls)
@@ -287,17 +289,17 @@ def test_install_stack_files_writes_registry_env(tmp_path):
     names = install_stack_files(
         work,
         tmp_path / "komodo",
-        {"STRATUM_REGISTRY": "stratum-registry-macbook.labnet-01.ts.net"},
+        {"STRATUM_REGISTRY": REGISTRY_HOST},
     )
     assert names == ["hello"]
     env = tmp_path / "komodo" / "stacks" / "hello" / ".env"
-    assert env.read_text() == "STRATUM_REGISTRY=stratum-registry-macbook.labnet-01.ts.net\n"
+    assert env.read_text() == f"STRATUM_REGISTRY={REGISTRY_HOST}\n"
     assert (tmp_path / "komodo" / "stacks" / "hello" / "compose.yaml").is_file()
     names = install_stack_files(
         work,
         tmp_path / "komodo-images",
         {
-            "STRATUM_REGISTRY": "stratum-registry-macbook.labnet-01.ts.net",
+            "STRATUM_REGISTRY": REGISTRY_HOST,
             "STRATUM_IMAGE_HELLO": "ghcr.io/pyt3r/stratum-apps/hello:latest",
         },
     )
@@ -312,12 +314,12 @@ def test_pull_images_expands_the_registry(tmp_path):
     _pull_images(
         runner,
         tmp_path,
-        {"STRATUM_REGISTRY": "stratum-registry-macbook.labnet-01.ts.net"},
+        {"STRATUM_REGISTRY": REGISTRY_HOST},
     )
     assert runner.calls[0]["args"] == [
         "docker",
         "pull",
-        "stratum-registry-macbook.labnet-01.ts.net/stratum-platform/hello:latest",
+        f"{REGISTRY_HOST}/stratum-platform/hello:latest",
     ]
 
 
@@ -462,7 +464,7 @@ def test_pull_images_adds_vmboot_and_logs_in_to_ghcr(tmp_path, monkeypatch):
     monkeypatch.setenv("GHCR_DOMAIN", "ghcr.io")
     monkeypatch.setenv("GHCR_USER", "pyt3r")
     paths = _image_guest(tmp_path)
-    paths.ghcr_pat.write_text("token\n")
+    paths.ghcr_token.write_text("token\n")
     runner = ImageRunner()
     assert pull_images(paths, runner) == 0
     pulls = [args[-1] for args in runner.calls if args[:2] == ["docker", "pull"]]
@@ -657,7 +659,7 @@ def test_admin_update_logs_in_before_the_overlay_pull(tmp_path, monkeypatch):
         paths.generated.joinpath("vm.env").read_text()
         + "STRATUM_IMAGE_HELLO=ghcr.io/pyt3r/stratum-apps/hello:latest\n"
     )
-    paths.ghcr_pat.write_text("token\n")
+    paths.ghcr_token.write_text("token\n")
     runner = FakeRunner()
     transport = FakeTransport()
     assert update_guest(paths, runner, transport=transport, attempts=1) == 0
