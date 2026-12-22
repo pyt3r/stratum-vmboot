@@ -85,6 +85,10 @@ def render_tasks(inventory):
             ["host", "box", "package", "agent"],
             _presentation(),
         ),
+        _sequence(
+            "Package & Push Box - base then agent",
+            ["Package & Push Box - base", "Package & Push Box - agent"],
+        ),
         _task(
             "Package & Push Python (all)",
             ["host", "publish", "python"],
