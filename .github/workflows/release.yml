@@ -7,13 +7,9 @@
 # Azure Artifacts keeps a file once it is uploaded. A later release of the same name leaves that file.
 #
 # Repository secret:
-#   AZURE_ARTIFACTS_PAT          Azure DevOps PAT with Packaging Read & write
+#   AZURE_ARTIFACTS_TOKEN        Azure DevOps packaging token with read and write
 # Repository variable:
-#   AZURE_ARTIFACTS_SIMPLE_URL   feed "Connect to feed" pip URL, ending in /simple/
-#
-# Sign in at https://dev.azure.com and create the organization first.
-# A new organization needs an Azure subscription. Steps: raw/stratum/azure-onboarding
-# in the vault. The Azure Portal is only where that subscription comes from.
+#   AZURE_ARTIFACTS_SIMPLE_URL   feed pip URL, ending in /simple/
 #
 # Add another Python package by listing it in the matrix below.
 
@@ -60,14 +56,14 @@ jobs:
       - name: Require the feed URL and token
         env:
           AZURE_ARTIFACTS_SIMPLE_URL: ${{ vars.AZURE_ARTIFACTS_SIMPLE_URL }}
-          AZURE_ARTIFACTS_PAT: ${{ secrets.AZURE_ARTIFACTS_PAT }}
+          AZURE_ARTIFACTS_TOKEN: ${{ secrets.AZURE_ARTIFACTS_TOKEN }}
         run: |
           test -n "$AZURE_ARTIFACTS_SIMPLE_URL" || {
             echo "Set repository variable AZURE_ARTIFACTS_SIMPLE_URL"
             exit 1
           }
-          test -n "$AZURE_ARTIFACTS_PAT" || {
-            echo "Set repository secret AZURE_ARTIFACTS_PAT"
+          test -n "$AZURE_ARTIFACTS_TOKEN" || {
+            echo "Set repository secret AZURE_ARTIFACTS_TOKEN"
             exit 1
           }
           case "${AZURE_ARTIFACTS_SIMPLE_URL%/}" in
@@ -77,19 +73,19 @@ jobs:
       - name: Build and publish
         env:
           AZURE_ARTIFACTS_SIMPLE_URL: ${{ vars.AZURE_ARTIFACTS_SIMPLE_URL }}
-          AZURE_ARTIFACTS_PAT: ${{ secrets.AZURE_ARTIFACTS_PAT }}
+          AZURE_ARTIFACTS_TOKEN: ${{ secrets.AZURE_ARTIFACTS_TOKEN }}
           STAMP: ${{ needs.stamp.outputs.value }}
         run: |
           simple="${AZURE_ARTIFACTS_SIMPLE_URL%/}"
           publish="${simple%/simple}/upload"
-          echo "::add-mask::$AZURE_ARTIFACTS_PAT"
+          echo "::add-mask::$AZURE_ARTIFACTS_TOKEN"
           scripts/stage.sh "${{ matrix.package }}" "$STAMP"
           uv build --out-dir "dist/${{ matrix.package }}" "build/stage/${{ matrix.package }}"
           for file in "dist/${{ matrix.package }}"/*; do
             set +e
             output="$(
               UV_PUBLISH_USERNAME=dummy \
-              UV_PUBLISH_PASSWORD="$AZURE_ARTIFACTS_PAT" \
+              UV_PUBLISH_PASSWORD="$AZURE_ARTIFACTS_TOKEN" \
               uv publish --publish-url "$publish" "$file" 2>&1
             )"
             code=$?
@@ -115,11 +111,11 @@ jobs:
       - uses: actions/checkout@v5
       - name: Netrc for the image build
         env:
-          AZURE_ARTIFACTS_PAT: ${{ secrets.AZURE_ARTIFACTS_PAT }}
+          AZURE_ARTIFACTS_TOKEN: ${{ secrets.AZURE_ARTIFACTS_TOKEN }}
         run: |
-          echo "::add-mask::$AZURE_ARTIFACTS_PAT"
+          echo "::add-mask::$AZURE_ARTIFACTS_TOKEN"
           umask 077
-          printf 'machine pkgs.dev.azure.com\nlogin dummy\npassword %s\n' "$AZURE_ARTIFACTS_PAT" \
+          printf 'machine pkgs.dev.azure.com\nlogin dummy\npassword %s\n' "$AZURE_ARTIFACTS_TOKEN" \
             > "$RUNNER_TEMP/azure.netrc"
       - id: image
         env:

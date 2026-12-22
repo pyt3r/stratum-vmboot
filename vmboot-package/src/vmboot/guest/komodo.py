@@ -260,8 +260,8 @@ class KomodoClient:
         return key
 
     def ensure_registry(self, jwt, token):
-        if not token or token == "replace-with-github-pat":
-            print("secrets/ghcr-pat is empty, so the Komodo GHCR provider was not configured.")
+        if not token or token == "replace-with-github-token":
+            print("secrets/ghcr-token is empty, so the Komodo GHCR provider was not configured.")
             return
         if not jwt:
             print(

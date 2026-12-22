@@ -32,7 +32,7 @@ class GuestPaths:
     work: Path = Path("/work/stratum-platform")
     generated: Path = Path("/opt/stratum-generated")
     secrets: Path = Path("/opt/stratum-secrets")
-    ghcr_pat: Path = Path("/opt/stratum-ghcr-pat")
+    ghcr_token: Path = Path("/opt/stratum-ghcr-token")
     komodo: Path = Path("/etc/komodo")
     stage_key: Path = Path("/run/komodo-onboarding-key")
     return_key: Path = Path("/run/komodo-onboarding-key.return")
@@ -77,8 +77,8 @@ def _ghcr_login(runner, domain, user, pat_file):
         print(f"Missing {path}, so the guest did not log in to GHCR.")
         return ""
     token = "".join(path.read_text().split())
-    if not token or token == "replace-with-github-pat":
-        print("secrets/ghcr-pat is empty, so the guest did not log in to GHCR.")
+    if not token or token == "replace-with-github-token":
+        print("secrets/ghcr-token is empty, so the guest did not log in to GHCR.")
         return ""
     _chmod(path)
     result = runner.run(
@@ -231,8 +231,8 @@ def _admin_hub(paths, runner, vm_env, names, stack, transport, sleep, attempts):
     if key:
         _publish_key(paths, key)
     token = ""
-    if paths.ghcr_pat.is_file():
-        token = "".join(paths.ghcr_pat.read_text().split())
+    if paths.ghcr_token.is_file():
+        token = "".join(paths.ghcr_token.read_text().split())
     client.ensure_registry(jwt, token)
     client.ensure_stacks(jwt, names, _guests(vm_env), "/etc/komodo/stacks")
     _ensure_actions(client, jwt, paths)
@@ -391,7 +391,7 @@ def _login_for_pull(paths, runner):
         return
     domain = os.environ.get("GHCR_DOMAIN", "ghcr.io")
     user = os.environ.get("GHCR_USER", "pyt3r")
-    _ghcr_login(runner, domain, user, paths.ghcr_pat)
+    _ghcr_login(runner, domain, user, paths.ghcr_token)
 
 
 def _collect_images(paths, runner):

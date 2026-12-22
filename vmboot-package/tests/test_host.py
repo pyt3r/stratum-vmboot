@@ -31,6 +31,10 @@ from vmboot.run import Result
 
 ROOT = Path(__file__).resolve().parent / "fixtures"
 STAMP = "20261128130512"
+FIXTURE = load_inventory(ROOT / "inventory.toml")
+REGISTRY_HOST = FIXTURE.lab.registry_host
+REGISTRY_URL = FIXTURE.lab.registry_url
+TAILNET = FIXTURE.lab.tailnet
 
 
 def _argv(call):
@@ -595,10 +599,7 @@ def test_package_base_stamps_the_catalog_and_drops_old_versions(tmp_path):
     assert provider["architecture"] == "amd64"
     assert provider["checksum_type"] == "sha256"
     assert provider["checksum"] == hashlib.sha256(b"boxed").hexdigest()
-    assert provider["url"] == (
-        "https://stratum-registry-macbook.labnet-01.ts.net"
-        f"/boxes/stratum/base/{version}/libvirt.box"
-    )
+    assert provider["url"] == f"{REGISTRY_URL}/boxes/stratum/base/{version}/libvirt.box"
     assert written["description"] == "Parent: debian/trixie64 13.20260519.1"
     destroys = [call for call in runner.calls if call["args"][:2] == ["vagrant", "destroy"]]
     assert len(destroys) == 2
@@ -907,7 +908,7 @@ def test_delete_removes_a_tailscale_node_when_the_guest_is_gone(tmp_path):
     runner = FakeRunner(lambda args, _input, _cwd: status("not_created"))
     lab = Lab(tmp_path, runner=runner, platform="darwin", tailnet=tailnet)
     assert lab.delete("uat-macbook") == 0
-    assert tailnet.calls == [{"vm": "uat-macbook", "tailnet": "labnet-01", "drop_connected": True}]
+    assert tailnet.calls == [{"vm": "uat-macbook", "tailnet": TAILNET, "drop_connected": True}]
     assert not [call for call in runner.calls if call["args"][:2] == ["vagrant", "destroy"]]
 
 
@@ -961,7 +962,7 @@ def test_create_replaces_an_existing_guest_before_it_joins(tmp_path):
     lab = Lab(tmp_path, runner=runner, platform="darwin", tailnet=tailnet)
     assert lab.create("uat-macbook") == 0
     assert order == ["destroy", ("tailnet", True), "up", "bootstrap", "vmboot", ("tailnet", False)]
-    assert tailnet.calls[0]["tailnet"] == "labnet-01"
+    assert tailnet.calls[0]["tailnet"] == TAILNET
     sync = [call for call in runner.calls if "sync-stacks" in _argv(call)]
     assert len(sync) == 1
     assert "--server stratum-uat-macbook" in _argv(sync[0])
@@ -1010,7 +1011,7 @@ def test_create_updates_an_installed_unpinned_stratum_box_before_up(tmp_path, mo
         "libvirt",
     ]
     assert Path(runner.calls[update]["cwd"]) == tmp_path / "vm" / "machines" / "uat-macbook"
-    catalog = "https://stratum-registry-macbook.labnet-01.ts.net/boxes/stratum/agent/catalog.json"
+    catalog = f"{REGISTRY_URL}/boxes/stratum/agent/catalog.json"
     assert (box_dir / "metadata_url").read_text() == catalog
 
 
@@ -1110,7 +1111,7 @@ def test_update_reclaims_the_hostname_and_syncs_that_server(tmp_path):
     runner = FakeRunner(handler)
     lab = Lab(tmp_path, runner=runner, platform="darwin", tailnet=tailnet)
     assert lab.update("dev-macbook") == 0
-    assert tailnet.calls == [{"vm": "dev-macbook", "tailnet": "labnet-01", "drop_connected": False}]
+    assert tailnet.calls == [{"vm": "dev-macbook", "tailnet": TAILNET, "drop_connected": False}]
     assert not [call for call in runner.calls if call["args"][:2] == ["vagrant", "destroy"]]
     sync = [call for call in runner.calls if "sync-stacks" in _argv(call)]
     assert len(sync) == 1
@@ -1118,7 +1119,7 @@ def test_update_reclaims_the_hostname_and_syncs_that_server(tmp_path):
 
 
 def _write_pat(tmp_path):
-    path = tmp_path / "secrets" / "ghcr-pat"
+    path = tmp_path / "secrets" / "ghcr-token"
     path.parent.mkdir(parents=True)
     path.write_text("token\n")
     return path
@@ -1152,10 +1153,10 @@ def test_update_uploads_the_ghcr_token_for_a_ghcr_guest(tmp_path):
     assert Lab(tmp_path, runner=runner, platform="darwin").update("registry-macbook") == 0
     uploads = [call for call in runner.calls if call["args"][:2] == ["vagrant", "upload"]]
     assert len(uploads) == 1
-    assert uploads[0]["args"][2:] == [str(pat), "/tmp/stratum-ghcr-pat"]
+    assert uploads[0]["args"][2:] == [str(pat), "/tmp/stratum-ghcr-token"]
     ssh = [call["args"][3] for call in runner.calls if call["args"][:3] == ["vagrant", "ssh", "-c"]]
     assert ssh[0].startswith("sudo install -m 600")
-    assert "/opt/stratum-ghcr-pat" in ssh[0]
+    assert "/opt/stratum-ghcr-token" in ssh[0]
 
 
 def test_update_does_not_upload_the_ghcr_token_to_admin(tmp_path):
@@ -1196,7 +1197,7 @@ def test_inventory_parses_image_source_and_image_ref(tmp_path):
     assert inventory.lab.image_source == "registry"
     assert hello.ghcr == "ghcr.io/pyt3r/stratum-apps/hello"
     assert inventory.lab.image_ref(hello) == (
-        "stratum-registry-macbook.labnet-01.ts.net/stratum-platform/hello:latest"
+        f"{REGISTRY_HOST}/stratum-platform/hello:latest"
     )
     copy_tree(tmp_path)
     _switch_to_ghcr(tmp_path)
@@ -1229,11 +1230,11 @@ def test_update_uploads_the_ghcr_token_to_admin_and_dev_in_ghcr_mode(tmp_path):
     lab = Lab(tmp_path, runner=runner, platform="darwin")
     assert lab.update("admin-macbook") == 0
     admin_uploads = [call for call in runner.calls if call["args"][:2] == ["vagrant", "upload"]]
-    assert admin_uploads and admin_uploads[0]["args"][2:] == [str(pat), "/tmp/stratum-ghcr-pat"]
+    assert admin_uploads and admin_uploads[0]["args"][2:] == [str(pat), "/tmp/stratum-ghcr-token"]
     runner.calls.clear()
     assert lab.update("dev-macbook") == 0
     dev_uploads = [call for call in runner.calls if call["args"][:2] == ["vagrant", "upload"]]
-    assert dev_uploads and dev_uploads[0]["args"][2:] == [str(pat), "/tmp/stratum-ghcr-pat"]
+    assert dev_uploads and dev_uploads[0]["args"][2:] == [str(pat), "/tmp/stratum-ghcr-token"]
 
 
 def test_update_containers_does_not_prepare_the_image_on_the_host(tmp_path):
@@ -1631,7 +1632,7 @@ def _secret(tmp_path, text):
 
 def _uat_devices():
     hostname = "stratum-uat-macbook"
-    tailnet = "labnet-01"
+    tailnet = TAILNET
     return [
         {
             "id": "offline",
@@ -1676,7 +1677,7 @@ def test_cleanup_deletes_offline_matches_and_renames_a_suffix(tmp_path):
     _secret(tmp_path, "TS_CLIENTID=override-id\nTS_AUTHKEY=tskey-client-k123-secret\n")
     api = FakeTailscale(_uat_devices())
     vm = load_inventory(tmp_path / "vm" / "inventory.toml").vm("uat-macbook")
-    Tailnet(opener=api).cleanup(tmp_path, vm, "labnet-01")
+    Tailnet(opener=api).cleanup(tmp_path, vm, TAILNET)
     token = _tailnet_calls(api, suffix="/oauth/token")[0][1]
     fields = parse_qs(token)
     assert fields["client_id"] == ["override-id"]
@@ -1696,7 +1697,7 @@ def test_cleanup_drops_a_connected_node_before_create(tmp_path):
     _secret(tmp_path, "TS_AUTHKEY=tskey-client-k123-secret\n")
     api = FakeTailscale(_uat_devices())
     vm = load_inventory(tmp_path / "vm" / "inventory.toml").vm("uat-macbook")
-    Tailnet(opener=api).cleanup(tmp_path, vm, "labnet-01", drop_connected=True)
+    Tailnet(opener=api).cleanup(tmp_path, vm, TAILNET, drop_connected=True)
     deleted = [url.rsplit("/", 1)[-1] for url, _body in _tailnet_calls(api, method="DELETE")]
     assert deleted == ["offline", "numbered", "suffix"]
     assert _tailnet_calls(api, suffix="/name") == []
@@ -1712,7 +1713,7 @@ def test_cleanup_api_error_does_not_raise(tmp_path):
     def explode(_request):
         raise urllib.error.URLError("down")
 
-    Tailnet(opener=explode).cleanup(tmp_path, vm, "labnet-01", drop_connected=True)
+    Tailnet(opener=explode).cleanup(tmp_path, vm, TAILNET, drop_connected=True)
 
 
 def _write_root(root, version="0.1.0"):
@@ -1922,7 +1923,7 @@ def test_publish_vmboot_installs_the_newest_published_wheel(tmp_path, capsys):
     assert Publisher(lab).image("vmboot", STAMP) == 0
     build = next(call for call in runner.calls if call["args"][:2] == ["docker", "build"])
     assert build["args"][build["args"].index("--platform") + 1] == "linux/amd64"
-    host = "stratum-registry-macbook.labnet-01.ts.net"
+    host = REGISTRY_HOST
     tag = f"{host}/stratum-platform/vmboot:{version}"
     latest = f"{host}/stratum-platform/vmboot:latest"
     assert build["args"][build["args"].index("-t") + 1] == tag
@@ -1975,7 +1976,7 @@ def test_publish_hello_installs_the_newest_published_wheel(tmp_path, capsys):
     assert f"PACKAGE_VERSION={version}" not in build["args"]
     assert f"AZURE_INDEX_URL={lab.inventory.lab.pypi_url}" in build["args"]
     assert f"Using stratum-package {wheel}." in capsys.readouterr().out
-    host = "stratum-registry-macbook.labnet-01.ts.net"
+    host = REGISTRY_HOST
     pushes = [call["args"][2] for call in runner.calls if call["args"][:2] == ["docker", "push"]]
     assert pushes == [
         f"{host}/stratum-platform/hello:{version}",
@@ -2175,7 +2176,7 @@ def test_release_orders_start_publish_box_and_create(tmp_path, monkeypatch):
     box_dir = vagrant_home / "boxes" / "stratum-VAGRANTSLASH-agent"
     box_dir.mkdir(parents=True)
     (box_dir / "metadata_url").write_text(
-        "https://stratum-registry-macbook.labnet-01.ts.net/stratum/agent/catalog.json"
+        f"{REGISTRY_URL}/stratum/agent/catalog.json"
     )
     monkeypatch.setenv("VAGRANT_HOME", str(vagrant_home))
     states = {"admin-macbook": "poweroff", "registry-macbook": "poweroff"}
@@ -2213,7 +2214,7 @@ def test_release_orders_start_publish_box_and_create(tmp_path, monkeypatch):
         "libvirt",
     ]
     assert Path(calls[update]["cwd"]) == root / "vm" / "machines" / "uat-macbook"
-    catalog = "https://stratum-registry-macbook.labnet-01.ts.net/boxes/stratum/agent/catalog.json"
+    catalog = f"{REGISTRY_URL}/boxes/stratum/agent/catalog.json"
     assert (box_dir / "metadata_url").read_text() == catalog
     version = f"0.1.{STAMP}"
     outputs = [
@@ -2229,7 +2230,7 @@ def test_release_orders_start_publish_box_and_create(tmp_path, monkeypatch):
     assert vmboot_args[vmboot_args.index("-f") + 1].endswith("Dockerfile.registry")
     hello_args = calls[hello]["args"]
     assert f"PACKAGE_VERSION={version}" in hello_args
-    assert "AZURE_INDEX_URL=https://stratum-registry-macbook.labnet-01.ts.net/pypi/simple/" in (
+    assert f"AZURE_INDEX_URL={FIXTURE.lab.pypi_url}" in (
         hello_args
     )
 
@@ -2313,7 +2314,7 @@ def test_release_and_refresh_skip_publish_in_ghcr_mode(tmp_path, monkeypatch):
     box_dir = vagrant_home / "boxes" / "stratum-VAGRANTSLASH-agent"
     box_dir.mkdir(parents=True)
     (box_dir / "metadata_url").write_text(
-        "https://stratum-registry-macbook.labnet-01.ts.net/stratum/agent/catalog.json"
+        f"{REGISTRY_URL}/stratum/agent/catalog.json"
     )
     monkeypatch.setenv("VAGRANT_HOME", str(vagrant_home))
     catalogs = {
@@ -2481,5 +2482,5 @@ def test_cleanup_without_a_client_secret_does_not_call_the_api(tmp_path):
     copy_tree(tmp_path)
     called = []
     vm = load_inventory(tmp_path / "vm" / "inventory.toml").vm("uat-macbook")
-    Tailnet(opener=lambda request: called.append(request)).cleanup(tmp_path, vm, "labnet-01")
+    Tailnet(opener=lambda request: called.append(request)).cleanup(tmp_path, vm, TAILNET)
     assert called == []
