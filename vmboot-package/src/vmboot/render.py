@@ -15,6 +15,9 @@ def render_vm_env(inventory, vm):
         "TS_TAILNET": tailnet,
         "STRATUM_REGISTRY": inventory.lab.registry_host,
     }
+    for image in inventory.images:
+        key = "STRATUM_IMAGE_" + image.name.upper().replace("-", "_")
+        values[key] = inventory.lab.image_ref(image)
     if vm.role == "admin":
         others = [item for item in inventory.vms if item.role != "admin"]
         stack_servers = [item for item in others if item.role != "registry"]

@@ -32,6 +32,10 @@ def listed_stacks(work):
 
 def install_stack_files(work, komodo_root, vm_env):
     registry = vm_env.get("STRATUM_REGISTRY", "")
+    env_lines = [f"STRATUM_REGISTRY={registry}"]
+    for key in sorted(item for item in vm_env if item.startswith("STRATUM_IMAGE_")):
+        env_lines.append(f"{key}={vm_env[key]}")
+    env_text = "\n".join(env_lines) + "\n"
     names = []
     for name, relative in listed_stacks(work):
         src = Path(work) / relative
@@ -41,7 +45,7 @@ def install_stack_files(work, komodo_root, vm_env):
             print(f"Missing {src}, so that stack was not copied.")
             continue
         shutil.copyfile(src, dest / "compose.yaml")
-        (dest / ".env").write_text(f"STRATUM_REGISTRY={registry}\n")
+        (dest / ".env").write_text(env_text)
         if name not in names:
             names.append(name)
     return names

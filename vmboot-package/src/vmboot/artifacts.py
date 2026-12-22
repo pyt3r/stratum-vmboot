@@ -198,6 +198,11 @@ def _image_rows(inventory, registry, vm, guest):
         if name == "vmboot" and source == "ghcr":
             continue
         seen.add(name)
+        if inventory.lab.image_source == "ghcr":
+            rows.append(
+                ReportRow(vm.name, "image", f"{name}:latest", "ghcr, not compared", "-", "-", "-")
+            )
+            continue
         rows.append(_tracked_row(inventory, registry, vm, guest, name, "image", f"{name}:latest"))
     return rows
 
@@ -228,11 +233,16 @@ def _tracked_row(inventory, registry, vm, guest, name, kind, artifact):
 
 def _container_rows(inventory, registry, vm, guest):
     rows = []
+    ghcr_images = inventory.lab.image_source == "ghcr"
     for container in guest.get("containers") or []:
         name = container.get("image") or ""
         info = (registry.get("images") or {}).get(name) or {}
         version = container.get("version") or ""
-        if version:
+        if ghcr_images and name:
+            current = "ghcr, not compared"
+            latest = "-"
+            behind = "-"
+        elif version:
             behind, latest = behind_text(version, info.get("tags") or [])
             current = version
             latest = latest or "-"
@@ -266,6 +276,8 @@ def _container_rows(inventory, registry, vm, guest):
 
 
 def _refresh_rows(inventory, registry, vm_name):
+    if inventory.lab.image_source == "ghcr":
+        return []
     if vm_name not in release_names(inventory):
         return []
     return [
@@ -280,6 +292,8 @@ def _refresh_rows(inventory, registry, vm_name):
 
 
 def _publish_rows(inventory, registry):
+    if inventory.lab.image_source == "ghcr":
+        return []
     return [
         _wheel_row(registry, "-", "vmboot", "vmboot-package", "Package & Push Images (all)"),
     ]
@@ -705,15 +719,20 @@ def _vm_state(raw):
 def _image_name(reference, inventory):
     key = _ref_key(reference)
     for image in inventory.images:
-        marker = f"stratum-platform/{image.name}"
+        markers = [f"stratum-platform/{image.name}"]
+        if image.ghcr:
+            markers.append(_ref_key(image.ghcr))
         if key == image.name or key.startswith(image.name + ":"):
             return image.name
-        index = key.find(marker)
-        if index < 0:
-            continue
-        end = index + len(marker)
-        if end == len(key) or key[end] in ":/":
-            return image.name
+        for marker in markers:
+            if not marker:
+                continue
+            index = key.find(marker)
+            if index < 0:
+                continue
+            end = index + len(marker)
+            if end == len(key) or key[end] in ":/":
+                return image.name
     return ""
 
 
