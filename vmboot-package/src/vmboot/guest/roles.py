@@ -230,6 +230,10 @@ def _admin_hub(paths, runner, vm_env, names, stack, transport, sleep, attempts):
     key = client.create_onboarding_key(jwt, komodo_env.get("KOMODO_ONBOARDING_KEY", ""))
     if key:
         _publish_key(paths, key)
+    token = ""
+    if paths.ghcr_pat.is_file():
+        token = "".join(paths.ghcr_pat.read_text().split())
+    client.ensure_registry(jwt, token)
     client.ensure_stacks(jwt, names, _guests(vm_env), "/etc/komodo/stacks")
     _ensure_actions(client, jwt, paths)
 
@@ -243,6 +247,7 @@ def update_guest(paths, runner, *, expect_vm="", transport=None, sleep=None, att
     image = os.environ.get("VMBOOT_IMAGE", "")
     extra = {"TS_AUTHKEY": auth, "PERIPHERY_ONBOARDING_KEY": ""}
     if role == "admin":
+        _login_for_pull(paths, runner)
         _pull_images(runner, paths.work, vm_env)
     else:
         runner.run(["docker", "logout", domain])
@@ -366,8 +371,23 @@ def _relay_env_key(host_name):
     return "RELAY_SSH_" + host_name.upper().replace("-", "_")
 
 
+def _guest_pulls_ghcr(paths):
+    if os.environ.get("VMBOOT_SOURCE", "") == "ghcr":
+        return True
+    vm_env_path = paths.generated / "vm.env"
+    if not vm_env_path.is_file():
+        return False
+    domain = os.environ.get("GHCR_DOMAIN", "ghcr.io")
+    prefix = domain + "/"
+    return any(
+        value.startswith(prefix)
+        for key, value in load(vm_env_path).items()
+        if key.startswith("STRATUM_IMAGE_")
+    )
+
+
 def _login_for_pull(paths, runner):
-    if os.environ.get("VMBOOT_SOURCE", "") != "ghcr":
+    if not _guest_pulls_ghcr(paths):
         return
     domain = os.environ.get("GHCR_DOMAIN", "ghcr.io")
     user = os.environ.get("GHCR_USER", "pyt3r")

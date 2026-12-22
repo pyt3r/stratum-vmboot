@@ -26,6 +26,7 @@ from vmboot.host.remote import remote_args
 from vmboot.host.tailnet import Tailnet, client_id_from
 from vmboot.host.tasks import write_tasks
 from vmboot.inventory import load_inventory
+from vmboot.render import render_vm_env
 from vmboot.run import Result
 
 ROOT = Path(__file__).resolve().parent / "fixtures"
@@ -1109,9 +1110,7 @@ def test_update_reclaims_the_hostname_and_syncs_that_server(tmp_path):
     runner = FakeRunner(handler)
     lab = Lab(tmp_path, runner=runner, platform="darwin", tailnet=tailnet)
     assert lab.update("dev-macbook") == 0
-    assert tailnet.calls == [
-        {"vm": "dev-macbook", "tailnet": "labnet-01", "drop_connected": False}
-    ]
+    assert tailnet.calls == [{"vm": "dev-macbook", "tailnet": "labnet-01", "drop_connected": False}]
     assert not [call for call in runner.calls if call["args"][:2] == ["vagrant", "destroy"]]
     sync = [call for call in runner.calls if "sync-stacks" in _argv(call)]
     assert len(sync) == 1
@@ -1179,6 +1178,62 @@ def test_update_skips_the_ghcr_token_for_a_registry_guest(tmp_path):
     runner = FakeRunner(handler)
     assert Lab(tmp_path, runner=runner, platform="darwin").update("dev-macbook") == 0
     assert not [call for call in runner.calls if call["args"][:2] == ["vagrant", "upload"]]
+
+
+def _switch_to_ghcr(root):
+    path = Path(root) / "vm" / "inventory.toml"
+    text = path.read_text()
+    path.write_text(
+        text.replace('vmboot_source = "registry"', 'vmboot_source = "ghcr"').replace(
+            'image_source = "registry"', 'image_source = "ghcr"'
+        )
+    )
+
+
+def test_inventory_parses_image_source_and_image_ref(tmp_path):
+    inventory = load_inventory(ROOT / "inventory.toml")
+    hello = next(item for item in inventory.images if item.name == "hello")
+    assert inventory.lab.image_source == "registry"
+    assert hello.ghcr == "ghcr.io/pyt3r/stratum-apps/hello"
+    assert inventory.lab.image_ref(hello) == (
+        "stratum-registry-macbook.labnet-01.ts.net/stratum-platform/hello:latest"
+    )
+    copy_tree(tmp_path)
+    _switch_to_ghcr(tmp_path)
+    ghcr = load_inventory(tmp_path / "vm" / "inventory.toml")
+    hello = next(item for item in ghcr.images if item.name == "hello")
+    assert ghcr.lab.image_source == "ghcr"
+    assert ghcr.lab.image_ref(hello) == "ghcr.io/pyt3r/stratum-apps/hello:latest"
+    text = render_vm_env(ghcr, ghcr.vm("dev-macbook"))
+    assert "STRATUM_IMAGE_HELLO=ghcr.io/pyt3r/stratum-apps/hello:latest" in text
+
+
+def test_update_uploads_the_ghcr_token_to_admin_and_dev_in_ghcr_mode(tmp_path):
+    copy_tree(tmp_path)
+    _switch_to_ghcr(tmp_path)
+    pat = _write_pat(tmp_path)
+
+    def handler(args, _input, cwd):
+        if args[:3] == ["vagrant", "status", "--machine-readable"]:
+            return _states(
+                cwd,
+                {
+                    "admin-macbook": "running",
+                    "dev-macbook": "running",
+                    "registry-macbook": "running",
+                },
+            )
+        return Result(0, "", "")
+
+    runner = FakeRunner(handler)
+    lab = Lab(tmp_path, runner=runner, platform="darwin")
+    assert lab.update("admin-macbook") == 0
+    admin_uploads = [call for call in runner.calls if call["args"][:2] == ["vagrant", "upload"]]
+    assert admin_uploads and admin_uploads[0]["args"][2:] == [str(pat), "/tmp/stratum-ghcr-pat"]
+    runner.calls.clear()
+    assert lab.update("dev-macbook") == 0
+    dev_uploads = [call for call in runner.calls if call["args"][:2] == ["vagrant", "upload"]]
+    assert dev_uploads and dev_uploads[0]["args"][2:] == [str(pat), "/tmp/stratum-ghcr-pat"]
 
 
 def test_update_containers_does_not_prepare_the_image_on_the_host(tmp_path):
@@ -2248,6 +2303,57 @@ def test_refresh_orders_start_publish_and_redeploy(tmp_path):
     assert calls[redeploy]["args"][3] == (
         "sudo vmboot guest sync-stacks --server stratum-uat-macbook --redeploy"
     )
+
+
+def test_release_and_refresh_skip_publish_in_ghcr_mode(tmp_path, monkeypatch):
+    root = _lab_root(tmp_path)
+    _projects(root)
+    _switch_to_ghcr(root)
+    vagrant_home = tmp_path / "vagrant-home"
+    box_dir = vagrant_home / "boxes" / "stratum-VAGRANTSLASH-agent"
+    box_dir.mkdir(parents=True)
+    (box_dir / "metadata_url").write_text(
+        "https://stratum-registry-macbook.labnet-01.ts.net/stratum/agent/catalog.json"
+    )
+    monkeypatch.setenv("VAGRANT_HOME", str(vagrant_home))
+    catalogs = {
+        "/srv/stratum-boxes/debian/trixie64/catalog.json": json.dumps(
+            {"name": "debian/trixie64", "versions": [{"version": "13.20260519.1"}]}
+        ),
+        "/srv/stratum-boxes/stratum/base/catalog.json": json.dumps(
+            {"name": "stratum/base", "versions": [{"version": "0.1.20260101000000"}]}
+        ),
+    }
+    states = {
+        "admin-macbook": "running",
+        "registry-macbook": "running",
+        "uat-macbook": "running",
+    }
+    runner = FakeRunner(_pipeline_handler(catalogs, states=states))
+    lab = Lab(
+        root,
+        runner=runner,
+        platform="darwin",
+        tailnet=RecordingTailnet(),
+        http=lambda _url: 200,
+    )
+    assert Pipeline(lab, stamp=STAMP).release("uat-macbook") == 0
+    calls = runner.calls
+    assert not any(call["args"][:2] == ["uv", "build"] for call in calls)
+    assert not any(call["args"][:2] == ["docker", "build"] for call in calls)
+    packaged = _call_at(calls, lambda call: _layer(call, "vm"))
+    create = _call_at(calls, lambda call: _is_up(call, "uat-macbook"))
+    assert packaged < create
+    runner.calls.clear()
+    assert Pipeline(lab, stamp=STAMP).refresh("uat-macbook") == 0
+    assert not any(call["args"][:2] == ["uv", "build"] for call in runner.calls)
+    assert not any(call["args"][:2] == ["docker", "build"] for call in runner.calls)
+    redeploy = [
+        call
+        for call in runner.calls
+        if call["args"][:3] == ["vagrant", "ssh", "-c"] and "--redeploy" in call["args"][3]
+    ]
+    assert redeploy
 
 
 def test_refresh_refuses_a_missing_vm(tmp_path):

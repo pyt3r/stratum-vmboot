@@ -7,6 +7,7 @@
 tailnet = "labnet-01"
 vmboot_image = "ghcr.io/pyt3r/stratum-vmboot/vmboot:latest"
 vmboot_source = "registry"
+image_source = "registry"
 vmboot_registry_image = "stratum-registry-macbook.labnet-01.ts.net/stratum-platform/vmboot:latest"
 box = "debian/trixie64"
 box_version = "13.20260519.1"
@@ -87,8 +88,10 @@ name = "vmboot"
 context = "vmboot-package"
 package = "vmboot-package"
 dockerfile = "Dockerfile.registry"
+ghcr = "ghcr.io/pyt3r/stratum-vmboot/vmboot"
 
 [[images]]
 name = "hello"
 context = "../stratum-apps/web/hello"
 package = "stratum-package"
+ghcr = "ghcr.io/pyt3r/stratum-apps/hello"

@@ -116,9 +116,13 @@ def test_admin_update_mints_a_key_and_starts_the_hub(tmp_path):
     assert paths.return_key.read_text().strip() == "priv"
     assert "KOMODO_ONBOARDING_KEY=priv" in (paths.secrets / "komodo.env").read_text()
     written = (paths.komodo / "stacks" / "hello" / ".env").read_text()
-    assert written == "STRATUM_REGISTRY=stratum-registry-macbook.labnet-01.ts.net\n"
+    assert written == (
+        "STRATUM_REGISTRY=stratum-registry-macbook.labnet-01.ts.net\n"
+        "STRATUM_IMAGE_HELLO=stratum-registry-macbook.labnet-01.ts.net/stratum-platform/hello:latest\n"
+        "STRATUM_IMAGE_VMBOOT=stratum-registry-macbook.labnet-01.ts.net/stratum-platform/vmboot:latest\n"
+    )
     assert any(url.endswith("/write/CreateOnboardingKey") for url in transport.urls)
-    assert not any("ImageRegistry" in url for url in transport.urls)
+    assert any("ImageRegistry" in url for url in transport.urls)
     assert not any(call["args"][:2] == ["docker", "login"] for call in runner.calls)
     auth = [
         call["env"]["TS_AUTHKEY"]
@@ -289,6 +293,17 @@ def test_install_stack_files_writes_registry_env(tmp_path):
     env = tmp_path / "komodo" / "stacks" / "hello" / ".env"
     assert env.read_text() == "STRATUM_REGISTRY=stratum-registry-macbook.labnet-01.ts.net\n"
     assert (tmp_path / "komodo" / "stacks" / "hello" / "compose.yaml").is_file()
+    names = install_stack_files(
+        work,
+        tmp_path / "komodo-images",
+        {
+            "STRATUM_REGISTRY": "stratum-registry-macbook.labnet-01.ts.net",
+            "STRATUM_IMAGE_HELLO": "ghcr.io/pyt3r/stratum-apps/hello:latest",
+        },
+    )
+    assert names == ["hello"]
+    written = (tmp_path / "komodo-images" / "stacks" / "hello" / ".env").read_text()
+    assert "STRATUM_IMAGE_HELLO=ghcr.io/pyt3r/stratum-apps/hello:latest" in written
 
 
 def test_pull_images_expands_the_registry(tmp_path):
@@ -627,6 +642,32 @@ def test_admin_update_installs_actions_when_the_manifest_exists(tmp_path):
     assert created[0]["config"]["arguments_format"] == "json"
     assert json.loads(created[0]["config"]["arguments"])["command"] == "start dev-macbook"
     assert any(url.endswith("/read/ListProcedures") for url in transport.urls)
+
+
+def test_admin_update_logs_in_before_the_overlay_pull(tmp_path, monkeypatch):
+    monkeypatch.setenv("VMBOOT_SOURCE", "ghcr")
+    monkeypatch.setenv("GHCR_DOMAIN", "ghcr.io")
+    monkeypatch.setenv("GHCR_USER", "pyt3r")
+    paths = guest_paths(tmp_path, "admin-macbook")
+    (paths.secrets / "komodo.env").write_text(
+        "KOMODO_DATABASE_PASSWORD=db\nKOMODO_INIT_ADMIN_PASSWORD=pw\n"
+    )
+    (paths.work / "images").write_text("${STRATUM_IMAGE_HELLO}\n")
+    paths.generated.joinpath("vm.env").write_text(
+        paths.generated.joinpath("vm.env").read_text()
+        + "STRATUM_IMAGE_HELLO=ghcr.io/pyt3r/stratum-apps/hello:latest\n"
+    )
+    paths.ghcr_pat.write_text("token\n")
+    runner = FakeRunner()
+    transport = FakeTransport()
+    assert update_guest(paths, runner, transport=transport, attempts=1) == 0
+    kinds = [call["args"][:2] for call in runner.calls]
+    login = kinds.index(["docker", "login"])
+    pull = next(
+        index for index, call in enumerate(runner.calls) if call["args"][:2] == ["docker", "pull"]
+    )
+    assert login < pull
+    assert runner.calls[pull]["args"][-1] == "ghcr.io/pyt3r/stratum-apps/hello:latest"
 
 
 def test_wrong_vm_name_is_refused(tmp_path):

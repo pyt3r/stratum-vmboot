@@ -8,6 +8,7 @@ from vmboot.errors import VmbootError
 
 ROLES = {"admin", "uat", "dev", "registry"}
 SYNCS = {"copy", "mount"}
+IMAGE_SOURCES = {"ghcr", "registry"}
 
 
 @dataclass(frozen=True)
@@ -16,6 +17,7 @@ class LabInfo:
     vmboot_image: str
     vmboot_source: str
     vmboot_registry_image: str
+    image_source: str
     box: str
     box_version: str
     ghcr_domain: str
@@ -46,6 +48,16 @@ class LabInfo:
             return "registry", self.vmboot_registry_image
         return self.vmboot_source, self.vmboot_image
 
+    def image_ref(self, spec):
+        if self.image_source == "ghcr":
+            if not spec.ghcr:
+                raise VmbootError(f"Image {spec.name} needs a ghcr ref when image_source is ghcr.")
+            image = spec.ghcr
+            if image.endswith(":latest"):
+                return image
+            return f"{image}:latest"
+        return f"{self.registry_host}/stratum-platform/{spec.name}:latest"
+
 
 @dataclass(frozen=True)
 class Host:
@@ -75,6 +87,7 @@ class ImageBuild:
     context: str
     package: str
     dockerfile: str = ""
+    ghcr: str = ""
 
 
 @dataclass(frozen=True)
@@ -145,6 +158,7 @@ def load_inventory(path):
             vmboot_image=raw_lab["vmboot_image"],
             vmboot_source=raw_lab["vmboot_source"],
             vmboot_registry_image=raw_lab.get("vmboot_registry_image") or "",
+            image_source=raw_lab.get("image_source") or "registry",
             box=raw_lab["box"],
             box_version=raw_lab["box_version"],
             ghcr_domain=raw_lab["ghcr_domain"],
@@ -158,6 +172,8 @@ def load_inventory(path):
         raise VmbootError("vmboot_source must be ghcr, mount, or registry.")
     if lab.vmboot_source == "registry" and not lab.vmboot_registry_image:
         raise VmbootError("vmboot_registry_image is required when vmboot_source is registry.")
+    if lab.image_source not in IMAGE_SOURCES:
+        raise VmbootError("image_source must be ghcr or registry.")
     hosts = {}
     for name, raw in (data.get("hosts") or {}).items():
         ssh = raw.get("ssh", "")
@@ -264,9 +280,18 @@ def _load_images(data):
                 context=context,
                 package=package,
                 dockerfile=raw.get("dockerfile") or "",
+                ghcr=raw.get("ghcr") or "",
             )
         )
-    return tuple(rows)
+    images = tuple(rows)
+    lab = data.get("lab") or {}
+    if (lab.get("image_source") or "registry") == "ghcr":
+        missing = [item.name for item in images if not item.ghcr]
+        if missing:
+            raise VmbootError(
+                "image_source is ghcr, so each image needs a ghcr ref: " + ", ".join(missing) + "."
+            )
+    return images
 
 
 def machine_dir(root, name):

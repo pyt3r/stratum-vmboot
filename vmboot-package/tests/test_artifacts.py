@@ -95,6 +95,36 @@ def test_gather_matches_digests_and_reports_a_refused_host():
     assert by_key[("registry-macbook", "package", "vmboot")].current == "ghcr, not compared"
 
 
+def test_ghcr_mode_skips_wheel_rows_and_does_not_compare_images(tmp_path):
+    path = tmp_path / "inventory.toml"
+    text = (ROOT / "inventory.toml").read_text()
+    path.write_text(
+        text.replace('vmboot_source = "registry"', 'vmboot_source = "ghcr"').replace(
+            'image_source = "registry"', 'image_source = "ghcr"'
+        )
+    )
+    inventory = load_inventory(path)
+    guests = _guests()
+    guests["uat-macbook"]["images"] = [
+        {
+            "name": "hello",
+            "reference": "ghcr.io/pyt3r/stratum-apps/hello:latest",
+            "id": "sha256:hello",
+            "version": NEW,
+        }
+    ]
+    rows = {
+        (row.vm, row.kind, row.artifact): row for row in report_rows(inventory, _registry(), guests)
+    }
+    assert rows[("dev-macbook", "package", "vmboot")].current == "ghcr, not compared"
+    assert rows[("uat-macbook", "image", "hello:latest")].current == "ghcr, not compared"
+    assert ("uat-macbook", "package", "stratum-package") not in rows
+    assert ("-", "package", "vmboot-package") not in rows
+    container = rows[("uat-macbook", "container", "hello-hello-1")]
+    assert container.current == "ghcr, not compared"
+    assert container.action == "vmboot-update-containers-uat-macbook"
+
+
 def test_guest_artifacts_fails_when_the_registry_is_down(tmp_path):
     work = tmp_path / "work"
     (work / "vm").mkdir(parents=True)

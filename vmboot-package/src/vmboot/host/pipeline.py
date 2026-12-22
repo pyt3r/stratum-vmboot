@@ -21,8 +21,9 @@ class Pipeline:
         role = box_role(vm)
         self._ensure_foundations()
         stamp = self.stamp or utc_stamp()
-        self.publisher.python("", stamp)
-        self.publisher.image("", stamp)
+        if not _ghcr_mode(self.lab.inventory.lab):
+            self.publisher.python("", stamp)
+            self.publisher.image("", stamp)
         lab = self.lab.inventory.lab
         if not self.boxes.published(lab.box):
             self.boxes.mirror_base()
@@ -37,10 +38,13 @@ class Pipeline:
         vm = self.lab.inventory.vm(name)
         self._ensure_foundations()
         self._require_exists(vm)
-        stamp = self.stamp or utc_stamp()
-        self.publisher.python("stratum-package", stamp)
-        for entry in self.publisher.dependents("stratum-package"):
-            self.publisher.image(entry.name, stamp)
+        if _ghcr_mode(self.lab.inventory.lab):
+            print("The GHCR hello image comes from stratum-apps CI.")
+        else:
+            stamp = self.stamp or utc_stamp()
+            self.publisher.python("stratum-package", stamp)
+            for entry in self.publisher.dependents("stratum-package"):
+                self.publisher.image(entry.name, stamp)
         return self.lab.sync_stacks(server=vm.hostname, redeploy=True)
 
     def _ensure_foundations(self):
@@ -56,6 +60,10 @@ class Pipeline:
 
     def _update_local_box(self, vm, role):
         update_local_box(self.lab, vm, f"stratum/{role}")
+
+
+def _ghcr_mode(lab):
+    return lab.image_source == "ghcr" and lab.vmboot_source == "ghcr"
 
 
 def update_local_box(lab, vm, box):
