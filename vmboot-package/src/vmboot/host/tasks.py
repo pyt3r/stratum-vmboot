@@ -75,9 +75,13 @@ def render_tasks(inventory):
         _task("View VMs", ["host", "view"], _presentation(focus=True)),
         _task("Install Lab Tools", ["host", "install-tools"], _presentation()),
         _task("Mirror Base Box", ["host", "box", "mirror-base"], _presentation()),
-        _task("Package & Push Base", ["host", "box", "package", "base"], _presentation()),
         _task(
-            "Package & Push Box agent",
+            "Package & Push Box - base",
+            ["host", "box", "package", "base"],
+            _presentation(),
+        ),
+        _task(
+            "Package & Push Box - agent",
             ["host", "box", "package", "agent"],
             _presentation(),
         ),
