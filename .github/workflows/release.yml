@@ -138,7 +138,7 @@ jobs:
         with:
           context: vmboot-package
           file: vmboot-package/Dockerfile.registry
-          push: true
+          load: true
           tags: |
             ${{ steps.image.outputs.name }}:${{ steps.image.outputs.version }}
             ${{ steps.image.outputs.name }}:latest
@@ -151,3 +151,25 @@ jobs:
             AZURE_INDEX_URL=${{ vars.AZURE_ARTIFACTS_SIMPLE_URL }}
             PACKAGE_VERSION=${{ steps.image.outputs.version }}
             IMAGE_VERSION=${{ steps.image.outputs.version }}
+      - name: Push image
+        env:
+          IMAGE: ${{ steps.image.outputs.name }}
+          VERSION: ${{ steps.image.outputs.version }}
+        run: |
+          set -euo pipefail
+          push_tag() {
+            local tag="$1"
+            local attempt
+            for attempt in 1 2 3; do
+              if docker push "$tag"; then
+                return 0
+              fi
+              if [ "$attempt" -eq 3 ]; then
+                return 1
+              fi
+              echo "Push of $tag failed (attempt $attempt). Retrying."
+              sleep $((attempt * 20))
+            done
+          }
+          push_tag "${IMAGE}:${VERSION}"
+          push_tag "${IMAGE}:latest"
