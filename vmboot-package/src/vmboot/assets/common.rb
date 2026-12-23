@@ -289,7 +289,10 @@ module Vmboot
   def self.libvirt_provider(lv, cpus, memory)
     lv.cpus = cpus
     lv.memory = memory
-    lv.graphics_type = "none"
+    # "none" also drops the video device, and the Debian boot loader then resets
+    # in a loop on Ubuntu 24.04. VNC listens on this machine only.
+    lv.graphics_type = "vnc"
+    lv.graphics_ip = "127.0.0.1"
     lv.disk_driver :discard => "unmap"
   end
 

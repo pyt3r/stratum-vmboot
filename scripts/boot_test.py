@@ -23,7 +23,6 @@ Vagrant.configure("2") do |config|
   config.vm.provider "libvirt" do |lv|
     lv.cpus = 2
     lv.memory = 1024
-    lv.graphics_type = "none"
   end
   config.vm.provider "qemu" do |qe|
     qe.arch = "x86_64"
