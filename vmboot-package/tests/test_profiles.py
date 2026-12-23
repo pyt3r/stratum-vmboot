@@ -288,6 +288,9 @@ def test_init_refuses_to_overwrite(tmp_path):
     inventory = load_inventory(path)
     assert len(inventory.vms) == 1
     assert inventory.lab.core_vm == ""
+    assert inventory.lab.vmboot_image == "pyt3r/vmboot:latest"
+    assert inventory.lab.box == "debian/trixie64"
+    assert inventory.lab.box_url.endswith("/boxes/debian/trixie64.json")
     with pytest.raises(VmbootError, match="already exists"):
         init_lab(tmp_path, platform="darwin")
 

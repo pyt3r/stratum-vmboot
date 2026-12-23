@@ -130,11 +130,14 @@ def test_init_then_render_has_no_stratum_paths(tmp_path):
         profile,
     ]
     joined = "\n".join(texts)
+    assert inventory.lab.vmboot_image == "pyt3r/vmboot:latest"
+    assert "ghcr.io/pyt3r/stratum-vmboot" not in (tmp_path / "vm" / "inventory.toml").read_text()
     assert inventory.lab.guest.slug == "vmboot"
     assert inventory.lab.guest.work_dir == "/work/vmboot"
     assert inventory.lab.guest.compose_project == "vmboot"
     assert '"work_dir": "/work/vmboot"' in profile
     assert '"generated": "/opt/vmboot-generated"' in profile
+    assert "https://pyt3r.github.io/stratum-vmboot/boxes/debian/trixie64.json" in profile
     assert "/opt/stratum-" not in joined
     assert "/srv/stratum-" not in joined
     assert "/work/stratum-platform" not in joined

@@ -94,6 +94,7 @@ class LabInfo:
     image_namespace: str = DEFAULT_IMAGE_NAMESPACE
     guest: GuestLayout = GuestLayout()
     provision_tag: str = DEFAULT_PROVISION_TAG
+    box_url: str = ""
 
     @property
     def registry_host(self):
@@ -321,6 +322,7 @@ def load_inventory(path):
             image_source=raw_lab.get("image_source") or "registry",
             box=raw_lab["box"],
             box_version=raw_lab["box_version"],
+            box_url=raw_lab.get("box_url") or "",
             ghcr_domain=raw_lab["ghcr_domain"],
             ghcr_user=raw_lab["ghcr_user"],
             core_vm=raw_lab.get("core_vm") or "",

@@ -8,7 +8,7 @@ The guests are amd64. They run at full speed on an Intel or AMD host, and slowly
 | --- | --- |
 | Command line tool | `vmboot` on PyPI |
 | Guest image | `pyt3r/vmboot` on Docker Hub. `latest` is the newest release and `main` is the development build |
-| Vagrant boxes | `stratum/base` and `stratum/agent`, from this repository's GitHub releases |
+| Vagrant boxes | `stratum/base` and `stratum/agent`, versioned `MAJOR.MINOR.<UTC stamp>`, from this repository's GitHub releases |
 
 ## Quick start
 
@@ -23,7 +23,7 @@ mkdir my-lab && cd my-lab
 vmboot host init
 ```
 
-`vmboot host init` writes `vm/inventory.toml` with one VM named `dev`. Set `tailnet` in that file. In the Tailscale admin console, create an OAuth client that can write auth keys for `tag:vmboot-dev`, and put its secret in `secrets/vms/dev/tailscale.env` as `TS_AUTHKEY=tskey-client-...`. Then create the VM:
+`vmboot host init` writes `vm/inventory.toml` with one VM named `dev`. That starter pulls `pyt3r/vmboot:latest` from Docker Hub and the Debian parent box from this repository's catalog. Set `tailnet` in that file. In the Tailscale admin console, create an OAuth client that can write auth keys for `tag:vmboot-dev`, and put its secret in `secrets/vms/dev/tailscale.env` as `TS_AUTHKEY=tskey-client-...`. Then create the VM:
 
 ```bash
 vmboot host create dev
