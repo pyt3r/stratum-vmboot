@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 import pytest
@@ -306,5 +307,10 @@ def test_render_writes_profiles_and_vagrantfiles(tmp_path):
         assert "Vmboot.configure(config)" in (machine / "Vagrantfile").read_text()
         env = (machine / ".generated" / "vm.env").read_text()
         assert "STRATUM_PROFILES=" in env
-    assert (vm / "builder" / "profile.json").is_file()
+    builder = json.loads((vm / "builder" / "profile.json").read_text())
+    assert builder["guest"]["compose_project"] == "lab"
+    assert builder["guest"]["boxes"] == "/srv/lab-boxes"
+    assert builder["guest"]["packages"] == "/srv/lab-packages"
+    assert builder["guest"]["images"] == "/srv/lab-images"
+    assert builder["guest"]["title"] == "Lab"
     assert (tmp_path / ".vscode" / "tasks.json").read_text() == tasks_text(inventory)
