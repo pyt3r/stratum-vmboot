@@ -38,7 +38,7 @@ Inside `vmboot-package/`, `make test`, `make lint`, and `make build` do the same
 | `.venv/` | Environment for tests and code (not committed) |
 | `.venv-ide/` | `.venv` plus Jupyter, for notebooks (not committed) |
 | `vmboot-package/` | Lab CLI. Distribution `vmboot-package`, import `vmboot`, command `vmboot` |
-| `scripts/stage.sh` | Stamp a package version onto `build/stage/<package>` for release |
+| `scripts/stage.py` | Stamp a package version onto `build/stage/<package>` for release |
 | `.github/workflows/` | CI, and release of the wheel to Azure Artifacts and `vmboot` to GHCR |
 
 Add a library by giving it a `pyproject.toml` and listing it under `[tool.uv.workspace] members`. Put package-specific dependencies in that file. Put dependencies every package should have in the root `[project].dependencies`, then run `make lock` and `make sync`. List it in the release workflow's package matrix.
@@ -47,6 +47,6 @@ A package that needs a conflicting dependency or its own interpreter does not be
 
 ## Release
 
-People set MAJOR.MINOR in each package's `pyproject.toml` with patch `0`. `scripts/stage.sh` replaces that patch on a staged copy. GitHub Actions publishes that stamp on every push to `master`, after CI passes. The wheel goes to Azure Artifacts. The vmboot image is `ghcr.io/pyt3r/stratum-vmboot/vmboot` at that version and at `:latest`. The image installs the wheel that was just published.
+People set MAJOR.MINOR in each package's `pyproject.toml` with patch `0`. `scripts/stage.py` replaces that patch on a staged copy. GitHub Actions publishes that stamp on every push to `master`, after CI passes. The wheel goes to Azure Artifacts. The vmboot image is `ghcr.io/pyt3r/stratum-vmboot/vmboot` at that version and at `:latest`. The image installs the wheel that was just published.
 
 `../stratum-platform` publishes the same wheel and image to the lab registry. The registry host and the desktop host both need this checkout beside the platform repo.
