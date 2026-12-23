@@ -97,6 +97,8 @@ def test_common_rb_reads_the_profile():
     assert 'provider "qemu"' in common
     assert 'provider "libvirt"' in common
     assert "discard=unmap" in common
+    assert 'lv.graphics_type = "vnc"' in common
+    assert 'lv.graphics_ip = "127.0.0.1"' in common
     assert ':discard => "unmap"' in common
     assert "qe.ssh_auto_correct = true" in common
     assert "fstrim -av" in common
