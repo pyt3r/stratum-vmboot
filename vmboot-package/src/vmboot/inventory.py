@@ -286,7 +286,7 @@ class Inventory:
 
     def vmboot_src(self, root):
         for item in self.python:
-            if item.name == "vmboot-package":
+            if item.name == "vmboot":
                 return resolve_path(root, item.path)
         return Path(root).parent / "vmboot" / "vmboot-package"
 

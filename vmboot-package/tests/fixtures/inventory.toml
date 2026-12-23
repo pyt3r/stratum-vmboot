@@ -85,12 +85,13 @@ name = "app-package"
 path = "../apps/app-package"
 
 [[python]]
-name = "vmboot-package"
+name = "vmboot"
+path = "vmboot-package"
 
 [[images]]
 name = "vmboot"
 context = "vmboot-package"
-package = "vmboot-package"
+package = "vmboot"
 dockerfile = "Dockerfile.registry"
 ghcr = "ghcr.io/example/vmboot"
 

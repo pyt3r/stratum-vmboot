@@ -649,6 +649,63 @@ def test_package_refuses_when_the_parent_is_missing(tmp_path):
     assert not [call for call in runner.calls if call["args"][:2] == ["vagrant", "up"]]
 
 
+def _build_lab(tmp_path):
+    copy_tree(tmp_path)
+    runner = FakeRunner(_box_handler({}))
+    return Lab(tmp_path, runner=runner, platform="linux"), runner
+
+
+def test_box_build_needs_no_registry(tmp_path):
+    lab, runner = _build_lab(tmp_path)
+    parent = tmp_path / "debian.box"
+    parent.write_bytes(b"debian")
+    seen = {}
+    handler = runner.handler
+
+    def capture(args, input, cwd):
+        if args[:2] == ["vagrant", "up"]:
+            url = runner.calls[-1]["env"]["STRATUM_BUILD_PARENT_URL"]
+            seen["catalog"] = json.loads(Path(url.removeprefix("file://")).read_text())
+            seen["profile"] = json.loads((Path(cwd) / "profile.json").read_text())
+        return handler(args, input, cwd)
+
+    runner.handler = capture
+    output = tmp_path / "out" / "base.box"
+    image = "ghcr.io/example/vmboot:0.2.0"
+    assert Boxes(lab).build("base", "0.2.0", output, parent_file=parent, image=image) == 0
+    assert output.read_bytes() == b"boxed"
+    builder = _builder_calls(runner, tmp_path)
+    assert [call["args"][1] for call in builder] == ["destroy", "up", "package", "destroy"]
+    assert builder == runner.calls
+    assert builder[1]["env"]["STRATUM_BUILD_LAYER"] == "base"
+    version = seen["catalog"]["versions"][0]
+    assert seen["catalog"]["name"] == "debian/trixie64"
+    assert version["version"] == "13.20260519.1"
+    assert version["providers"][0]["url"] == parent.resolve().as_uri()
+    assert version["providers"][0]["checksum"] == hashlib.sha256(b"debian").hexdigest()
+    assert seen["profile"]["bootstrap"]["VMBOOT_IMAGE"] == image
+
+
+def test_box_build_agent_needs_the_base_file(tmp_path):
+    lab, runner = _build_lab(tmp_path)
+    with pytest.raises(VmbootError, match="--parent"):
+        Boxes(lab).build("agent", "0.2.0", tmp_path / "agent.box")
+    base = tmp_path / "base.box"
+    base.write_bytes(b"base")
+    assert Boxes(lab).build("agent", "0.2.0", tmp_path / "agent.box", parent_file=base) == 0
+    env = _builder_calls(runner, tmp_path)[1]["env"]
+    assert env["STRATUM_BUILD_PARENT"] == "lab/base"
+    assert env["STRATUM_BUILD_PARENT_VERSION"] == "0.2.0"
+    assert env["STRATUM_BUILD_LAYER"] == "vm"
+
+
+def test_box_build_refuses_a_box_github_would_reject(tmp_path, monkeypatch):
+    lab, _runner = _build_lab(tmp_path)
+    monkeypatch.setattr("vmboot.host.boxes.MAX_BOX_BYTES", 5)
+    with pytest.raises(VmbootError, match="must be under"):
+        Boxes(lab).build("base", "0.2.0", tmp_path / "base.box")
+
+
 def _box_tar(path, payload):
     image = path.parent / "box.img"
     meta = path.parent / "metadata.json"
@@ -1154,6 +1211,14 @@ def test_update_uploads_the_ghcr_token_for_a_ghcr_guest(tmp_path):
     assert "/opt/lab-ghcr-token" in ssh[0]
 
 
+def test_update_skips_a_placeholder_ghcr_token(tmp_path):
+    copy_tree(tmp_path)
+    _write_pat(tmp_path).write_text("replace-with-github-token\n")
+    runner = FakeRunner(_running)
+    assert Lab(tmp_path, runner=runner, platform="darwin").update("registry") == 0
+    assert not [call for call in runner.calls if call["args"][:2] == ["vagrant", "upload"]]
+
+
 def test_update_does_not_upload_the_ghcr_token_to_admin(tmp_path):
     copy_tree(tmp_path)
     _write_pat(tmp_path)
@@ -1550,7 +1615,7 @@ def test_stage_parser_accepts_a_package_and_a_stamp():
     staged = _build_parser().parse_args(["stage", "app-package", "--stamp", STAMP])
     assert staged.package == "app-package"
     assert staged.stamp == STAMP
-    bare = _build_parser().parse_args(["stage", "vmboot-package"])
+    bare = _build_parser().parse_args(["stage", "vmboot"])
     assert bare.stamp == ""
 
 
@@ -1805,7 +1870,7 @@ def _publish_python(tmp_path, versions):
     copy_tree(tmp_path)
     _write_project(tmp_path, "vmboot-package", "0.1.3")
     version = f"0.1.{STAMP}"
-    listing = _listing("vmboot_package", versions)
+    listing = _listing("vmboot", versions)
 
     def handler(args, _input, cwd):
         if args[:2] == ["uv", "build"]:
@@ -1813,8 +1878,8 @@ def _publish_python(tmp_path, versions):
             assert f'version = "{version}"' in text
             out = Path(args[args.index("--out-dir") + 1])
             out.mkdir(parents=True, exist_ok=True)
-            (out / f"vmboot_package-{version}-py3-none-any.whl").write_bytes(b"wheel")
-            (out / f"vmboot_package-{version}.tar.gz").write_bytes(b"sdist")
+            (out / f"vmboot-{version}-py3-none-any.whl").write_bytes(b"wheel")
+            (out / f"vmboot-{version}.tar.gz").write_bytes(b"sdist")
             return Result(0, "", "")
         if args[:3] == ["vagrant", "status", "--machine-readable"]:
             return status("running")
@@ -1823,9 +1888,7 @@ def _publish_python(tmp_path, versions):
         return Result(0, "", "")
 
     runner = FakeRunner(handler)
-    code = Publisher(Lab(tmp_path, runner=runner, platform="darwin")).python(
-        "vmboot-package", STAMP
-    )
+    code = Publisher(Lab(tmp_path, runner=runner, platform="darwin")).python("vmboot", STAMP)
     return runner, version, code
 
 
@@ -1843,7 +1906,7 @@ def test_publish_python_stamps_a_staged_copy(tmp_path, capsys):
     assert code == 0
     build = next(call for call in runner.calls if call["args"][:2] == ["uv", "build"])
     assert "--package" not in build["args"]
-    assert build["cwd"] == tmp_path / "build" / "stage" / "vmboot-package"
+    assert build["cwd"] == tmp_path / "build" / "stage" / "vmboot"
     source = (tmp_path / "vmboot-package" / "pyproject.toml").read_text()
     assert 'version = "0.1.3"' in source
     assert ".dev" not in source
@@ -1851,16 +1914,16 @@ def test_publish_python_stamps_a_staged_copy(tmp_path, capsys):
         call["args"][3] for call in runner.calls if call["args"][:2] == ["vagrant", "upload"]
     ]
     assert uploads == [
-        f"/srv/lab-packages/vmboot-package/vmboot_package-{version}-py3-none-any.whl",
-        f"/srv/lab-packages/vmboot-package/vmboot_package-{version}.tar.gz",
+        f"/srv/lab-packages/vmboot/vmboot-{version}-py3-none-any.whl",
+        f"/srv/lab-packages/vmboot/vmboot-{version}.tar.gz",
     ]
     oldest = f"0.1.{int(STAMP) - 10}"
-    remote = "/srv/lab-packages/vmboot-package"
-    wheel, sdist = _dist_names("vmboot_package", oldest)
+    remote = "/srv/lab-packages/vmboot"
+    wheel, sdist = _dist_names("vmboot", oldest)
     assert _ssh_commands(runner, "rm ") == [f"rm -f -- {remote}/{wheel} {remote}/{sdist}"]
     printed = capsys.readouterr().out
-    assert "Pruned vmboot-package: removed 1 old versions." in printed
-    assert f"Published vmboot-package {version}." in printed
+    assert "Pruned vmboot: removed 1 old versions." in printed
+    assert f"Published vmboot {version}." in printed
 
 
 def test_publish_python_keeps_ten_or_fewer(tmp_path, capsys):
@@ -1870,7 +1933,7 @@ def test_publish_python_keeps_ten_or_fewer(tmp_path, capsys):
     assert _ssh_commands(runner, "rm ") == []
     printed = capsys.readouterr().out
     assert "Pruned" not in printed
-    assert f"Published vmboot-package {version}." in printed
+    assert f"Published vmboot {version}." in printed
 
 
 def test_publish_python_rejects_an_unknown_package(tmp_path):
@@ -1894,9 +1957,9 @@ def test_publish_vmboot_installs_the_newest_published_wheel(tmp_path, capsys):
     wheel = "0.1.20260101000000"
     listing = "\n".join(
         [
-            f"vmboot_package-{wheel}-py3-none-any.whl",
-            f"vmboot_package-{wheel}.tar.gz",
-            "vmboot_package-0.1.20251201000000-py3-none-any.whl",
+            f"vmboot-{wheel}-py3-none-any.whl",
+            f"vmboot-{wheel}.tar.gz",
+            "vmboot-0.1.20251201000000-py3-none-any.whl",
         ]
     )
 
@@ -1922,12 +1985,12 @@ def test_publish_vmboot_installs_the_newest_published_wheel(tmp_path, capsys):
     assert f"PACKAGE_VERSION={wheel}" in build["args"]
     assert f"IMAGE_VERSION={version}" in build["args"]
     assert f"PACKAGE_VERSION={version}" not in build["args"]
-    assert f"AZURE_INDEX_URL={lab.inventory.lab.pypi_url}" in build["args"]
-    assert not (tmp_path / "build" / "stage" / "vmboot-package").exists()
+    assert f"PACKAGE_INDEX_URL={lab.inventory.lab.pypi_url}" in build["args"]
+    assert not (tmp_path / "build" / "stage" / "vmboot").exists()
     pushes = [call["args"][2] for call in runner.calls if call["args"][:2] == ["docker", "push"]]
     assert pushes == [tag, latest]
     printed = capsys.readouterr().out
-    assert f"Using vmboot-package {wheel}." in printed
+    assert f"Using vmboot {wheel}." in printed
     assert f"Published {tag}." in printed
     assert f"Published {latest}." in printed
 
@@ -1963,7 +2026,7 @@ def test_publish_hello_installs_the_newest_published_wheel(tmp_path, capsys):
     assert f"PACKAGE_VERSION={wheel}" in build["args"]
     assert f"IMAGE_VERSION={version}" in build["args"]
     assert f"PACKAGE_VERSION={version}" not in build["args"]
-    assert f"AZURE_INDEX_URL={lab.inventory.lab.pypi_url}" in build["args"]
+    assert f"PACKAGE_INDEX_URL={lab.inventory.lab.pypi_url}" in build["args"]
     assert f"Using app-package {wheel}." in capsys.readouterr().out
     host = REGISTRY_HOST
     pushes = [call["args"][2] for call in runner.calls if call["args"][:2] == ["docker", "push"]]
@@ -2009,7 +2072,7 @@ def test_publish_python_asks_for_the_stratum_apps_clone(tmp_path):
 
 
 def _image_handler(listing):
-    wheel = "vmboot_package-0.1.20260101000000-py3-none-any.whl\n"
+    wheel = "vmboot-0.1.20260101000000-py3-none-any.whl\n"
 
     def handler(args, _input, _cwd):
         if args[:3] == ["vagrant", "status", "--machine-readable"]:
@@ -2076,7 +2139,7 @@ def test_dependents_follow_the_image_package(tmp_path):
     lab = Lab(tmp_path, runner=FakeRunner(lambda *_args: Result(0, "", "")), platform="darwin")
     publisher = Publisher(lab)
     assert [item.name for item in publisher.dependents("app-package")] == ["app"]
-    assert [item.name for item in publisher.dependents("vmboot-package")] == ["vmboot"]
+    assert [item.name for item in publisher.dependents("vmboot")] == ["vmboot"]
 
 
 def _pipeline_handler(catalogs, *, states, boxes=""):
@@ -2181,7 +2244,7 @@ def test_release_orders_start_publish_box_and_create(tmp_path, monkeypatch):
     admin = _call_at(calls, lambda call: _is_up(call, "admin"))
     registry = _call_at(calls, lambda call: _is_up(call, "registry"))
     stratum = _call_at(calls, lambda call: _is_build(call, "app-package"))
-    vmboot = _call_at(calls, lambda call: _is_build(call, "vmboot-package"))
+    vmboot = _call_at(calls, lambda call: _is_build(call, "vmboot"))
     vmboot_image = _call_at(calls, lambda call: _image_context(call, "vmboot-package"))
     hello = _call_at(calls, lambda call: _image_context(call, "web/app"))
     mirror = _call_at(calls, lambda call: call["args"][:3] == ["vagrant", "box", "repackage"])
@@ -2217,7 +2280,7 @@ def test_release_orders_start_publish_box_and_create(tmp_path, monkeypatch):
     assert vmboot_args[vmboot_args.index("-f") + 1].endswith("Dockerfile.registry")
     hello_args = calls[hello]["args"]
     assert f"PACKAGE_VERSION={version}" in hello_args
-    assert f"AZURE_INDEX_URL={FIXTURE.lab.pypi_url}" in (hello_args)
+    assert f"PACKAGE_INDEX_URL={FIXTURE.lab.pypi_url}" in (hello_args)
 
 
 def test_release_skips_base_boxes_that_are_already_published(tmp_path):
@@ -2284,7 +2347,7 @@ def test_refresh_orders_start_publish_and_redeploy(tmp_path):
         ),
     )
     assert admin < registry < wheel < hello < redeploy
-    assert not any(_is_build(call, "vmboot-package") for call in calls)
+    assert not any(_is_build(call, "vmboot") for call in calls)
     assert not any(_is_up(call, "builder") for call in calls)
     assert calls[redeploy]["args"][3] == (
         "sudo vmboot guest sync-stacks --server lab-uat --redeploy"

@@ -10,7 +10,7 @@ resolution-markers = [
 [manifest]
 members = [
     "stratum-vmboot",
-    "vmboot-package",
+    "vmboot",
 ]
 
 [[package]]
@@ -2028,8 +2028,8 @@ wheels = [
 ]
 
 [[package]]
-name = "vmboot-package"
-version = "0.1.0"
+name = "vmboot"
+version = "0.2.0"
 source = { editable = "vmboot-package" }
 
 [[package]]

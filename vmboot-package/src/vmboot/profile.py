@@ -63,7 +63,7 @@ cpus = 2
 memory = 2048
 
 [[python]]
-name = "vmboot-package"
+name = "vmboot"
 path = "../vmboot/vmboot-package"
 """
 
@@ -166,7 +166,7 @@ def builder_profile(root, inventory):
         "name_prefix": inventory.lab.name_prefix,
         "guest": _guest_profile(inventory),
         "bootstrap": _bootstrap_values(inventory, _BuilderVm()),
-        "compose_profiles": ["hub", "registry", "managed"],
+        "compose_profiles": ["managed"],
     }
 
 

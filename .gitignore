@@ -16,6 +16,9 @@ dist/
 *.egg-info/
 *.egg
 
+# Written by vmboot host box build
+ci/vm/builder/
+
 # Test and lint caches
 .pytest_cache/
 .ruff_cache/

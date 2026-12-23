@@ -1,0 +1,86 @@
+# Development image. Runs on every push to master, after CI passes.
+# GHCR gets MAJOR.MINOR.<UTC stamp> and :latest. The lab pulls that :latest.
+# Docker Hub gets the same image as :main once the repository variable
+# PUBLIC_RELEASE is 'true'. Docker Hub :latest comes from release.yml.
+
+name: Docker
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+concurrency:
+  group: docker
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  ghcr:
+    needs: ci
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.image.outputs.name }}:${{ steps.image.outputs.version }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - id: image
+        run: |
+          version="$(python3 scripts/stage.py vmboot-package "$(date -u +%Y%m%d%H%M%S)")"
+          echo "name=ghcr.io/${GITHUB_REPOSITORY,,}/vmboot" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: build/stage/vmboot-package
+          load: true
+          tags: |
+            ${{ steps.image.outputs.name }}:${{ steps.image.outputs.version }}
+            ${{ steps.image.outputs.name }}:latest
+          labels: |
+            org.opencontainers.image.version=${{ steps.image.outputs.version }}
+            org.opencontainers.image.title=vmboot
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.licenses=MIT
+            org.opencontainers.image.revision=${{ github.sha }}
+      - name: Push image
+        env:
+          IMAGE: ${{ steps.image.outputs.name }}
+          VERSION: ${{ steps.image.outputs.version }}
+        run: scripts/push_image.sh "$IMAGE:$VERSION" "$IMAGE:latest"
+
+  docker-hub:
+    needs: ghcr
+    if: vars.PUBLIC_RELEASE == 'true'
+    runs-on: ubuntu-24.04
+    environment: container-publish
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Copy the image to Docker Hub
+        env:
+          SOURCE: ${{ needs.ghcr.outputs.image }}
+        run: docker buildx imagetools create -t docker.io/pyt3r/vmboot:main "$SOURCE"

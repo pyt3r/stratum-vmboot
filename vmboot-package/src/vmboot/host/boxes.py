@@ -6,6 +6,7 @@ import re
 import shlex
 import tarfile
 import tempfile
+from dataclasses import replace
 from pathlib import Path
 
 from vmboot.errors import VmbootError
@@ -16,6 +17,8 @@ _PART = re.compile(r"^[A-Za-z0-9_.-]+$")
 _STAMPED_VERSION = re.compile(r"^\d+\.\d+\.\d{14}$")
 # QEMU and libvirt both consume this box format.
 BOX_FORMAT = "libvirt"
+# A GitHub release asset has to be smaller than this.
+MAX_BOX_BYTES = 2 * 1024**3
 
 
 def _sha256(path):
@@ -184,6 +187,20 @@ def recompress_box(path, runner):
             packed.unlink(missing_ok=True)
 
 
+def file_catalog(name, version, path):
+    """Vagrant catalog for one box file on this machine."""
+    path = Path(path).resolve()
+    provider = {
+        "name": BOX_FORMAT,
+        "url": path.as_uri(),
+        "checksum_type": "sha256",
+        "checksum": _sha256(path),
+        "architecture": "amd64",
+        "default_architecture": True,
+    }
+    return {"name": name, "versions": [{"version": version, "providers": [provider]}]}
+
+
 class Boxes:
     def __init__(self, lab):
         self.lab = lab
@@ -219,19 +236,63 @@ class Boxes:
         self.push(lab.box, lab.box_version, dest, "")
         return 0
 
-    def package(self, role, stamp=""):
+    def _role(self, role):
+        """Box name, parent box name, and builder layer."""
         lab = self.lab.inventory.lab
         if role == "base":
-            name = lab.box_name("base")
-            parent = lab.box
-            build_layer = "base"
+            found = lab.box_name("base"), lab.box, "base"
         elif role == "agent":
-            name = lab.box_name("agent")
-            parent = lab.box_name("base")
-            build_layer = "vm"
+            found = lab.box_name("agent"), lab.box_name("base"), "vm"
         else:
             raise VmbootError("Package base or agent.")
-        _require_name(name)
+        _require_name(found[0])
+        return found
+
+    def build(self, role, version, output, *, parent_file="", image=""):
+        """Build one box file without a registry VM.
+
+        `parent_file` is the parent .box on disk. The agent needs the base box of
+        the same version. Without it the base pulls its parent by name.
+        """
+        name, parent, build_layer = self._role(role)
+        _require_version(version)
+        output = Path(output).resolve()
+        if role == "agent" and not parent_file:
+            raise VmbootError("The agent box needs --parent with the base box file.")
+        if parent_file and not Path(parent_file).is_file():
+            raise VmbootError(f"Missing {parent_file}.")
+        inventory = self.lab.inventory
+        parent_version = version if role == "agent" else inventory.lab.box_version
+        if image:
+            lab = replace(inventory.lab, vmboot_image=image, vmboot_source="ghcr")
+            inventory = replace(inventory, lab=lab)
+        print(f"Building {name} {version} from {parent} {parent_version}.")
+        with tempfile.TemporaryDirectory() as tmp:
+            url = ""
+            if parent_file:
+                catalog = Path(tmp) / "parent.json"
+                catalog.write_text(
+                    json.dumps(file_catalog(parent, parent_version, parent_file), indent=2)
+                )
+                url = catalog.resolve().as_uri()
+            env = {
+                "STRATUM_BUILD_PARENT": parent,
+                "STRATUM_BUILD_PARENT_URL": url,
+                "STRATUM_BUILD_PARENT_VERSION": parent_version,
+                "STRATUM_BUILD_LAYER": build_layer,
+            }
+            self._build(env, output, inventory)
+        size = output.stat().st_size
+        if size >= MAX_BOX_BYTES:
+            raise VmbootError(
+                f"{output} is {size} bytes. A GitHub release asset must be under {MAX_BOX_BYTES}."
+            )
+        print(f"Wrote {output} ({size} bytes).")
+        return 0
+
+    def package(self, role, stamp=""):
+        lab = self.lab.inventory.lab
+        name, parent, build_layer = self._role(role)
         self.lab.inventory.require_registry()
         registry = self.lab.registry()
         parent_version = self._parent_version(build_layer, self._read_catalog(registry, parent))
@@ -415,12 +476,12 @@ class Boxes:
             return self.lab.inventory.lab.box_version
         return max(versions, key=_version_key)
 
-    def _build(self, env, output):
+    def _build(self, env, output, inventory=None):
         output = Path(output)
         output.parent.mkdir(parents=True, exist_ok=True)
         from vmboot.profile import write_builder
 
-        write_builder(self.lab.root, self.lab.inventory)
+        write_builder(self.lab.root, inventory or self.lab.inventory)
         builder = Vagrant(self.lab.runner, self.lab.root / "vm" / "builder", env=env)
         builder.destroy()
         try:

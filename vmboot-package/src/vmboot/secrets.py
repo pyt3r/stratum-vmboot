@@ -6,7 +6,16 @@ from pathlib import Path
 from vmboot.assets import secrets_template
 from vmboot.envfile import load, upsert
 
+TOKEN_PLACEHOLDER = "replace-with-github-token"
 KOMODO_PASSWORDS = ("KOMODO_DATABASE_PASSWORD", "KOMODO_INIT_ADMIN_PASSWORD")
+
+
+def has_token(path):
+    """True when the file holds a real token, not the seeded placeholder."""
+    path = Path(path)
+    if not path.is_file():
+        return False
+    return "".join(path.read_text().split()) not in {"", TOKEN_PLACEHOLDER}
 
 
 def secrets_dir(root):

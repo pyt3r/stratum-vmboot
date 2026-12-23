@@ -22,7 +22,7 @@ from vmboot.host.vagrant import Vagrant
 from vmboot.inventory import load_inventory, machine_dir
 from vmboot.profile import write_builder, write_machine
 from vmboot.run import Runner
-from vmboot.secrets import prepare
+from vmboot.secrets import has_token, prepare
 
 FORWARD = {"create", "update", "start"}
 GATE_ACTIONS = {
@@ -697,7 +697,7 @@ class Lab:
         if source != "ghcr":
             return
         pat = self.inventory.lab.token_path(self.root)
-        if not pat.is_file():
+        if not has_token(pat):
             return
         token = self.inventory.lab.guest.ghcr_token
         tmp = f"/tmp/{Path(token).name}"

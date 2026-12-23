@@ -60,15 +60,14 @@ module Vmboot
     env
   end
 
+  # nil when there is no usable token. A public image pulls without one.
   def self.ghcr_token_path
     path = profile["ghcr_token"]
-    unless path && File.file?(path)
-      raise "Missing #{path}. Paste a GitHub token with read:packages."
-    end
+    return nil unless path && File.file?(path)
+
     token = File.read(path).gsub(/\s+/, "")
-    if token.empty? || token == "replace-with-github-token"
-      raise "#{path} is empty. Paste a GitHub token with read:packages."
-    end
+    return nil if token.empty? || token == "replace-with-github-token"
+
     path
   end
 
@@ -123,7 +122,9 @@ module Vmboot
   end
 
   # Throwaway VM. vmboot sets STRATUM_BUILD_* and then packages the disk.
-  # The GHCR token is uploaded for the pull and removed before packaging.
+  # The GHCR token, when there is one, is uploaded for the pull and removed
+  # before packaging. The box keeps Vagrant's standard key, which Vagrant
+  # replaces on first boot, and it carries no SSH host keys or machine ID.
   # No generated env or overlay.
   def self.builder(config)
     data = profile
@@ -139,6 +140,7 @@ module Vmboot
     config.vm.box_url = parent_url unless parent_url.empty?
     config.vm.box_version = parent_version unless parent_version.empty?
     config.vm.box_check_update = false
+    config.ssh.insert_key = false
     prefix = data["name_prefix"] || "vmboot"
     config.vm.hostname = "#{prefix}-builder"
     config.vm.synced_folder ".", "/vagrant", disabled: true
@@ -153,8 +155,8 @@ module Vmboot
 
     token_guest = ghcr_token_guest
     token_tmp = "/tmp/#{File.basename(token_guest)}"
-    if layer == "base" && source == "ghcr"
-      pat = ghcr_token_path
+    pat = layer == "base" && source == "ghcr" ? ghcr_token_path : nil
+    if pat
       config.vm.provision "ghcr-token",
         type: "file",
         source: pat,
@@ -222,6 +224,23 @@ module Vmboot
         if command -v docker >/dev/null 2>&1; then
           docker image prune -f || true
         fi
+        cat > /etc/systemd/system/vmboot-ssh-host-keys.service <<'UNIT'
+        [Unit]
+        Description=Create missing SSH host keys
+        Before=ssh.service
+        ConditionPathExists=!/etc/ssh/ssh_host_ed25519_key
+
+        [Service]
+        Type=oneshot
+        ExecStart=/usr/bin/ssh-keygen -A
+
+        [Install]
+        WantedBy=ssh.service
+        UNIT
+        systemctl daemon-reload
+        systemctl enable vmboot-ssh-host-keys.service
+        rm -f /etc/ssh/ssh_host_* /var/lib/dbus/machine-id /var/lib/systemd/random-seed
+        truncate -s 0 /etc/machine-id
         sync
         if ! fstrim -av; then
           dd if=/dev/zero of=/zero.fill bs=1M status=none || true

@@ -1,24 +1,21 @@
-# Publish on every push to master, after CI passes.
-# One UTC stamp, MAJOR.MINOR.YYYYMMDDHHMMSS, is shared by the wheel and the vmboot image in that run.
-# People set MAJOR.MINOR in pyproject.toml with patch 0. scripts/stage.py replaces the patch
-# on a copy under build/stage and leaves the checkout alone.
-# The vmboot image is pushed as that version and as :latest. It is built from Dockerfile.registry
-# and installs the wheel that was just published to Azure Artifacts.
-# Azure Artifacts keeps a file once it is uploaded. A later release of the same name leaves that file.
+# Stable release. A vX.Y.Z tag publishes PyPI, the images, both boxes, and the
+# Vagrant catalog, in that order.
 #
-# Repository secret:
-#   AZURE_ARTIFACTS_TOKEN        Azure DevOps packaging token with read and write
-#   AZURE_ARTIFACTS_PAT          accepted until the token secret is renamed
-# Repository variable:
-#   AZURE_ARTIFACTS_SIMPLE_URL   feed pip URL, ending in /simple/
+# Nothing is published unless the run is for a tag and the repository variable
+# PUBLIC_RELEASE is 'true'. Every other run, including a manual one, builds and
+# boot-tests everything and then stops. Those boxes contain the current GHCR
+# :latest image instead of the release image.
 #
-# Add another Python package by listing it in the matrix below.
+# Environments:
+#   pypi               PyPI trusted publishing. No secret.
+#   container-publish  variable DOCKERHUB_USERNAME, secret DOCKERHUB_TOKEN
+#   github-pages       created by GitHub when Pages is turned on
 
 name: Release
 
 on:
   push:
-    branches: [master]
+    tags: ["v*"]
   workflow_dispatch:
 
 concurrency:
@@ -28,145 +25,234 @@ concurrency:
 permissions:
   contents: read
 
-jobs:
-  ci:
-    uses: ./.github/workflows/ci.yml
+env:
+  PARENT_TAG: debian-trixie64-13.20260519.1
+  PARENT_BOX: debian-trixie64-13.20260519.1-libvirt-amd64.box
+  PARENT_SHA256: 69ece6e82bed2511b053c305d256cba6772abecbd424de59675630d44bc8b022
+  VAGRANT_VERSION: 2.4.9-1
+  VAGRANT_LIBVIRT_VERSION: 0.12.2
 
-  stamp:
-    needs: ci
+jobs:
+  plan:
     runs-on: ubuntu-24.04
     outputs:
-      value: ${{ steps.stamp.outputs.value }}
+      version: ${{ steps.plan.outputs.version }}
+      publish: ${{ steps.plan.outputs.publish }}
+      image: ${{ steps.plan.outputs.image }}
     steps:
-      - id: stamp
-        run: echo "value=$(date -u +%Y%m%d%H%M%S)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          fetch-depth: 0
+      - id: plan
+        env:
+          PUBLIC_RELEASE: ${{ vars.PUBLIC_RELEASE }}
+        run: |
+          version="$(python3 -c 'import tomllib; print(tomllib.load(open("vmboot-package/pyproject.toml", "rb"))["project"]["version"])')"
+          image="ghcr.io/${GITHUB_REPOSITORY,,}/vmboot"
+          publish=false
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+              echo "Tag $GITHUB_REF_NAME does not match version $version in pyproject.toml."
+              exit 1
+            fi
+            if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/master; then
+              echo "Tag $GITHUB_REF_NAME is not on master."
+              exit 1
+            fi
+            if [ "$PUBLIC_RELEASE" = true ]; then
+              publish=true
+            fi
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+          echo "Version $version. Publish: $publish." >> "$GITHUB_STEP_SUMMARY"
 
-  publish-python:
-    needs: stamp
+  ci:
+    needs: plan
+    uses: ./.github/workflows/ci.yml
+
+  dist:
+    needs: [plan, ci]
     runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
+      - run: uv build --package vmboot --out-dir dist
+      - name: Install the wheel in a clean environment
+        run: |
+          uv venv --python 3.12 "$RUNNER_TEMP/clean"
+          uv pip install --python "$RUNNER_TEMP/clean/bin/python" dist/*.whl
+          "$RUNNER_TEMP/clean/bin/vmboot" --help
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: dist
+          path: |
+            dist/*.whl
+            dist/*.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  pypi:
+    needs: [plan, dist]
+    if: needs.plan.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    environment:
+      name: pypi
+      url: https://pypi.org/project/vmboot/
     permissions:
-      contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        package:
-          - vmboot-package
+      id-token: write
     steps:
-      - uses: actions/checkout@v5
-      - uses: astral-sh/setup-uv@v7
-      - name: Require the feed URL and token
-        env:
-          AZURE_ARTIFACTS_SIMPLE_URL: ${{ vars.AZURE_ARTIFACTS_SIMPLE_URL }}
-          AZURE_ARTIFACTS_TOKEN: ${{ secrets.AZURE_ARTIFACTS_TOKEN || secrets.AZURE_ARTIFACTS_PAT }}
-        run: |
-          test -n "$AZURE_ARTIFACTS_SIMPLE_URL" || {
-            echo "Set repository variable AZURE_ARTIFACTS_SIMPLE_URL"
-            exit 1
-          }
-          test -n "$AZURE_ARTIFACTS_TOKEN" || {
-            echo "Set repository secret AZURE_ARTIFACTS_TOKEN"
-            exit 1
-          }
-          case "${AZURE_ARTIFACTS_SIMPLE_URL%/}" in
-            */simple) ;;
-            *) echo "AZURE_ARTIFACTS_SIMPLE_URL must end in /simple/"; exit 1 ;;
-          esac
-      - name: Build and publish
-        env:
-          AZURE_ARTIFACTS_SIMPLE_URL: ${{ vars.AZURE_ARTIFACTS_SIMPLE_URL }}
-          AZURE_ARTIFACTS_TOKEN: ${{ secrets.AZURE_ARTIFACTS_TOKEN || secrets.AZURE_ARTIFACTS_PAT }}
-          STAMP: ${{ needs.stamp.outputs.value }}
-        run: |
-          simple="${AZURE_ARTIFACTS_SIMPLE_URL%/}"
-          publish="${simple%/simple}/upload"
-          echo "::add-mask::$AZURE_ARTIFACTS_TOKEN"
-          python3 scripts/stage.py "${{ matrix.package }}" "$STAMP"
-          uv build --out-dir "dist/${{ matrix.package }}" "build/stage/${{ matrix.package }}"
-          for file in "dist/${{ matrix.package }}"/*; do
-            set +e
-            output="$(
-              UV_PUBLISH_USERNAME=dummy \
-              UV_PUBLISH_PASSWORD="$AZURE_ARTIFACTS_TOKEN" \
-              uv publish --publish-url "$publish" "$file" 2>&1
-            )"
-            code=$?
-            set -e
-            printf '%s\n' "$output"
-            if [ "$code" -eq 0 ]; then
-              continue
-            fi
-            if printf '%s\n' "$output" | grep -q 'PackageAlreadyExistsException'; then
-              echo "Already on the feed: ${file##*/}"
-              continue
-            fi
-            exit "$code"
-          done
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: dist
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
+        with:
+          skip-existing: true
 
-  publish-vmboot-image:
-    needs: [stamp, publish-python]
+  image:
+    needs: [plan, pypi]
+    if: needs.plan.outputs.publish == 'true'
     runs-on: ubuntu-24.04
+    environment: container-publish
     permissions:
       contents: read
       packages: write
+    env:
+      GHCR_IMAGE: ${{ needs.plan.outputs.image }}
+      VERSION: ${{ needs.plan.outputs.version }}
     steps:
-      - uses: actions/checkout@v5
-      - name: Netrc for the image build
-        env:
-          AZURE_ARTIFACTS_TOKEN: ${{ secrets.AZURE_ARTIFACTS_TOKEN || secrets.AZURE_ARTIFACTS_PAT }}
-        run: |
-          echo "::add-mask::$AZURE_ARTIFACTS_TOKEN"
-          umask 077
-          printf 'machine pkgs.dev.azure.com\nlogin dummy\npassword %s\n' "$AZURE_ARTIFACTS_TOKEN" \
-            > "$RUNNER_TEMP/azure.netrc"
-      - id: image
-        env:
-          STAMP: ${{ needs.stamp.outputs.value }}
-        run: |
-          repo="$(printf '%s' '${{ github.repository }}' | tr '[:upper:]' '[:lower:]')"
-          version="$(python3 scripts/stage.py vmboot-package "$STAMP")"
-          echo "name=ghcr.io/${repo}/vmboot" >> "$GITHUB_OUTPUT"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-      - uses: docker/login-action@v4
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - uses: docker/build-push-action@v7
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: vmboot-package
-          file: vmboot-package/Dockerfile.registry
           load: true
           tags: |
-            ${{ steps.image.outputs.name }}:${{ steps.image.outputs.version }}
-            ${{ steps.image.outputs.name }}:latest
+            ${{ env.GHCR_IMAGE }}:${{ env.VERSION }}
+            docker.io/pyt3r/vmboot:${{ env.VERSION }}
+            docker.io/pyt3r/vmboot:latest
           labels: |
-            org.opencontainers.image.version=${{ steps.image.outputs.version }}
+            org.opencontainers.image.version=${{ env.VERSION }}
+            org.opencontainers.image.title=vmboot
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.licenses=MIT
             org.opencontainers.image.revision=${{ github.sha }}
-          secret-files: |
-            azure_netrc=${{ runner.temp }}/azure.netrc
-          build-args: |
-            AZURE_INDEX_URL=${{ vars.AZURE_ARTIFACTS_SIMPLE_URL }}
-            PACKAGE_VERSION=${{ steps.image.outputs.version }}
-            IMAGE_VERSION=${{ steps.image.outputs.version }}
       - name: Push image
-        env:
-          IMAGE: ${{ steps.image.outputs.name }}
-          VERSION: ${{ steps.image.outputs.version }}
         run: |
-          set -euo pipefail
-          push_tag() {
-            local tag="$1"
-            local attempt
-            for attempt in 1 2 3; do
-              if docker push "$tag"; then
-                return 0
-              fi
-              if [ "$attempt" -eq 3 ]; then
-                return 1
-              fi
-              echo "Push of $tag failed (attempt $attempt). Retrying."
-              sleep $((attempt * 20))
-            done
-          }
-          push_tag "${IMAGE}:${VERSION}"
-          push_tag "${IMAGE}:latest"
+          scripts/push_image.sh "$GHCR_IMAGE:$VERSION" \
+            "docker.io/pyt3r/vmboot:$VERSION" docker.io/pyt3r/vmboot:latest
+
+  boxes:
+    needs: [plan, dist, image]
+    if: >-
+      !cancelled() && needs.dist.result == 'success' &&
+      (needs.image.result == 'success' || needs.plan.outputs.publish == 'false')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: write
+      packages: read
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      IMAGE: ${{ needs.plan.outputs.image }}:${{ needs.plan.outputs.publish == 'true' && needs.plan.outputs.version || 'latest' }}
+      VAGRANT_DEFAULT_PROVIDER: libvirt
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Require KVM
+        run: |
+          if [ ! -e /dev/kvm ]; then
+            echo "This runner has no /dev/kvm. Use a self-hosted runner for the boxes job."
+            exit 1
+          fi
+          sudo chmod 666 /dev/kvm
+      - name: Install libvirt and Vagrant
+        run: |
+          curl -fsSL https://apt.releases.hashicorp.com/gpg \
+            | sudo gpg --dearmor -o /usr/share/keyrings/hashicorp.gpg
+          echo "deb [signed-by=/usr/share/keyrings/hashicorp.gpg] https://apt.releases.hashicorp.com noble main" \
+            | sudo tee /etc/apt/sources.list.d/hashicorp.list
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            "vagrant=$VAGRANT_VERSION" build-essential dnsmasq-base libguestfs-tools \
+            libvirt-clients libvirt-daemon-system libvirt-dev qemu-system-x86 qemu-utils rsync
+          vagrant plugin install vagrant-libvirt --plugin-version "$VAGRANT_LIBVIRT_VERSION"
+          sudo systemctl start libvirtd
+          sudo usermod -aG libvirt "$USER"
+          # libguestfs reads the host kernel when vagrant packages a box.
+          sudo chmod a+r /boot/vmlinuz-*
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
+      - run: uv sync --all-packages --frozen
+      - name: Download the parent box
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p boxes
+          gh release download "$PARENT_TAG" --pattern "$PARENT_BOX" --dir boxes
+          echo "$PARENT_SHA256  boxes/$PARENT_BOX" | sha256sum -c -
+      - name: Build both boxes
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+        run: |
+          install -d -m 700 ci/secrets
+          (umask 077 && printf '%s' "$GHCR_TOKEN" > ci/secrets/ghcr-token)
+          cd ci
+          # sg gives this step the libvirt group without a new login.
+          sg libvirt -c "../.venv/bin/vmboot host box build base --version $VERSION \
+            --parent ../boxes/$PARENT_BOX --image $IMAGE \
+            --output ../boxes/stratum-base-$VERSION.box"
+          sg libvirt -c "../.venv/bin/vmboot host box build agent --version $VERSION \
+            --parent ../boxes/stratum-base-$VERSION.box --image $IMAGE \
+            --output ../boxes/stratum-agent-$VERSION.box"
+          rm -rf secrets
+      - name: Boot each box twice
+        run: |
+          for role in base agent; do
+            sg libvirt -c ".venv/bin/python scripts/boot_test.py $role $VERSION boxes/stratum-$role-$VERSION.box"
+          done
+      - name: Report sizes
+        run: |
+          (cd boxes && sha256sum stratum-*.box && ls -l stratum-*.box) | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Create the GitHub release
+        if: needs.plan.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Assets upload to a draft, so the release never appears without its boxes.
+          gh release create "v$VERSION" --draft --verify-tag --generate-notes --title "v$VERSION"
+          gh release upload "v$VERSION" boxes/stratum-base-"$VERSION".box boxes/stratum-agent-"$VERSION".box
+          gh release edit "v$VERSION" --draft=false --latest
+
+  pages:
+    needs: [plan, boxes]
+    if: "!cancelled() && needs.boxes.result == 'success' && needs.plan.outputs.publish == 'true'"
+    runs-on: ubuntu-24.04
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Write the Vagrant catalogs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases" \
+            | python3 scripts/box_catalog.py site
+      - uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b # v4
+        with:
+          path: site
+      - id: deploy
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4

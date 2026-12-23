@@ -1,16 +1,36 @@
 [project]
-name = "vmboot-package"
-version = "0.1.0"
-description = "Boot and update lab VMs."
+name = "vmboot"
+version = "0.2.0"
+description = "Boot and update a small lab of Vagrant VMs from one inventory file."
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "pyt3r" }]
 requires-python = ">=3.12"
 dependencies = []
+keywords = ["vagrant", "homelab", "libvirt", "qemu", "docker-compose", "tailscale"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Environment :: Console",
+  "Intended Audience :: System Administrators",
+  "Operating System :: MacOS",
+  "Operating System :: POSIX :: Linux",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: System :: Systems Administration",
+]
+
+[project.urls]
+Homepage = "https://github.com/pyt3r/stratum-vmboot"
+Source = "https://github.com/pyt3r/stratum-vmboot"
+Issues = "https://github.com/pyt3r/stratum-vmboot/issues"
 
 [project.scripts]
 vmboot = "vmboot.cli:main"
 
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
