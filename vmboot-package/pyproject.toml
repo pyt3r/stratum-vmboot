@@ -1,6 +1,6 @@
 [project]
 name = "vmboot"
-version = "0.2.0"
+version = "0.0.0"
 description = "Boot and update a small lab of Vagrant VMs from one inventory file."
 readme = "README.md"
 license = "MIT"

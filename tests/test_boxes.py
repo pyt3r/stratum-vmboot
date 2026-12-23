@@ -53,7 +53,7 @@ def test_catalog_lists_stamped_releases_newest_first():
     found = box_catalog.catalog(
         "agent",
         [
-            release("0.2.20261223080000"),
+            release("0.0.20261223080000"),
             release("0.10.20261223120000"),
             release("0.11.20261223130000", draft=True),
             release("0.12.20261223140000", prerelease=True),
@@ -63,7 +63,7 @@ def test_catalog_lists_stamped_releases_newest_first():
     assert found["name"] == "stratum/agent"
     assert [item["version"] for item in found["versions"]] == [
         "0.10.20261223120000",
-        "0.2.20261223080000",
+        "0.0.20261223080000",
     ]
     provider = found["versions"][0]["providers"][0]
     assert provider["url"] == "https://example.test/v0.10.20261223120000/agent.box"
@@ -72,8 +72,8 @@ def test_catalog_lists_stamped_releases_newest_first():
 
 def test_catalog_needs_a_digest_and_an_asset():
     with pytest.raises(ValueError, match="digest"):
-        box_catalog.catalog("base", [release("0.2.20261223080000", digest=None)])
-    empty = release("0.2.20261223080000")
+        box_catalog.catalog("base", [release("0.0.20261223080000", digest=None)])
+    empty = release("0.0.20261223080000")
     empty["assets"] = []
     with pytest.raises(ValueError, match="exactly one stratum/base"):
         box_catalog.catalog("base", [empty])
@@ -93,8 +93,8 @@ def test_parent_catalog_rejects_a_changed_checksum():
 
 def test_catalog_main_writes_both_files(tmp_path, monkeypatch):
     pages = [
-        [release("0.2.20261223080000")],
-        [release("0.2.20261223100000"), parent()],
+        [release("0.0.20261223080000")],
+        [release("0.0.20261223100000"), parent()],
     ]
     monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(pages)))
     assert box_catalog.main([str(tmp_path)]) == 0
