@@ -96,6 +96,10 @@ def _guest_profile(inventory):
         "secrets": guest.secrets,
         "overlay": guest.overlay,
         "ghcr_token": guest.ghcr_token,
+        "boxes": guest.boxes,
+        "packages": guest.packages,
+        "images": guest.images,
+        "title": inventory.lab.title,
     }
 
 

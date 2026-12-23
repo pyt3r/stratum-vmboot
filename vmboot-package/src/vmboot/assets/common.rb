@@ -179,9 +179,10 @@ module Vmboot
         env: bootstrap_env("builder"),
         run: "once"
     else
-      guest = data["guest_dir"] || guest_dir
+      guest_tree = data["guest_dir"] || guest_dir
       work = work_dir
-      config.vm.synced_folder guest, work, type: "rsync"
+      layout = data["guest"] || {}
+      config.vm.synced_folder guest_tree, work, type: "rsync"
       profiles = Array(data["compose_profiles"]).map { |item| "--profile #{item}" }.join(" ")
       config.vm.provision "pull",
         type: "shell",
@@ -190,7 +191,13 @@ module Vmboot
           "TS_AUTHKEY" => "placeholder",
           "TS_TAG" => "placeholder",
           "PERIPHERY_CORE_ADDRESS" => "ws://127.0.0.1:9120",
-          "VMBOOT_WORK" => work
+          "VMBOOT_WORK" => work,
+          "COMPOSE_PROJECT_NAME" => layout["compose_project"] || "vmboot",
+          "KOMODO_TITLE" => layout["title"] || data["title"] || "vmboot",
+          "STRATUM_WORK" => work,
+          "STRATUM_BOXES" => layout["boxes"] || "/srv/vmboot-boxes",
+          "STRATUM_PACKAGES" => layout["packages"] || "/srv/vmboot-packages",
+          "STRATUM_IMAGES" => layout["images"] || "/srv/vmboot-images"
         },
         inline: <<~SH
           set -eu

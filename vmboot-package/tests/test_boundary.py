@@ -79,6 +79,8 @@ def test_common_rb_reads_the_profile():
     assert "def self.bootstrap_path" in common
     assert "def self.profile" in common
     assert "\n      end\n" not in common.split("def self.mount_script", 1)[1]
+    assert "STRATUM_BOXES" in common
+    assert "COMPOSE_PROJECT_NAME" in common
     assert bootstrap_sh().is_file()
 
 
