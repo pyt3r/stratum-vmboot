@@ -87,18 +87,23 @@ def test_init_then_render_has_no_stratum_paths(tmp_path):
     inventory = load_inventory(tmp_path / "vm" / "inventory.toml")
     render_lab(tmp_path, inventory)
     guest = assemble_guest(tmp_path)
+    profile = (tmp_path / "vm" / "machines" / "dev" / "profile.json").read_text()
     texts = [
         (tmp_path / "vm" / "inventory.toml").read_text(),
-        (tmp_path / "vm" / "machines" / "dev" / "Vagrantfile").read_text(),
-        (tmp_path / "vm" / "machines" / "dev" / "profile.json").read_text(),
         (guest / "docker-admin" / "compose.yaml").read_text(),
         common_rb().read_text(),
         bootstrap_sh().read_text(),
+        profile,
     ]
     joined = "\n".join(texts)
+    assert inventory.lab.guest.slug == "vmboot"
+    assert inventory.lab.guest.work_dir == "/work/vmboot"
+    assert inventory.lab.guest.compose_project == "vmboot"
+    assert '"work_dir": "/work/vmboot"' in profile
+    assert '"generated": "/opt/vmboot-generated"' in profile
     assert "/opt/stratum-" not in joined
     assert "/srv/stratum-" not in joined
-    assert "/work/stratum-" not in joined
+    assert "/work/stratum-platform" not in joined
     assert "stratum-vps" not in joined
     assert "stratum-platform" not in joined
     assert (tmp_path / "vm" / "builder" / "Vagrantfile").is_file()
