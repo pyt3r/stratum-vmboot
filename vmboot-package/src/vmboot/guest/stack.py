@@ -51,12 +51,15 @@ def install_stack_files(work, komodo_root, vm_env):
     return names
 
 
-def profiles_for(role):
+def profiles_for(role, vm_env=None):
+    raw = None if vm_env is None else vm_env.get("STRATUM_PROFILES")
+    if raw is not None:
+        return tuple(item.strip() for item in raw.split(",") if item.strip())
     if role == "admin":
-        return ("hub",)
+        return ("hub", "managed")
     if role == "registry":
-        return ("registry",)
-    return ()
+        return ("registry", "managed")
+    return ("managed",)
 
 
 def services_from_config(config):
@@ -109,11 +112,12 @@ def recreate_project(runner, directory, name):
 
 
 class Compose:
-    def __init__(self, runner, work, env_files, extra=None):
+    def __init__(self, runner, work, env_files, extra=None, profiles=()):
         self.runner = runner
         self.directory = str(Path(work) / "docker-admin")
         self.env_files = [str(path) for path in env_files if path]
         self.extra = dict(extra or {})
+        self.profiles = tuple(profiles)
 
     def _env(self):
         env = os.environ.copy()
@@ -124,6 +128,8 @@ class Compose:
         command = ["docker", "compose"]
         for path in self.env_files:
             command.extend(["--env-file", path])
+        for profile in self.profiles:
+            command.extend(["--profile", profile])
         command.extend(args)
         return self.runner.run(command, cwd=self.directory, env=self._env(), check=check)
 

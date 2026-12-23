@@ -28,28 +28,57 @@ def chmod_tree(path):
         path.chmod(0o600)
 
 
-def _example_destination(root, example):
-    relative = example.relative_to(template_dir(root))
-    name = relative.name.removesuffix(".example")
-    return secrets_dir(root) / relative.parent / name
+def _inside_repo(root, path):
+    try:
+        Path(path).resolve().relative_to(Path(root).resolve())
+    except ValueError:
+        return False
+    return True
 
 
-def seed(root, core_vm):
+def _copy_if_missing(source, dest, created):
+    if dest.exists() or not source.is_file():
+        return
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(source.read_text())
+    created.append(dest)
+
+
+def _legacy_example(root, relative):
+    example = template_dir(root) / relative
+    if example.is_file():
+        return example
+    return None
+
+
+def seed(root, inventory):
     root = Path(root)
     created = []
-    for example in sorted(template_dir(root).rglob("*.example")):
-        dest = _example_destination(root, example)
-        if dest.exists():
+    templates = template_dir(root)
+    token = inventory.lab.token_path(root)
+    token_example = templates / "ghcr-token.example"
+    _copy_if_missing(token_example, token, created)
+    core = inventory.lab.core_vm
+    for vm in inventory.vms:
+        dest_dir = vm.secret_dir(root)
+        tail_example = templates / "tailscale.env.example"
+        if not tail_example.is_file():
+            tail_example = _legacy_example(root, Path("vms") / vm.name / "tailscale.env.example")
+        if tail_example:
+            _copy_if_missing(tail_example, dest_dir / "tailscale.env", created)
+        if vm.name != core:
             continue
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_text(example.read_text())
-        created.append(dest)
-    _fill_komodo_passwords(root, core_vm)
+        komodo_example = templates / "komodo.env.example"
+        if not komodo_example.is_file():
+            komodo_example = _legacy_example(root, Path("vms") / vm.name / "komodo.env.example")
+        if komodo_example:
+            _copy_if_missing(komodo_example, dest_dir / "komodo.env", created)
+        _fill_komodo_passwords(dest_dir / "komodo.env")
     return created
 
 
-def _fill_komodo_passwords(root, core_vm):
-    path = secrets_dir(root) / "vms" / core_vm / "komodo.env"
+def _fill_komodo_passwords(path):
+    path = Path(path)
     if not path.is_file():
         return
     values = load(path)
@@ -60,10 +89,28 @@ def _fill_komodo_passwords(root, core_vm):
         upsert(path, key, secrets.token_hex(24))
         changed = True
     if changed:
-        print(f"Filled empty Komodo passwords in secrets/vms/{core_vm}/komodo.env.")
+        print(f"Filled empty Komodo passwords in {path}.")
 
 
-def prepare(root, core_vm):
-    created = seed(root, core_vm)
-    chmod_tree(secrets_dir(root))
+def prepare(root, inventory):
+    created = seed(root, inventory)
+    token = inventory.lab.token_path(root)
+    if token.exists():
+        chmod_tree(token)
+    seen = set()
+    repo_secrets = secrets_dir(root)
+    chmod_repo = False
+    for vm in inventory.vms:
+        folder = vm.secret_dir(root)
+        if folder in seen:
+            continue
+        seen.add(folder)
+        if folder.exists():
+            chmod_tree(folder)
+        if _inside_repo(root, folder) and repo_secrets.exists():
+            chmod_repo = True
+    if chmod_repo:
+        chmod_tree(repo_secrets)
+    elif token.exists() and _inside_repo(root, token) and repo_secrets.exists():
+        chmod_tree(repo_secrets)
     return created

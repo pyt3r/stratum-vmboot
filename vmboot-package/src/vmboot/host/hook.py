@@ -200,7 +200,9 @@ def maybe_start_admin(lab, finder=which, plugins=None):
     if tool_report(finder, platform=lab.platform, plugins=plugins):
         return
     current = lab.current_host()
-    admin = lab.inventory.vm(lab.inventory.lab.core_vm)
+    if not lab.inventory.lab.core_vm:
+        return
+    admin = lab.inventory.require_core()
     if current is None or admin.host != current.name:
         return
     status = lab.vagrant_for(admin).status()

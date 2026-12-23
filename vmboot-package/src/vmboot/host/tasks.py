@@ -39,7 +39,10 @@ def _sequence(label, labels):
 
 
 def _editor_vms(inventory):
+    if not inventory.lab.core_vm:
+        return list(inventory.vms)
     names = {inventory.lab.core_vm, inventory.lab.registry_vm}
+    names.discard("")
     return [vm for vm in inventory.vms if vm.name in names]
 
 
@@ -74,54 +77,61 @@ def render_tasks(inventory):
     tasks = [
         _task("View VMs", ["host", "view"], _presentation(focus=True)),
         _task("Install Lab Tools", ["host", "install-tools"], _presentation()),
-        _task("Mirror Base Box", ["host", "box", "mirror-base"], _presentation()),
-        _task(
-            "Package & Push Box - base",
-            ["host", "box", "package", "base"],
-            _presentation(),
-        ),
-        _task(
-            "Package & Push Box - agent",
-            ["host", "box", "package", "agent"],
-            _presentation(),
-        ),
-        _sequence(
-            "Package & Push Box - base then agent",
-            ["Package & Push Box - base", "Package & Push Box - agent"],
-        ),
-        _task(
-            "Package & Push Python (all)",
-            ["host", "publish", "python"],
-            _presentation(),
-        ),
-        _task(
-            "Package & Push Images (all)",
-            ["host", "publish", "image"],
-            _presentation(),
-        ),
-        _sequence(
-            "Package & Push Python then Images (all)",
-            ["Package & Push Python (all)", "Package & Push Images (all)"],
-        ),
-        _task("Check Artifacts (all)", ["host", "artifacts"], _presentation()),
     ]
+    if inventory.lab.registry_vm:
+        tasks.extend(
+            [
+                _task("Mirror Base Box", ["host", "box", "mirror-base"], _presentation()),
+                _task(
+                    "Package & Push Box - base",
+                    ["host", "box", "package", "base"],
+                    _presentation(),
+                ),
+                _task(
+                    "Package & Push Box - agent",
+                    ["host", "box", "package", "agent"],
+                    _presentation(),
+                ),
+                _sequence(
+                    "Package & Push Box - base then agent",
+                    ["Package & Push Box - base", "Package & Push Box - agent"],
+                ),
+                _task(
+                    "Package & Push Python (all)",
+                    ["host", "publish", "python"],
+                    _presentation(),
+                ),
+                _task(
+                    "Package & Push Images (all)",
+                    ["host", "publish", "image"],
+                    _presentation(),
+                ),
+                _sequence(
+                    "Package & Push Python then Images (all)",
+                    ["Package & Push Python (all)", "Package & Push Images (all)"],
+                ),
+            ]
+        )
+        if inventory.lab.core_vm:
+            tasks.append(_task("Check Artifacts (all)", ["host", "artifacts"], _presentation()))
     for vm in _editor_vms(inventory):
         tasks.extend(_vm_tasks(vm))
     registry = inventory.lab.registry_vm
     admin = inventory.lab.core_vm
-    update_both = f"Update VM {registry} then {admin}"
-    tasks.append(
-        _sequence(
-            update_both,
-            [f"Update VM {registry}", f"Update VM {admin}"],
+    if registry and admin:
+        update_both = f"Update VM {registry} then {admin}"
+        tasks.append(
+            _sequence(
+                update_both,
+                [f"Update VM {registry}", f"Update VM {admin}"],
+            )
         )
-    )
-    tasks.append(
-        _sequence(
-            "Package, Push, & Update (registry & admin)",
-            ["Package & Push Python then Images (all)", update_both],
+        tasks.append(
+            _sequence(
+                "Package, Push, & Update (registry & admin)",
+                ["Package & Push Python then Images (all)", update_both],
+            )
         )
-    )
     return {"version": "2.0.0", "tasks": tasks}
 
 
@@ -131,10 +141,10 @@ def tasks_text(inventory):
 
 def write_tasks(root, inventory, *, check=False):
     root = Path(root)
-    files = (
-        (root / ".vscode" / "tasks.json", tasks_text(inventory)),
-        (root / "vm" / "guest" / "komodo" / "actions.json", actions_text(inventory)),
-    )
+    files = [(root / ".vscode" / "tasks.json", tasks_text(inventory))]
+    if inventory.lab.core_vm:
+        files.append((root / "vm" / "guest" / "komodo" / "actions.json", actions_text(inventory)))
+    files = tuple(files)
     if check:
         for path, text in files:
             current = path.read_text() if path.is_file() else ""

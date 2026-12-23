@@ -79,11 +79,11 @@ def _kept_entries(name, entries):
     return [item for item in entries if _STAMPED_VERSION.fullmatch(str(item.get("version", "")))]
 
 
-def box_role(vm):
+def box_role(inventory, vm):
     """Role box this VM boots. Admin and the registry boot the lab Debian box."""
-    if vm.role == "registry":
+    if inventory.is_registry(vm):
         raise VmbootError(f"{vm.name} is the registry and is not packaged.")
-    if vm.role == "admin":
+    if inventory.is_core(vm):
         return None
     return "agent"
 
@@ -188,6 +188,7 @@ class Boxes:
         lab = self.lab.inventory.lab
         _require_name(lab.box)
         _require_version(lab.box_version)
+        self.lab.inventory.require_registry()
         self.lab.registry()
         out_dir = self.lab.root / "build" / "boxes"
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -218,6 +219,7 @@ class Boxes:
         else:
             raise VmbootError("Package base or agent.")
         _require_name(name)
+        self.lab.inventory.require_registry()
         registry = self.lab.registry()
         parent_version = self._parent_version(build_layer, self._read_catalog(registry, parent))
         version = release_version(
@@ -401,6 +403,9 @@ class Boxes:
     def _build(self, env, output):
         output = Path(output)
         output.parent.mkdir(parents=True, exist_ok=True)
+        from vmboot.profile import write_builder
+
+        write_builder(self.lab.root, self.lab.inventory)
         builder = Vagrant(self.lab.runner, self.lab.root / "vm" / "builder", env=env)
         builder.destroy()
         try:

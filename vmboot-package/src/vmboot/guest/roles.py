@@ -109,12 +109,21 @@ def _pull_images(runner, work, vm_env):
             print(result.err.strip() or f"Could not pull {image}.")
 
 
-def _compose(runner, paths, extra):
+def _guest_profiles(vm_env):
+    return profiles_for(vm_env.get("STRATUM_ROLE", ""), vm_env)
+
+
+def _has_profile(vm_env, name):
+    return name in _guest_profiles(vm_env)
+
+
+def _compose(runner, paths, extra, vm_env=None):
     env_files = [paths.generated / "vm.env", paths.secrets / "tailscale.env"]
     komodo_env = paths.secrets / "komodo.env"
     if komodo_env.is_file():
         env_files.append(komodo_env)
-    return Compose(runner, paths.work, env_files, extra)
+    profiles = _guest_profiles(vm_env) if vm_env is not None else ()
+    return Compose(runner, paths.work, env_files, extra, profiles=profiles)
 
 
 def _client(runner, container_id, transport, sleep, attempts):
@@ -126,7 +135,7 @@ def _client(runner, container_id, transport, sleep, attempts):
     return KomodoClient(
         transport,
         domain=os.environ.get("GHCR_DOMAIN", "ghcr.io"),
-        user=os.environ.get("GHCR_USER", "pyt3r"),
+        user=os.environ.get("GHCR_USER", ""),
         sleep=sleep,
         attempts=attempts,
     )
@@ -207,6 +216,16 @@ def _guests(vm_env):
     ]
 
 
+def _start_listed_stacks(runner, paths):
+    for name, _relative in listed_stacks(paths.work):
+        run_dir = paths.komodo / "stacks" / name
+        compose_file = run_dir / "compose.yaml"
+        if not compose_file.is_file():
+            print(f"Missing {compose_file}, so that stack was not started.")
+            continue
+        recreate_project(runner, run_dir, name)
+
+
 def _admin_hub(paths, runner, vm_env, names, stack, transport, sleep, attempts):
     komodo_env = load(paths.secrets / "komodo.env")
     db_pass = komodo_env.get("KOMODO_DATABASE_PASSWORD", "")
@@ -242,25 +261,28 @@ def update_guest(paths, runner, *, expect_vm="", transport=None, sleep=None, att
     vm_env, auth = _load_guest(paths)
     if expect_vm and vm_env["STRATUM_VM"] != expect_vm:
         raise VmbootError(f"This guest is {vm_env['STRATUM_VM']}, not {expect_vm}.")
-    role = vm_env["STRATUM_ROLE"]
     domain = os.environ.get("GHCR_DOMAIN", "ghcr.io")
     image = os.environ.get("VMBOOT_IMAGE", "")
     extra = {"TS_AUTHKEY": auth, "PERIPHERY_ONBOARDING_KEY": ""}
-    if role == "admin":
+    managed = _has_profile(vm_env, "managed")
+    hub = _has_profile(vm_env, "hub")
+    registry = _has_profile(vm_env, "registry")
+    if hub:
         _login_for_pull(paths, runner)
         _pull_images(runner, paths.work, vm_env)
     else:
         runner.run(["docker", "logout", domain])
     names = install_stack_files(paths.work, paths.komodo, vm_env)
-    stack = _compose(runner, paths, extra)
+    stack = _compose(runner, paths, extra, vm_env)
     stack.run(["up", "-d"])
     stack.run(["up", "-d", "--force-recreate", "--no-deps", "routes", "dozzle-agent"])
-    if role == "admin":
+    if hub:
         _admin_hub(paths, runner, vm_env, names, stack, transport, sleep, attempts)
-    else:
+    elif managed:
         staged = _onboarding_for_periphery(paths, runner, image)
         stack.extra["PERIPHERY_ONBOARDING_KEY"] = staged
-    stack.run(["up", "-d", "--force-recreate", "--no-deps", "periphery"])
+    if managed:
+        stack.run(["up", "-d", "--force-recreate", "--no-deps", "periphery"])
     if not stack.tailscale_up():
         tag = vm_env.get("TS_TAG", "")
         raise VmbootError(
@@ -268,12 +290,10 @@ def update_guest(paths, runner, *, expect_vm="", transport=None, sleep=None, att
             f"The auth key must be allowed to assign tag:{tag}. "
             "Paste a reusable key that includes that tag, then run this again."
         )
-    if role == "registry":
+    if registry:
         _ensure_stores(runner, image)
         stack.run(
             [
-                "--profile",
-                "registry",
                 "up",
                 "-d",
                 "--force-recreate",
@@ -284,6 +304,8 @@ def update_guest(paths, runner, *, expect_vm="", transport=None, sleep=None, att
                 "catalog",
             ]
         )
+    if not managed:
+        _start_listed_stacks(runner, paths)
     listed = stack.run(["ps"], check=False)
     if listed.out:
         print(listed.out, end="" if listed.out.endswith("\n") else "\n")
@@ -294,10 +316,10 @@ def sync_guest_stacks(
     paths, runner, *, transport=None, sleep=None, attempts=30, server="", redeploy=False
 ):
     vm_env, _auth = _load_guest(paths)
-    if vm_env.get("STRATUM_ROLE") != "admin":
+    if not _has_profile(vm_env, "hub"):
         raise VmbootError("Komodo stack sync runs on the admin guest.")
     komodo_env = load(paths.secrets / "komodo.env")
-    stack = _compose(runner, paths, {})
+    stack = _compose(runner, paths, {}, vm_env)
     client = _client(runner, stack.service_id("komodo"), transport, sleep, attempts)
     jwt = client.login(
         vm_env.get("KOMODO_INIT_ADMIN_USERNAME", ""),
@@ -390,7 +412,10 @@ def _login_for_pull(paths, runner):
     if not _guest_pulls_ghcr(paths):
         return
     domain = os.environ.get("GHCR_DOMAIN", "ghcr.io")
-    user = os.environ.get("GHCR_USER", "pyt3r")
+    user = os.environ.get("GHCR_USER", "")
+    if not user:
+        print("GHCR_USER is empty, so the guest did not log in to GHCR.")
+        return
     _ghcr_login(runner, domain, user, paths.ghcr_token)
 
 
@@ -402,8 +427,8 @@ def _collect_images(paths, runner):
     role = vm_env.get("STRATUM_ROLE", "")
     if not role:
         raise VmbootError(f"STRATUM_ROLE is empty in {vm_env_path}.")
-    stack = _compose(runner, paths, {})
-    profiles = profiles_for(role)
+    stack = _compose(runner, paths, {}, vm_env)
+    profiles = profiles_for(role, vm_env)
     images = []
     seen = set()
     _add_images(images, seen, stack.config_images(profiles))
@@ -537,7 +562,7 @@ def guest_artifacts(paths, runner, *, vm="", as_json=False, fetch=None, read=Non
         inventory.vm(vm)
     if fetch is None or read is None or box_status is None:
         vm_env, _auth = _load_guest(paths)
-        if vm_env.get("STRATUM_ROLE") != "admin":
+        if not _has_profile(vm_env, "hub"):
             raise VmbootError("The artifact report runs on the admin guest.")
     if fetch is None:
         fetch = _registry_fetch(paths, runner)
@@ -556,7 +581,8 @@ def guest_artifacts(paths, runner, *, vm="", as_json=False, fetch=None, read=Non
 
 
 def _registry_fetch(paths, runner):
-    stack = _compose(runner, paths, {})
+    vm_env = load(paths.generated / "vm.env")
+    stack = _compose(runner, paths, {}, vm_env)
     container_id = stack.service_id("tailscale")
     if not container_id:
         raise VmbootError("The tailscale container is not running.")
@@ -565,6 +591,7 @@ def _registry_fetch(paths, runner):
         raise VmbootError("VMBOOT_IMAGE is empty.")
     transport = DockerNetworkTransport(runner, image, container_id)
     inventory = load_inventory(Path(paths.work) / "vm" / "inventory.toml")
+    inventory.require_registry()
     base = inventory.lab.registry_url
 
     def fetch(path, headers=None):
@@ -583,7 +610,7 @@ def _registry_fetch(paths, runner):
 def _komodo_read(paths, runner):
     vm_env, _auth = _load_guest(paths)
     komodo_env = load(paths.secrets / "komodo.env")
-    stack = _compose(runner, paths, {})
+    stack = _compose(runner, paths, {}, vm_env)
     container_id = stack.service_id("komodo")
     if not container_id:
         raise VmbootError("The komodo container is not running.")
@@ -618,7 +645,7 @@ def relay(paths, runner, args, *, capture=False):
     if not vm_env_path.is_file():
         raise VmbootError(f"Missing {vm_env_path}.")
     vm_env = load(vm_env_path)
-    if vm_env.get("STRATUM_ROLE") != "admin":
+    if not _has_profile(vm_env, "hub"):
         raise VmbootError("The Komodo relay runs on the admin guest.")
     if len(args) < 2:
         raise VmbootError("Name a host and a host command to relay.")
@@ -637,7 +664,7 @@ def relay(paths, runner, args, *, capture=False):
             raise VmbootError("KOMODO_ONBOARDING_KEY is empty in komodo.env.")
         command = [*command, "--key-stdin"]
         stdin = key + "\n"
-    stack = _compose(runner, paths, {})
+    stack = _compose(runner, paths, {}, vm_env)
     container_id = stack.service_id("tailscale")
     if not container_id:
         raise VmbootError("The tailscale container is not running.")

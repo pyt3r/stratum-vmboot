@@ -22,6 +22,7 @@ from vmboot.host.pipeline import Pipeline
 from vmboot.host.publish import Publisher, stage_package, utc_stamp
 from vmboot.host.tasks import write_tasks
 from vmboot.inventory import find_root, load_inventory
+from vmboot.profile import init_lab, render_lab
 from vmboot.run import Runner
 
 
@@ -88,6 +89,8 @@ def _build_parser():
         sub.add_argument("name")
     host_commands.add_parser("view")
     host_commands.add_parser("install-tools")
+    host_commands.add_parser("render")
+    host_commands.add_parser("init")
     for name in ("release", "refresh"):
         sub = host_commands.add_parser(name)
         sub.add_argument("name")
@@ -180,6 +183,10 @@ def _dispatch(args):
         _dest, version = stage_package(root, args.package, source, args.stamp or utc_stamp())
         print(version)
         return 0
+    if args.command == "host" and args.host_command == "init":
+        path = init_lab()
+        print(path)
+        return 0
     lab = _lab()
     command = args.host_command
     if command in {
@@ -209,6 +216,8 @@ def _dispatch(args):
         return lab.view()
     if command == "install-tools":
         return install_tools(lab.runner)
+    if command == "render":
+        return render_lab(lab.root, lab.inventory)
     if command == "sync-stacks":
         return lab.sync_stacks(server=args.server, redeploy=args.redeploy)
     if command == "release":

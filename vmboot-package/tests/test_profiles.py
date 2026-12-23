@@ -1,0 +1,315 @@
+from pathlib import Path
+
+import pytest
+from vmboot.errors import VmbootError
+from vmboot.guest.roles import GuestPaths, update_guest
+from vmboot.host.actions import actions_text
+from vmboot.host.tasks import render_tasks, tasks_text
+from vmboot.inventory import load_inventory
+from vmboot.profile import init_lab, machine_profile, render_lab
+from vmboot.render import render_vm_env
+from vmboot.run import Result
+from vmboot.secrets import prepare
+
+ROOT = Path(__file__).resolve().parent / "fixtures"
+
+PLAIN = """
+[lab]
+tailnet = "labnet-01"
+vmboot_image = "ghcr.io/example/vmboot:latest"
+vmboot_source = "ghcr"
+image_source = "ghcr"
+box = "debian/trixie64"
+box_version = "13.20260519.1"
+ghcr_domain = "ghcr.io"
+ghcr_user = "example"
+name_prefix = "lab"
+
+[hosts.macbook]
+platform = "darwin"
+
+[[vms]]
+name = "solo"
+role = "work"
+host = "macbook"
+order = 10
+sync = "copy"
+cpus = 2
+memory = 2048
+"""
+
+
+def _write(tmp_path, text):
+    path = tmp_path / "inventory.toml"
+    path.write_text(text)
+    return load_inventory(path)
+
+
+def test_one_plain_vm_needs_no_admin_or_registry(tmp_path):
+    inventory = _write(tmp_path, PLAIN)
+    assert inventory.lab.core_vm == ""
+    assert inventory.lab.registry_vm == ""
+    vm = inventory.vm("solo")
+    assert vm.hostname == "lab-solo"
+    assert vm.tag == "lab-work"
+    text = render_vm_env(inventory, vm)
+    assert "STRATUM_PROFILES=\n" in text or text.endswith("STRATUM_PROFILES=\n")
+    assert "PERIPHERY_CORE_ADDRESS" not in text
+    assert "STRATUM_REGISTRY" not in text
+    profile = machine_profile(tmp_path, inventory, vm)
+    assert profile["box"] == "debian/trixie64"
+    assert profile["box_url"] == ""
+    tasks = render_tasks(inventory)
+    labels = [item["label"] for item in tasks["tasks"]]
+    assert "Create VM solo" in labels
+    assert "Mirror Base Box" not in labels
+    assert json_actions_empty(inventory)
+
+
+def json_actions_empty(inventory):
+    payload = actions_text(inventory)
+    return '"actions": []' in payload
+
+
+def test_admin_without_registry(tmp_path):
+    text = PLAIN.replace('name_prefix = "lab"\n', 'name_prefix = "lab"\ncore_vm = "admin"\n')
+    text += """
+[[vms]]
+name = "admin"
+role = "hub"
+host = "macbook"
+order = 5
+sync = "copy"
+"""
+    inventory = _write(tmp_path, text)
+    assert inventory.lab.core_vm == "admin"
+    assert inventory.lab.registry_vm == ""
+    admin = render_vm_env(inventory, inventory.vm("admin"))
+    assert "STRATUM_PROFILES=hub,managed" in admin
+    guest = render_vm_env(inventory, inventory.vm("solo"))
+    assert "STRATUM_PROFILES=managed" in guest
+    assert "PERIPHERY_CORE_ADDRESS=ws://lab-admin.labnet-01.ts.net:9120" in guest
+    labels = [item["label"] for item in render_tasks(inventory)["tasks"]]
+    assert "Create VM admin" in labels
+    assert "Create VM solo" not in labels
+    assert "vmboot-check-solo" not in actions_text(inventory)
+    assert "vmboot-apply-solo" in actions_text(inventory)
+
+
+def test_registry_without_admin(tmp_path):
+    text = PLAIN.replace('box = "debian/trixie64"', 'box = "stratum/agent"')
+    text = text.replace('name_prefix = "lab"\n', 'name_prefix = "lab"\nregistry_vm = "registry"\n')
+    text += """
+[[vms]]
+name = "registry"
+role = "store"
+host = "macbook"
+order = 5
+sync = "copy"
+"""
+    inventory = _write(tmp_path, text)
+    assert inventory.lab.core_vm == ""
+    guest = render_vm_env(inventory, inventory.vm("solo"))
+    assert "STRATUM_PROFILES=\n" in guest or guest.endswith("STRATUM_PROFILES=\n")
+    assert "PERIPHERY_CORE_ADDRESS" not in guest
+    registry = render_vm_env(inventory, inventory.vm("registry"))
+    assert "STRATUM_PROFILES=registry" in registry
+    labels = [item["label"] for item in render_tasks(inventory)["tasks"]]
+    assert "Create VM solo" in labels
+    assert "Create VM registry" in labels
+    assert json_actions_empty(inventory)
+
+
+def test_custom_prefix_and_release_flag(tmp_path):
+    inventory = load_inventory(ROOT / "inventory.toml")
+    assert inventory.vm("uat-macbook").release is True
+    assert inventory.vm("uat-desktop").release is False
+    text = (
+        (ROOT / "inventory.toml")
+        .read_text()
+        .replace(
+            'ghcr_user = "pyt3r"',
+            'ghcr_user = "pyt3r"\nname_prefix = "acme"',
+        )
+    )
+    inventory = _write(tmp_path, text)
+    assert inventory.vm("dev-macbook").hostname == "acme-dev-macbook"
+    assert inventory.vm("dev-macbook").tag == "acme-dev"
+    assert inventory.lab.registry_host.startswith("acme-registry-macbook.")
+
+
+def test_secrets_outside_the_repo(tmp_path):
+    outside = tmp_path / "outside"
+    token = outside / "token"
+    secrets = outside / "solo"
+    text = PLAIN.replace(
+        'name_prefix = "lab"\n',
+        f'name_prefix = "lab"\nghcr_token = "{token}"\n',
+    )
+    text = text.replace(
+        "memory = 2048\n",
+        f'memory = 2048\nsecrets_dir = "{secrets}"\n',
+    )
+    root = tmp_path / "lab"
+    (root / "vm" / "secrets-template").mkdir(parents=True)
+    (root / "vm" / "inventory.toml").write_text(text)
+    (root / "vm" / "secrets-template" / "ghcr-token.example").write_text(
+        "replace-with-github-token\n"
+    )
+    (root / "vm" / "secrets-template" / "tailscale.env.example").write_text("TS_AUTHKEY=\n")
+    inventory = load_inventory(root / "vm" / "inventory.toml")
+    prepare(root, inventory)
+    assert token.is_file()
+    assert (secrets / "tailscale.env").is_file()
+    assert not (root / "secrets").exists()
+    profile = machine_profile(root, inventory, inventory.vm("solo"))
+    assert profile["secrets_dir"] == str(secrets.resolve())
+    assert profile["ghcr_token"] == str(token.resolve())
+    assert "token-value" not in str(profile)
+
+
+def test_two_hosts_on_one_platform_need_hostname(tmp_path):
+    text = (
+        PLAIN
+        + """
+[hosts.other]
+platform = "darwin"
+"""
+    )
+    with pytest.raises(VmbootError, match="hostname"):
+        _write(tmp_path, text)
+    text = (
+        PLAIN.replace(
+            'platform = "darwin"\n',
+            'platform = "darwin"\nhostname = "mac-a"\n',
+        )
+        + """
+[hosts.other]
+platform = "darwin"
+hostname = "mac-b"
+"""
+    )
+    inventory = _write(tmp_path, text)
+    assert inventory.host_for_platform("darwin", hostname="mac-b").name == "other"
+
+
+def test_stratum_box_without_registry_is_rejected(tmp_path):
+    text = PLAIN.replace('box = "debian/trixie64"', 'box = "stratum/agent"')
+    with pytest.raises(VmbootError, match="registry_vm"):
+        _write(tmp_path, text)
+
+
+def test_old_guest_env_still_starts_periphery(tmp_path):
+    paths = GuestPaths(
+        work=tmp_path / "work",
+        generated=tmp_path / "generated",
+        secrets=tmp_path / "secrets",
+        ghcr_token=tmp_path / "ghcr-token",
+        komodo=tmp_path / "komodo",
+        stage_key=tmp_path / "stage",
+        return_key=tmp_path / "return",
+    )
+    paths.generated.mkdir()
+    paths.secrets.mkdir()
+    paths.work.mkdir()
+    (paths.work / "docker-admin").mkdir()
+    (paths.generated / "vm.env").write_text(
+        "STRATUM_ROLE=dev\n"
+        "STRATUM_VM=dev-macbook\n"
+        "TS_HOSTNAME=stratum-dev-macbook\n"
+        "TS_TAG=stratum-dev\n"
+        "TS_TAILNET=labnet-01\n"
+        "PERIPHERY_CORE_ADDRESS=ws://stratum-admin-macbook.labnet-01.ts.net:9120\n"
+    )
+    (paths.secrets / "tailscale.env").write_text("TS_AUTHKEY=tskey-client-secret\n")
+
+    class FakeRunner:
+        def __init__(self):
+            self.calls = []
+
+        def run(self, args, *, input=None, cwd=None, env=None, check=False, stream=False):
+            self.calls.append({"args": list(args), "env": env})
+            if args[:2] == ["docker", "compose"] and "ps" in args:
+                return Result(0, "tailscale Up\n", "")
+            return Result(0, "", "")
+
+    runner = FakeRunner()
+    assert update_guest(paths, runner, attempts=1) == 0
+    assert any(call["args"][-1] == "periphery" for call in runner.calls)
+
+
+def test_plain_guest_starts_listed_stacks(tmp_path):
+    inventory = _write(tmp_path, PLAIN)
+    paths = GuestPaths(
+        work=tmp_path / "work",
+        generated=tmp_path / "generated",
+        secrets=tmp_path / "secrets",
+        ghcr_token=tmp_path / "ghcr-token",
+        komodo=tmp_path / "komodo",
+        stage_key=tmp_path / "stage",
+        return_key=tmp_path / "return",
+    )
+    paths.generated.mkdir()
+    paths.secrets.mkdir()
+    paths.work.mkdir()
+    (paths.work / "docker-admin").mkdir()
+    stacks = paths.work / "stacks"
+    stacks.mkdir()
+    (stacks / "list").write_text("stacks/hello/compose.yaml\n")
+    hello = stacks / "hello"
+    hello.mkdir()
+    (hello / "compose.yaml").write_text("name: hello\n")
+    (paths.generated / "vm.env").write_text(render_vm_env(inventory, inventory.vm("solo")))
+    (paths.secrets / "tailscale.env").write_text("TS_AUTHKEY=tskey-client-secret\n")
+
+    class FakeRunner:
+        def __init__(self):
+            self.calls = []
+
+        def run(self, args, *, input=None, cwd=None, env=None, check=False, stream=False):
+            self.calls.append({"args": list(args), "cwd": cwd})
+            if args[:2] == ["docker", "compose"] and "ps" in args:
+                return Result(0, "tailscale Up\n", "")
+            return Result(0, "", "")
+
+    runner = FakeRunner()
+    assert update_guest(paths, runner, attempts=1) == 0
+    assert not any(call["args"][-1] == "periphery" for call in runner.calls)
+    started = [
+        call
+        for call in runner.calls
+        if call["args"][:2] == ["docker", "compose"]
+        and call["args"][-2:] == ["up", "-d"]
+        and call["cwd"]
+        and str(call["cwd"]).endswith("hello")
+    ]
+    assert started
+
+
+def test_init_refuses_to_overwrite(tmp_path):
+    path = init_lab(tmp_path, platform="darwin")
+    assert path.is_file()
+    inventory = load_inventory(path)
+    assert len(inventory.vms) == 1
+    assert inventory.lab.core_vm == ""
+    with pytest.raises(VmbootError, match="already exists"):
+        init_lab(tmp_path, platform="darwin")
+
+
+def test_render_writes_profiles_and_vagrantfiles(tmp_path):
+    vm = tmp_path / "vm"
+    vm.mkdir()
+    (vm / "inventory.toml").write_text((ROOT / "inventory.toml").read_text())
+    (vm / "secrets-template").mkdir()
+    inventory = load_inventory(vm / "inventory.toml")
+    for item in inventory.vms:
+        (vm / "machines" / item.name).mkdir(parents=True)
+    render_lab(tmp_path, inventory)
+    for item in inventory.vms:
+        machine = vm / "machines" / item.name
+        assert (machine / "profile.json").is_file()
+        assert "Stratum.configure(config)" in (machine / "Vagrantfile").read_text()
+        env = (machine / ".generated" / "vm.env").read_text()
+        assert "STRATUM_PROFILES=" in env
+    assert (vm / "builder" / "profile.json").is_file()
+    assert (tmp_path / ".vscode" / "tasks.json").read_text() == tasks_text(inventory)

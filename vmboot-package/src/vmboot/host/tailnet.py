@@ -10,7 +10,6 @@ import json
 import urllib.error
 import urllib.parse
 import urllib.request
-from pathlib import Path
 
 from vmboot.envfile import load
 
@@ -107,7 +106,7 @@ class Tailnet:
         self._rename(token, device, vm.hostname)
 
     def _client(self, root, vm):
-        values = load(Path(root) / "secrets" / "vms" / vm.name / "tailscale.env")
+        values = load(vm.secret_dir(root) / "tailscale.env")
         secret = _clean(values.get("TS_AUTHKEY", ""))
         client_id = _clean(values.get("TS_CLIENTID", "")) or client_id_from(secret)
         if secret.startswith("tskey-client-") and client_id:

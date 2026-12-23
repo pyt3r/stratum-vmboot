@@ -142,7 +142,8 @@ def test_dev_update_sends_a_staged_key_once(tmp_path):
     assert not paths.stage_key.exists()
     periphery = [call for call in runner.calls if call["args"][-1] == "periphery"]
     assert periphery[-1]["env"]["PERIPHERY_ONBOARDING_KEY"] == "staged-key"
-    assert not any("--profile" in call["args"] for call in runner.calls)
+    assert any("--profile" in call["args"] and "managed" in call["args"] for call in runner.calls)
+    assert not any("hub" in call["args"] for call in runner.calls if "--profile" in call["args"])
 
 
 def test_registry_update_starts_the_box_server(tmp_path, monkeypatch):
@@ -433,7 +434,7 @@ def test_pull_images_lists_admin_then_stacks_then_overlay(tmp_path):
         for args in runner.calls
         if "config" in args and "--images" in args and "--profile" in args
     ]
-    assert config and config[0][config[0].index("--profile") + 1] == "hub"
+    assert config and "hub" in config[0]
     assert not any("up" in args for args in runner.calls)
 
 

@@ -3,6 +3,7 @@
 import json
 import os
 import shlex
+import socket
 import struct
 import sys
 import time
@@ -19,7 +20,7 @@ from vmboot.host.remote import run_remote
 from vmboot.host.tailnet import Tailnet
 from vmboot.host.vagrant import Vagrant
 from vmboot.inventory import load_inventory, machine_dir
-from vmboot.render import write_generated
+from vmboot.profile import write_builder, write_machine
 from vmboot.run import Runner
 from vmboot.secrets import prepare
 
@@ -63,11 +64,15 @@ def _guest_lacks_server_flag(result):
     return "unrecognized arguments" in text and "--server" in text
 
 
-def ordered(vms, action):
-    forward = sorted(vms, key=lambda vm: (vm.role != "admin", vm.order))
+def ordered(inventory, vms, action):
+    forward = sorted(vms, key=lambda vm: (not inventory.is_core(vm), vm.order))
     if action in FORWARD:
         return forward
     return list(reversed(forward))
+
+
+def _machine_hostname():
+    return socket.gethostname()
 
 
 class Lab:
@@ -93,17 +98,18 @@ class Lab:
         self.http = http or _http_status
 
     def current_host(self):
-        return self.inventory.host_for_platform(self.platform)
+        return self.inventory.host_for_platform(self.platform, hostname=_machine_hostname())
 
     def is_local(self, vm):
         current = self.current_host()
         return current is not None and vm.host == current.name
 
     def vagrant_for(self, vm):
+        write_machine(self.root, self.inventory, vm)
         return Vagrant(self.runner, machine_dir(self.root, vm.name))
 
     def registry(self):
-        vm = self.inventory.vm(self.inventory.lab.registry_vm)
+        vm = self.inventory.require_registry()
         if not self.is_local(vm):
             raise VmbootError(f"{vm.name} is not on this machine.")
         vg = self.vagrant_for(vm)
@@ -112,8 +118,9 @@ class Lab:
         return vg
 
     def prepare(self, vm):
-        prepare(self.root, self.inventory.lab.core_vm)
-        write_generated(self.root, self.inventory, vm)
+        prepare(self.root, self.inventory)
+        write_machine(self.root, self.inventory, vm)
+        write_builder(self.root, self.inventory)
 
     def create(self, name, *, onboarding_key="", sync=True):
         vm = self.inventory.vm(name)
@@ -128,15 +135,15 @@ class Lab:
         if vm.sync == "copy":
             vg.rsync()
         self._upload_pat(vm, vg)
-        if vm.role == "admin":
+        if self.inventory.is_core(vm):
             self._install_inventory(vg)
         vg.provision("bootstrap")
-        if vm.role == "registry":
+        if self.inventory.is_registry(vm):
             restore(self, vm, vg)
         self._stage_if_needed(vm, vg, onboarding_key)
         vg.provision("vmboot")
         self._tailnet(vm, drop_connected=False)
-        if vm.role == "admin":
+        if self.inventory.is_core(vm):
             self._save_key(vm, vg)
         return self._sync_one(vm, sync=sync)
 
@@ -154,13 +161,13 @@ class Lab:
         if vm.sync == "copy":
             vg.rsync()
         self._upload_pat(vm, vg)
-        if vm.role == "admin":
+        if self.inventory.is_core(vm):
             self._install_inventory(vg)
         self._ensure_image(vg)
         self._stage_if_needed(vm, vg, onboarding_key)
         vg.provision("vmboot")
         self._tailnet(vm, drop_connected=False)
-        if vm.role == "admin":
+        if self.inventory.is_core(vm):
             self._save_key(vm, vg)
         return self._sync_one(vm, sync=sync)
 
@@ -240,9 +247,9 @@ class Lab:
                 ["restart", "--group", group],
                 "",
             )
-        for vm in ordered(vms, "stop"):
+        for vm in ordered(self.inventory, vms, "stop"):
             self.stop(vm.name)
-        started = ordered(vms, "start")
+        started = ordered(self.inventory, vms, "start")
         for vm in started:
             self.start(vm.name)
         self.sleep(5)
@@ -258,7 +265,7 @@ class Lab:
         return self._guest_group(group, "update-containers")
 
     def _guest_group(self, group, command):
-        vms = ordered(self.inventory.group(group), "update")
+        vms = ordered(self.inventory, self.inventory.group(group), "update")
         if not vms:
             raise VmbootError(f"No VMs in group {group}.")
         if not self.is_local(vms[0]):
@@ -274,11 +281,11 @@ class Lab:
         return 0
 
     def relay_key(self, authorized_keys=None):
-        admin = self.inventory.vm(self.inventory.lab.core_vm)
+        admin = self.inventory.require_core()
         host = self.inventory.hosts[admin.host]
         if not host.relay:
             raise VmbootError(f"Set hosts.{host.name}.ssh in vm/inventory.toml.")
-        key_dir = self.root / "secrets" / "vms" / admin.name / "komodo-relay"
+        key_dir = admin.secret_dir(self.root) / "komodo-relay"
         key_dir.mkdir(parents=True, exist_ok=True)
         private = key_dir / "id_ed25519"
         public = key_dir / "id_ed25519.pub"
@@ -336,7 +343,7 @@ class Lab:
                 continue
             if not self._install_remote_key(item, pub):
                 print(f"{item.name} is not reachable, so the relay key was not installed there.")
-        print(f"Relay key is in secrets/vms/{admin.name}/komodo-relay.")
+        print(f"Relay key is in {key_dir}.")
         return 0
 
     def _install_remote_key(self, host, pub):
@@ -390,7 +397,9 @@ class Lab:
         return invoke(["host", *parts])
 
     def sync_stacks(self, server="", redeploy=False):
-        admin = self.inventory.vm(self.inventory.lab.core_vm)
+        if not self.inventory.lab.core_vm:
+            return 0
+        admin = self.inventory.require_core()
         if not self.is_local(admin):
             return 0
         vg = self.vagrant_for(admin)
@@ -460,13 +469,13 @@ class Lab:
     def artifacts(self, name=""):
         if name:
             self.inventory.vm(name)
-        admin = self.inventory.vm(self.inventory.lab.core_vm)
+        admin = self.inventory.require_core()
+        registry = self.inventory.require_registry()
         if not self.is_local(admin):
             self._preflight(admin.host)
             args = ["artifacts", name] if name else ["artifacts"]
             return self._remote_capture(admin.host, args)
         self.start(admin.name)
-        registry = self.inventory.vm(self.inventory.lab.registry_vm)
         if self.is_local(registry):
             self.start(registry.name)
         else:
@@ -494,11 +503,14 @@ class Lab:
                 status = str(exc)
             print(f"  {vm.name}: {status}")
         print()
-        print(
-            "Create, update, start, stop, restart, and delete admin and the registry "
-            "from the editor tasks."
-        )
-        print("Run the other VMs from Komodo on the admin guest.")
+        if self.inventory.lab.core_vm:
+            print(
+                "Create, update, start, stop, restart, and delete admin and the registry "
+                "from the editor tasks."
+            )
+            print("Run the other VMs from Komodo on the admin guest.")
+        else:
+            print("Create, update, start, stop, restart, and delete VMs from the editor tasks.")
         return 0
 
     def _group(self, action, group, onboarding_key):
@@ -509,10 +521,10 @@ class Lab:
         for vm in vms:
             getattr(self, action)(
                 vm.name,
-                onboarding_key=key if vm.role != "admin" else "",
+                onboarding_key=key if not self.inventory.is_core(vm) else "",
                 sync=False,
             )
-            if vm.role == "admin" and not key:
+            if self.inventory.is_core(vm) and not key:
                 key = self._admin_key()
         return self.sync_stacks()
 
@@ -525,7 +537,7 @@ class Lab:
         return 0
 
     def _owned(self, group, action):
-        vms = ordered(self.inventory.group(group), action)
+        vms = ordered(self.inventory, self.inventory.group(group), action)
         if not vms:
             raise VmbootError(f"No VMs in group {group}.")
         if self.is_local(vms[0]):
@@ -550,7 +562,7 @@ class Lab:
                 print(f"{vm.name} does not exist.")
             else:
                 print(f"Deleting {vm.name}.")
-                if vm.role == "registry":
+                if self.inventory.is_registry(vm):
                     snapshot(self, vm, vg, status)
                 vg.destroy()
             self._tailnet(vm, drop_connected=True)
@@ -564,7 +576,7 @@ class Lab:
                 self._require_linked_backing(vm)
                 print(f"Starting {vm.name}.")
                 vg.up(provision=False)
-            if vm.role == "registry":
+            if self.inventory.is_registry(vm):
                 self._ensure_registry(vm, vg)
             return 0
         if status != "running":
@@ -576,7 +588,9 @@ class Lab:
 
     def _restart_periphery(self, vms):
         for vm in vms:
-            if vm.role == "admin" or not self.is_local(vm):
+            if self.inventory.is_core(vm) or not self.is_local(vm):
+                continue
+            if not self.inventory.lab.core_vm:
                 continue
             vg = self.vagrant_for(vm)
             if vg.status() != "running":
@@ -584,7 +598,9 @@ class Lab:
             vg.ssh("sudo docker restart stratum-vps-periphery-1")
 
     def _wait_periphery(self, vm, attempts=PERIPHERY_POLLS):
-        if vm.role == "admin" or not self.is_local(vm):
+        if self.inventory.is_core(vm) or not self.is_local(vm):
+            return
+        if not self.inventory.lab.core_vm:
             return
         vg = self.vagrant_for(vm)
         command = "sudo docker ps --filter name=stratum-vps-periphery-1 --format '{{.Status}}'"
@@ -596,7 +612,7 @@ class Lab:
         raise VmbootError(f"Periphery on {vm.name} did not report Up.")
 
     def _stage_if_needed(self, vm, vg, onboarding_key):
-        if vm.role == "admin":
+        if self.inventory.is_core(vm) or not self.inventory.lab.core_vm:
             return
         key = onboarding_key or self._admin_key()
         if not key:
@@ -612,21 +628,23 @@ class Lab:
         if result.code != 0 or not key:
             return
         vg.ssh("sudo rm -f /run/komodo-onboarding-key.return")
-        path = self.root / "secrets" / "vms" / vm.name / "komodo.env"
+        path = vm.secret_dir(self.root) / "komodo.env"
         upsert(path, "KOMODO_ONBOARDING_KEY", key)
         path.chmod(0o600)
-        print(f"Saved the Komodo onboarding key to secrets/vms/{vm.name}/komodo.env.")
+        print(f"Saved the Komodo onboarding key to {path}.")
 
     def _admin_key(self):
-        admin = self.inventory.vm(self.inventory.lab.core_vm)
-        path = self.root / "secrets" / "vms" / admin.name / "komodo.env"
+        if not self.inventory.lab.core_vm:
+            return ""
+        admin = self.inventory.require_core()
+        path = admin.secret_dir(self.root) / "komodo.env"
         return load(path).get("KOMODO_ONBOARDING_KEY", "")
 
     def _upload_pat(self, vm, vg):
         source, _image = self.inventory.lab.vmboot_for(vm)
         if source != "ghcr":
             return
-        pat = self.root / "secrets" / "ghcr-token"
+        pat = self.inventory.lab.token_path(self.root)
         if not pat.is_file():
             return
         vg.upload(pat, "/tmp/stratum-ghcr-token")
@@ -667,7 +685,9 @@ class Lab:
             )
 
     def _preflight(self, host_name):
-        admin = self.inventory.vm(self.inventory.lab.core_vm)
+        if not self.inventory.lab.core_vm:
+            return
+        admin = self.inventory.require_core()
         if host_name == admin.host or not self.is_local(admin):
             return
         result = self.runner.run(["tailscale", "status"], check=False)
@@ -688,12 +708,14 @@ class Lab:
 
     def _remote_action(self, vm, action, onboarding_key, sync):
         self._preflight(vm.host)
-        relay = onboarding_key if vm.role != "admin" else ""
+        relay = onboarding_key if not self.inventory.is_core(vm) else ""
         self._remote(vm, [action, vm.name], relay)
         return self._sync_one(vm, sync=sync)
 
     def _sync_one(self, vm, *, sync):
-        if not sync or vm.role in {"admin", "registry"}:
+        if not sync or self.inventory.is_core(vm) or self.inventory.is_registry(vm):
+            return 0
+        if not self.inventory.lab.core_vm:
             return 0
         return self.sync_stacks(server=vm.hostname)
 
@@ -839,7 +861,7 @@ def accepted_gate(command, inventory, host_name):
     if key_stdin and parts[0] not in {"create", "update"}:
         raise VmbootError(f"Refused relay command {command!r}.")
     vm = inventory.vm(parts[1])
-    if vm.name == inventory.lab.core_vm or vm.host != host_name:
+    if inventory.is_core(vm) or vm.host != host_name:
         raise VmbootError(f"Refused relay command {command!r}.")
     if parts[0] in {"release", "refresh"} and vm.name not in release_names(inventory):
         raise VmbootError(f"Refused relay command {command!r}.")

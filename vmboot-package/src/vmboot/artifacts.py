@@ -312,7 +312,10 @@ def _wheel_row(registry, vm, image, package, action_if_behind):
 
 
 def _wait_procedure(inventory, verb, name):
-    admin = inventory.vm(inventory.lab.core_vm)
+    if not inventory.lab.core_vm:
+        verb_label = {"create": "Create", "start": "Start", "update": "Update"}[verb]
+        return f"{verb_label} VM {name}"
+    admin = inventory.require_core()
     vm = inventory.vm(name)
     if vm.host != admin.host and verb in {"create", "update"}:
         return f"vmboot-{verb}-sync-and-wait-{name}"
@@ -320,7 +323,7 @@ def _wait_procedure(inventory, verb, name):
 
 
 def _create_action(inventory, name, *, rebuild):
-    if name == inventory.lab.core_vm:
+    if inventory.is_core(name):
         return f"Create VM {name}"
     action = _wait_procedure(inventory, "create", name)
     if rebuild:
@@ -329,13 +332,13 @@ def _create_action(inventory, name, *, rebuild):
 
 
 def _start_action(inventory, name):
-    if name == inventory.lab.core_vm:
+    if inventory.is_core(name) or not inventory.lab.core_vm:
         return f"Start VM {name}"
     return _wait_procedure(inventory, "start", name)
 
 
 def _update_action(inventory, name):
-    if name == inventory.lab.core_vm:
+    if inventory.is_core(name) or not inventory.lab.core_vm:
         return f"Update VM {name}"
     return _wait_procedure(inventory, "update", name)
 
