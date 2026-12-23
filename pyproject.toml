@@ -26,7 +26,7 @@ ide = [
 members = ["vmboot-package"]
 
 [tool.pytest.ini_options]
-testpaths = ["vmboot-package/tests"]
+testpaths = ["tests", "vmboot-package/tests"]
 
 [tool.ruff]
 line-length = 100
