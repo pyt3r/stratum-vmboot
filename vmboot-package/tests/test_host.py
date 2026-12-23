@@ -73,8 +73,8 @@ def status(state):
 
 def test_order_starts_with_admin_and_stops_with_admin():
     inventory = load_inventory(ROOT / "inventory.toml")
-    create = [vm.name for vm in ordered(inventory.group("macbook"), "create")]
-    stop = [vm.name for vm in ordered(inventory.group("macbook"), "stop")]
+    create = [vm.name for vm in ordered(inventory, inventory.group("macbook"), "create")]
+    stop = [vm.name for vm in ordered(inventory, inventory.group("macbook"), "stop")]
     assert create == ["admin-macbook", "registry-macbook", "dev-macbook", "uat-macbook"]
     assert stop == ["uat-macbook", "dev-macbook", "registry-macbook", "admin-macbook"]
 
@@ -491,10 +491,10 @@ def test_tasks_check_covers_both_files(tmp_path):
 
 def test_admin_has_no_role_box():
     inventory = load_inventory(ROOT / "inventory.toml")
-    assert box_role(inventory.vm("dev-macbook")) == "agent"
-    assert box_role(inventory.vm("admin-macbook")) is None
+    assert box_role(inventory, inventory.vm("dev-macbook")) == "agent"
+    assert box_role(inventory, inventory.vm("admin-macbook")) is None
     with pytest.raises(VmbootError, match="is not packaged"):
-        box_role(inventory.vm("registry-macbook"))
+        box_role(inventory, inventory.vm("registry-macbook"))
 
 
 def _box_handler(catalogs):
@@ -1196,9 +1196,7 @@ def test_inventory_parses_image_source_and_image_ref(tmp_path):
     hello = next(item for item in inventory.images if item.name == "hello")
     assert inventory.lab.image_source == "registry"
     assert hello.ghcr == "ghcr.io/pyt3r/stratum-apps/hello"
-    assert inventory.lab.image_ref(hello) == (
-        f"{REGISTRY_HOST}/stratum-platform/hello:latest"
-    )
+    assert inventory.lab.image_ref(hello) == (f"{REGISTRY_HOST}/stratum-platform/hello:latest")
     copy_tree(tmp_path)
     _switch_to_ghcr(tmp_path)
     ghcr = load_inventory(tmp_path / "vm" / "inventory.toml")
@@ -2175,9 +2173,7 @@ def test_release_orders_start_publish_box_and_create(tmp_path, monkeypatch):
     vagrant_home = tmp_path / "vagrant-home"
     box_dir = vagrant_home / "boxes" / "stratum-VAGRANTSLASH-agent"
     box_dir.mkdir(parents=True)
-    (box_dir / "metadata_url").write_text(
-        f"{REGISTRY_URL}/stratum/agent/catalog.json"
-    )
+    (box_dir / "metadata_url").write_text(f"{REGISTRY_URL}/stratum/agent/catalog.json")
     monkeypatch.setenv("VAGRANT_HOME", str(vagrant_home))
     states = {"admin-macbook": "poweroff", "registry-macbook": "poweroff"}
     installed = "stratum/agent (libvirt, 2026.1128.1)\n"
@@ -2230,9 +2226,7 @@ def test_release_orders_start_publish_box_and_create(tmp_path, monkeypatch):
     assert vmboot_args[vmboot_args.index("-f") + 1].endswith("Dockerfile.registry")
     hello_args = calls[hello]["args"]
     assert f"PACKAGE_VERSION={version}" in hello_args
-    assert f"AZURE_INDEX_URL={FIXTURE.lab.pypi_url}" in (
-        hello_args
-    )
+    assert f"AZURE_INDEX_URL={FIXTURE.lab.pypi_url}" in (hello_args)
 
 
 def test_release_skips_base_boxes_that_are_already_published(tmp_path):
@@ -2313,9 +2307,7 @@ def test_release_and_refresh_skip_publish_in_ghcr_mode(tmp_path, monkeypatch):
     vagrant_home = tmp_path / "vagrant-home"
     box_dir = vagrant_home / "boxes" / "stratum-VAGRANTSLASH-agent"
     box_dir.mkdir(parents=True)
-    (box_dir / "metadata_url").write_text(
-        f"{REGISTRY_URL}/stratum/agent/catalog.json"
-    )
+    (box_dir / "metadata_url").write_text(f"{REGISTRY_URL}/stratum/agent/catalog.json")
     monkeypatch.setenv("VAGRANT_HOME", str(vagrant_home))
     catalogs = {
         "/srv/stratum-boxes/debian/trixie64/catalog.json": json.dumps(

@@ -20,17 +20,21 @@ _SYNC_VERBS = frozenset({"create", "update"})
 
 
 def release_names(inventory):
-    """UAT guests on the registry host. Those are the release and refresh actions."""
+    """Guests with release = true on the registry host."""
+    if not inventory.lab.registry_vm:
+        return ()
     host = inventory.vm(inventory.lab.registry_vm).host
-    return tuple(vm.name for vm in inventory.vms if vm.role == "uat" and vm.host == host)
+    return tuple(vm.name for vm in inventory.vms if vm.release and vm.host == host)
 
 
 def render_actions(inventory):
-    admin = inventory.vm(inventory.lab.core_vm)
+    if not inventory.lab.core_vm:
+        return {"scripts": {}, "actions": [], "procedures": []}
+    admin = inventory.require_core()
     releases = set(release_names(inventory))
     rows = []
     for vm in inventory.vms:
-        if vm.name == inventory.lab.core_vm:
+        if inventory.is_core(vm):
             continue
         for verb, _waits in VM_VERBS:
             rows.append(
@@ -54,14 +58,15 @@ def render_actions(inventory):
     for vm in inventory.vms:
         for verb in CONTAINER_VERBS:
             rows.append(_run_row(f"vmboot-{verb}-{vm.name}", vm.hostname, f"vmboot guest {verb}"))
-    for vm in inventory.vms:
-        rows.append(
-            _run_row(
-                f"vmboot-artifacts-{vm.name}",
-                admin.hostname,
-                f"vmboot guest artifacts --vm {vm.name}",
+    if inventory.lab.registry_vm:
+        for vm in inventory.vms:
+            rows.append(
+                _run_row(
+                    f"vmboot-artifacts-{vm.name}",
+                    admin.hostname,
+                    f"vmboot guest artifacts --vm {vm.name}",
+                )
             )
-        )
     return {
         "scripts": render_scripts(),
         "actions": rows,
@@ -133,14 +138,16 @@ def _host_command(vm, verb):
 
 
 def render_procedures(inventory):
-    admin = inventory.vm(inventory.lab.core_vm)
+    if not inventory.lab.core_vm:
+        return []
+    admin = inventory.require_core()
     releases = set(release_names(inventory))
     registry = inventory.lab.registry_vm
-    start = f"vmboot-start-{registry}"
-    wait = f"vmboot-wait-{registry}"
+    start = f"vmboot-start-{registry}" if registry else ""
+    wait = f"vmboot-wait-{registry}" if registry else ""
     rows = []
     for vm in inventory.vms:
-        if vm.name == inventory.lab.core_vm:
+        if inventory.is_core(vm):
             continue
         for verb, waits in VM_VERBS:
             if waits:
@@ -151,7 +158,7 @@ def render_procedures(inventory):
             if waits:
                 rows.append(_followup(admin, vm, verb))
     for vm in inventory.vms:
-        if vm.name == inventory.lab.core_vm:
+        if inventory.is_core(vm):
             continue
         rows.append(
             {
@@ -162,33 +169,45 @@ def render_procedures(inventory):
                 ],
             }
         )
-    for vm in inventory.vms:
-        report = f"vmboot-artifacts-{vm.name}"
-        rows.append(
-            {
-                "name": f"vmboot-check-{vm.name}",
-                "stages": [
-                    _stage("registry", [start]),
-                    _stage("wait", [wait]),
-                    _stage("report", [report]),
-                ],
-            }
-        )
-        rows.append(
-            {
-                "name": f"vmboot-apply-{vm.name}",
-                "stages": [
-                    _stage("registry", [start]),
-                    _stage("wait", [wait]),
-                    _stage("pull", [f"vmboot-pull-images-{vm.name}"]),
-                    _stage("update", [f"vmboot-update-containers-{vm.name}"]),
-                    _stage("report", [report]),
-                ],
-            }
-        )
     pulls = [f"vmboot-pull-images-{vm.name}" for vm in inventory.vms]
     updates = [f"vmboot-update-containers-{vm.name}" for vm in inventory.vms]
     reports = [f"vmboot-artifacts-{vm.name}" for vm in inventory.vms]
+    if inventory.lab.registry_vm:
+        for vm in inventory.vms:
+            report = f"vmboot-artifacts-{vm.name}"
+            rows.append(
+                {
+                    "name": f"vmboot-check-{vm.name}",
+                    "stages": [
+                        _stage("registry", [start]),
+                        _stage("wait", [wait]),
+                        _stage("report", [report]),
+                    ],
+                }
+            )
+            rows.append(
+                {
+                    "name": f"vmboot-apply-{vm.name}",
+                    "stages": [
+                        _stage("registry", [start]),
+                        _stage("wait", [wait]),
+                        _stage("pull", [f"vmboot-pull-images-{vm.name}"]),
+                        _stage("update", [f"vmboot-update-containers-{vm.name}"]),
+                        _stage("report", [report]),
+                    ],
+                }
+            )
+    else:
+        for vm in inventory.vms:
+            rows.append(
+                {
+                    "name": f"vmboot-apply-{vm.name}",
+                    "stages": [
+                        _stage("pull", [f"vmboot-pull-images-{vm.name}"]),
+                        _stage("update", [f"vmboot-update-containers-{vm.name}"]),
+                    ],
+                }
+            )
     rows.append({"name": "vmboot-pull-images-all", "stages": [_stage("pull", pulls)]})
     rows.append(
         {
@@ -199,28 +218,36 @@ def render_procedures(inventory):
             ],
         }
     )
-    rows.append({"name": "vmboot-artifacts-all", "stages": [_stage("report", reports)]})
-    rows.append(
-        {
-            "name": "vmboot-check-all",
-            "stages": [
-                _stage("registry", [start]),
-                _stage("wait", [wait]),
-                _stage("report", reports),
-            ],
-        }
-    )
-    rows.append(
-        {
-            "name": "vmboot-apply-all",
-            "stages": [
-                _stage("registry", [start]),
-                _stage("wait", [wait]),
-                _stage("update", procedures=["vmboot-update-containers-all"]),
-                _stage("report", reports),
-            ],
-        }
-    )
+    if inventory.lab.registry_vm:
+        rows.append({"name": "vmboot-artifacts-all", "stages": [_stage("report", reports)]})
+        rows.append(
+            {
+                "name": "vmboot-check-all",
+                "stages": [
+                    _stage("registry", [start]),
+                    _stage("wait", [wait]),
+                    _stage("report", reports),
+                ],
+            }
+        )
+        rows.append(
+            {
+                "name": "vmboot-apply-all",
+                "stages": [
+                    _stage("registry", [start]),
+                    _stage("wait", [wait]),
+                    _stage("update", procedures=["vmboot-update-containers-all"]),
+                    _stage("report", reports),
+                ],
+            }
+        )
+    else:
+        rows.append(
+            {
+                "name": "vmboot-apply-all",
+                "stages": [_stage("update", procedures=["vmboot-update-containers-all"])],
+            }
+        )
     return rows
 
 

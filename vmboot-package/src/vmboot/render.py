@@ -6,21 +6,22 @@ from vmboot.inventory import machine_dir
 
 def render_vm_env(inventory, vm):
     tailnet = inventory.lab.tailnet
-    core = inventory.vm(inventory.lab.core_vm)
     values = {
         "STRATUM_ROLE": vm.role,
         "STRATUM_VM": vm.name,
         "TS_HOSTNAME": vm.hostname,
         "TS_TAG": vm.tag,
         "TS_TAILNET": tailnet,
-        "STRATUM_REGISTRY": inventory.lab.registry_host,
     }
+    if inventory.lab.registry_vm:
+        values["STRATUM_REGISTRY"] = inventory.lab.registry_host
     for image in inventory.images:
         key = "STRATUM_IMAGE_" + image.name.upper().replace("-", "_")
         values[key] = inventory.lab.image_ref(image)
-    if vm.role == "admin":
-        others = [item for item in inventory.vms if item.role != "admin"]
-        stack_servers = [item for item in others if item.role != "registry"]
+    values["STRATUM_PROFILES"] = ",".join(inventory.guest_profiles(vm))
+    if inventory.is_core(vm):
+        others = [item for item in inventory.vms if not inventory.is_core(item)]
+        stack_servers = [item for item in others if not inventory.is_registry(item)]
         values["PERIPHERY_CORE_ADDRESS"] = "ws://127.0.0.1:9120"
         values["KOMODO_DATABASE_USERNAME"] = "admin"
         values["KOMODO_INIT_ADMIN_USERNAME"] = "admin"
@@ -33,9 +34,10 @@ def render_vm_env(inventory, vm):
         for host in inventory.hosts.values():
             if host.relay:
                 values["RELAY_SSH_" + host.name.upper().replace("-", "_")] = host.relay
-    else:
+    elif inventory.lab.core_vm:
+        core = inventory.vm(inventory.lab.core_vm)
         values["PERIPHERY_CORE_ADDRESS"] = f"ws://{core.hostname}.{tailnet}.ts.net:9120"
-    if vm.role == "registry":
+    if inventory.is_registry(vm):
         values["ROUTES_FILE"] = "routes-registry.Caddyfile"
     return dump(values)
 

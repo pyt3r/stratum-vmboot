@@ -6,9 +6,20 @@ from pathlib import Path
 
 from vmboot.errors import VmbootError
 
-ROLES = {"admin", "uat", "dev", "registry"}
 SYNCS = {"copy", "mount"}
 IMAGE_SOURCES = {"ghcr", "registry"}
+DEFAULT_PREFIX = "stratum"
+DEFAULT_GHCR_TOKEN = "secrets/ghcr-token"
+DEFAULT_CPUS = 2
+DEFAULT_MEMORY = 2048
+
+
+def resolve_path(root, value):
+    """Repo-relative, absolute, or ~ paths. Resolved on this host."""
+    raw = Path(str(value)).expanduser()
+    if raw.is_absolute():
+        return raw
+    return Path(root) / raw
 
 
 @dataclass(frozen=True)
@@ -24,21 +35,31 @@ class LabInfo:
     ghcr_user: str
     core_vm: str
     registry_vm: str
+    name_prefix: str = DEFAULT_PREFIX
+    ghcr_token: str = DEFAULT_GHCR_TOKEN
 
     @property
     def registry_host(self):
-        return f"stratum-{self.registry_vm}.{self.tailnet}.ts.net"
+        if not self.registry_vm:
+            return ""
+        return f"{self.name_prefix}-{self.registry_vm}.{self.tailnet}.ts.net"
 
     @property
     def registry_url(self):
+        if not self.registry_host:
+            return ""
         return f"https://{self.registry_host}"
 
     @property
     def boxes_url(self):
+        if not self.registry_url:
+            return ""
         return f"{self.registry_url}/boxes"
 
     @property
     def pypi_url(self):
+        if not self.registry_url:
+            return ""
         return f"{self.registry_url}/pypi/simple/"
 
     def vmboot_for(self, vm):
@@ -56,7 +77,12 @@ class LabInfo:
             if image.endswith(":latest"):
                 return image
             return f"{image}:latest"
+        if not self.registry_host:
+            raise VmbootError("image_source is registry, so registry_vm is required.")
         return f"{self.registry_host}/stratum-platform/{spec.name}:latest"
+
+    def token_path(self, root):
+        return resolve_path(root, self.ghcr_token)
 
 
 @dataclass(frozen=True)
@@ -66,6 +92,7 @@ class Host:
     ssh: str = ""
     repo: str = ""
     relay: str = ""
+    hostname: str = ""
 
 
 def _clone_sibling(relative):
@@ -100,14 +127,23 @@ class Vm:
     urls: tuple = ()
     box: str = ""
     box_version: str = ""
+    cpus: int = DEFAULT_CPUS
+    memory: int = DEFAULT_MEMORY
+    secrets_dir: str = ""
+    release: bool = False
+    name_prefix: str = DEFAULT_PREFIX
 
     @property
     def hostname(self):
-        return f"stratum-{self.name}"
+        return f"{self.name_prefix}-{self.name}"
 
     @property
     def tag(self):
-        return f"stratum-{self.role}"
+        return f"{self.name_prefix}-{self.role}"
+
+    def secret_dir(self, root):
+        relative = self.secrets_dir or f"secrets/vms/{self.name}"
+        return resolve_path(root, relative)
 
 
 @dataclass(frozen=True)
@@ -124,10 +160,34 @@ class Inventory:
                 return item
         raise VmbootError(f"Unknown VM {name}.")
 
-    def host_for_platform(self, platform):
-        for host in self.hosts.values():
-            if host.platform == platform:
-                return host
+    def is_core(self, vm):
+        name = vm.name if isinstance(vm, Vm) else vm
+        return bool(self.lab.core_vm) and name == self.lab.core_vm
+
+    def is_registry(self, vm):
+        name = vm.name if isinstance(vm, Vm) else vm
+        return bool(self.lab.registry_vm) and name == self.lab.registry_vm
+
+    def require_core(self):
+        if not self.lab.core_vm:
+            raise VmbootError("This inventory has no core_vm.")
+        return self.vm(self.lab.core_vm)
+
+    def require_registry(self):
+        if not self.lab.registry_vm:
+            raise VmbootError("This inventory has no registry_vm.")
+        return self.vm(self.lab.registry_vm)
+
+    def host_for_platform(self, platform, hostname=""):
+        matches = [host for host in self.hosts.values() if host.platform == platform]
+        if hostname:
+            named = [
+                host for host in matches if host.hostname and _same_host(host.hostname, hostname)
+            ]
+            if len(named) == 1:
+                return named[0]
+        if len(matches) == 1:
+            return matches[0]
         return None
 
     def group(self, name):
@@ -143,6 +203,23 @@ class Inventory:
 
     def context_dir(self, root, relative):
         return _require_tree(root, relative, package=False)
+
+    def guest_profiles(self, vm):
+        names = []
+        if self.is_core(vm):
+            names.append("hub")
+        if self.is_registry(vm):
+            names.append("registry")
+        if self.lab.core_vm:
+            names.append("managed")
+        return names
+
+
+def _same_host(left, right):
+    def short(value):
+        return str(value).split(".", 1)[0].lower()
+
+    return short(left) == short(right)
 
 
 def load_inventory(path):
@@ -163,8 +240,10 @@ def load_inventory(path):
             box_version=raw_lab["box_version"],
             ghcr_domain=raw_lab["ghcr_domain"],
             ghcr_user=raw_lab["ghcr_user"],
-            core_vm=raw_lab["core_vm"],
-            registry_vm=raw_lab["registry_vm"],
+            core_vm=raw_lab.get("core_vm") or "",
+            registry_vm=raw_lab.get("registry_vm") or "",
+            name_prefix=raw_lab.get("name_prefix") or DEFAULT_PREFIX,
+            ghcr_token=raw_lab.get("ghcr_token") or DEFAULT_GHCR_TOKEN,
         )
     except KeyError as exc:
         raise VmbootError(f"inventory lab is missing {exc.args[0]}.") from exc
@@ -183,33 +262,48 @@ def load_inventory(path):
             ssh=ssh,
             repo=raw.get("repo", ""),
             relay=raw.get("relay") or ssh,
+            hostname=raw.get("hostname") or "",
         )
     vms = []
     for raw in data.get("vms") or []:
-        vm = Vm(
-            name=raw["name"],
-            role=raw["role"],
-            host=raw["host"],
-            order=int(raw["order"]),
-            sync=raw["sync"],
-            urls=tuple(raw.get("urls") or ()),
-            box=raw.get("box") or "",
-            box_version=raw.get("box_version") or "",
-        )
-        if vm.role not in ROLES:
-            raise VmbootError(f"{vm.name} has unknown role {vm.role}.")
+        try:
+            vm = Vm(
+                name=raw["name"],
+                role=raw["role"],
+                host=raw["host"],
+                order=int(raw["order"]),
+                sync=raw["sync"],
+                urls=tuple(raw.get("urls") or ()),
+                box=raw.get("box") or "",
+                box_version=raw.get("box_version") or "",
+                cpus=int(raw["cpus"]) if "cpus" in raw else DEFAULT_CPUS,
+                memory=int(raw["memory"]) if "memory" in raw else DEFAULT_MEMORY,
+                secrets_dir=raw.get("secrets_dir") or f"secrets/vms/{raw['name']}",
+                release=bool(raw.get("release")),
+                name_prefix=lab.name_prefix,
+            )
+        except KeyError as exc:
+            raise VmbootError(f"inventory vms is missing {exc.args[0]}.") from exc
+        if not vm.role:
+            raise VmbootError(f"{vm.name} has an empty role.")
         if vm.sync not in SYNCS:
             raise VmbootError(f"{vm.name} has unknown sync {vm.sync}.")
         if vm.host not in hosts:
             raise VmbootError(f"{vm.name} is on unknown host {vm.host}.")
+        if vm.cpus < 1:
+            raise VmbootError(f"{vm.name} needs cpus of at least 1.")
+        if vm.memory < 1:
+            raise VmbootError(f"{vm.name} needs memory of at least 1.")
         vms.append(vm)
     names = [item.name for item in vms]
     if len(names) != len(set(names)):
         raise VmbootError("VM names must be unique.")
-    if lab.core_vm not in names:
+    if lab.core_vm and lab.core_vm not in names:
         raise VmbootError(f"core_vm {lab.core_vm} is not a VM.")
-    if lab.registry_vm not in names:
+    if lab.registry_vm and lab.registry_vm not in names:
         raise VmbootError(f"registry_vm {lab.registry_vm} is not a VM.")
+    _require_hostnames(hosts)
+    _require_registry_setup(lab, vms)
     return Inventory(
         lab=lab,
         hosts=hosts,
@@ -217,6 +311,37 @@ def load_inventory(path):
         python=_load_python(data),
         images=_load_images(data),
     )
+
+
+def _require_hostnames(hosts):
+    by_platform = {}
+    for host in hosts.values():
+        by_platform.setdefault(host.platform, []).append(host)
+    for platform, group in by_platform.items():
+        if len(group) < 2:
+            continue
+        missing = [host.name for host in group if not host.hostname]
+        if missing:
+            names = ", ".join(missing)
+            raise VmbootError(f"Hosts {names} share platform {platform}, so each needs hostname.")
+
+
+def _require_registry_setup(lab, vms):
+    boxes = [(vm.box or lab.box) for vm in vms]
+    needs_registry = (
+        lab.image_source == "registry"
+        or lab.vmboot_source == "registry"
+        or any(box.startswith("stratum/") for box in boxes)
+        or any(vm.release for vm in vms)
+    )
+    if needs_registry and not lab.registry_vm:
+        raise VmbootError("This inventory needs registry_vm.")
+    if not lab.registry_vm:
+        return
+    registry_host = next(vm.host for vm in vms if vm.name == lab.registry_vm)
+    for vm in vms:
+        if vm.release and vm.host != registry_host:
+            raise VmbootError(f"{vm.name} has release = true, so it must be on the registry host.")
 
 
 def _load_named(data, key):

@@ -18,7 +18,12 @@ class Pipeline:
 
     def release(self, name):
         vm = self.lab.inventory.vm(name)
-        role = box_role(vm)
+        self.lab.inventory.require_registry()
+        if self.lab.inventory.lab.core_vm:
+            self.lab.inventory.require_core()
+        if not vm.release:
+            raise VmbootError(f"{vm.name} does not have release = true.")
+        role = box_role(self.lab.inventory, vm)
         self._ensure_foundations()
         stamp = self.stamp or utc_stamp()
         if not _ghcr_mode(self.lab.inventory.lab):
@@ -36,6 +41,9 @@ class Pipeline:
 
     def refresh(self, name):
         vm = self.lab.inventory.vm(name)
+        self.lab.inventory.require_registry()
+        if not vm.release:
+            raise VmbootError(f"{vm.name} does not have release = true.")
         self._ensure_foundations()
         self._require_exists(vm)
         if _ghcr_mode(self.lab.inventory.lab):
@@ -48,9 +56,10 @@ class Pipeline:
         return self.lab.sync_stacks(server=vm.hostname, redeploy=True)
 
     def _ensure_foundations(self):
-        lab = self.lab.inventory.lab
-        self.lab.start(lab.core_vm)
-        self.lab.start(lab.registry_vm)
+        inventory = self.lab.inventory
+        if inventory.lab.core_vm:
+            self.lab.start(inventory.lab.core_vm)
+        self.lab.start(inventory.require_registry().name)
 
     def _require_exists(self, vm):
         if not self.lab.is_local(vm):

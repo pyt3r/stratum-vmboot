@@ -13,4 +13,4 @@ make test PKG=vmboot-package
 make lint
 ```
 
-Lab inventory, hostnames, and secret files live in the private `stratum-platform` checkout. This package reads `vm/inventory.toml` from that tree. It does not ship a tailnet name or a registry URL.
+Lab inventory, hostnames, and secret files live in the private `stratum-platform` checkout. This package reads `vm/inventory.toml` from that tree and writes `profile.json` for Vagrant. `core_vm` and `registry_vm` are optional. `vmboot host render` writes every profile. `vmboot host init` writes a one-VM starter inventory and refuses to overwrite. It does not ship a tailnet name or a registry URL.

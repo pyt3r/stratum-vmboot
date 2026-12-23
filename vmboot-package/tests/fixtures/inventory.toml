@@ -58,6 +58,7 @@ host = "macbook"
 order = 30
 sync = "copy"
 box = "stratum/agent"
+release = true
 
 [[vms]]
 name = "uat-desktop"
