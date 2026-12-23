@@ -8,7 +8,7 @@ The guests are amd64. They run at full speed on an Intel or AMD host, and slowly
 | --- | --- |
 | Command line tool | `vmboot` on PyPI |
 | Guest image | `pyt3r/vmboot` on Docker Hub. `latest` is the newest release and `main` is the development build |
-| Vagrant boxes | `stratum/base` and `stratum/agent`, versioned with the UTC stamp, from this repository's GitHub releases |
+| Vagrant boxes | `stratum/base` and `stratum/agent`, versioned `MAJOR.MINOR.<UTC stamp>`, from this repository's GitHub releases |
 
 ## Quick start
 

@@ -23,4 +23,4 @@ Neutral defaults apply when the inventory omits them: prefix, box namespace, ima
 
 ## Boxes
 
-`vmboot host box package <base|agent>` builds a box and publishes it on the lab's registry VM. `vmboot host box build <base|agent> --version STAMP --output FILE` only writes the file and needs no registry. The agent also needs `--parent` with the base box file. `--image` picks the vmboot image to pull into the box.
+`vmboot host box package <base|agent>` builds a box and publishes it on the lab's registry VM. `vmboot host box build <base|agent> --version MAJOR.MINOR.STAMP --output FILE` only writes the file and needs no registry. The agent also needs `--parent` with the base box file. `--image` picks the vmboot image to pull into the box.

@@ -7,8 +7,8 @@ from dataclasses import dataclass
 from vmboot.guest.stack import HELD_BACK
 from vmboot.host.actions import release_names
 
-STAMPED_TAG = re.compile(r"^(?:\d+\.\d+\.)?\d{14}$")
-_STAMPED_IN_TEXT = re.compile(r"(?:\d+\.\d+\.)?\d{14}")
+STAMPED_TAG = re.compile(r"^\d+\.\d+\.\d{14}$")
+_STAMPED_IN_TEXT = re.compile(r"\d+\.\d+\.\d{14}")
 VERSION_LABEL = "org.opencontainers.image.version"
 PACKAGE_NAME_LABEL = "io.stratum.package.name"
 PACKAGE_VERSION_LABEL = "io.stratum.package.version"

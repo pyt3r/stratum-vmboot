@@ -20,14 +20,14 @@ A box build needs Vagrant and either provider, but no registry VM. The parent bo
 
 ```bash
 cd ci
-../.venv/bin/vmboot host box build base --version 20261223120000 --parent PARENT.box --output base.box
-../.venv/bin/vmboot host box build agent --version 20261223120000 --parent base.box --output agent.box
+../.venv/bin/vmboot host box build base --version 0.2.20261223120000 --parent PARENT.box --output base.box
+../.venv/bin/vmboot host box build agent --version 0.2.20261223120000 --parent base.box --output agent.box
 cd ..
-.venv/bin/python scripts/boot_test.py agent 20261223120000 ci/agent.box
+.venv/bin/python scripts/boot_test.py agent 0.2.20261223120000 ci/agent.box
 ```
 
-Vagrant keeps an installed box, so rebuild under a new version, or run `vagrant box remove stratum/base --box-version 20261223120000` first.
+Vagrant keeps an installed box, so rebuild under a new version, or run `vagrant box remove stratum/base --box-version 0.2.20261223120000` first.
 
 ## Releases
 
-Every push to `master` publishes a development image. For a stable release, run the Release workflow on `master`. It stamps PyPI, the images, and both boxes with the same UTC stamp and creates the matching `v<stamp>` tag. A run from another branch builds and boot-tests everything and publishes nothing.
+Every push to `master` publishes a development image. For a stable release, set MAJOR.MINOR in `vmboot-package/pyproject.toml` with patch `0`, merge it, and run the Release workflow on `master`. It publishes PyPI, the images, and both boxes as `MAJOR.MINOR.<UTC stamp>` and creates the matching tag. A run from another branch builds and boot-tests everything and publishes nothing.

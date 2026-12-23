@@ -49,7 +49,12 @@ def main(argv=None):
     if not found:
         print(f"{dest / 'pyproject.toml'} has no project version.", file=sys.stderr)
         return 1
-    version = stamp
+    base = found.group(1)
+    match = re.match(r"^(\d+)\.(\d+)(?:\.|$)", base)
+    if not match:
+        print(f"Invalid version base {base}.", file=sys.stderr)
+        return 1
+    version = f"{match.group(1)}.{match.group(2)}.{stamp}"
     updated, count = re.subn(
         r'^(version\s*=\s*)"[^"]*"',
         rf'\1"{version}"',
