@@ -38,25 +38,73 @@ GATE_ACTIONS = {
 GATE_PATH = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 PERIPHERY_POLLS = 150
 REGISTRY_READY_POLLS = 60
-REGISTRY_CONTAINERS = tuple(
-    f"stratum-vps-{name}-1"
-    for name in ("tailscale", "routes", "boxes", "pypi", "images", "catalog")
-)
 _QCOW_MAGIC = b"QFI\xfb"
 _QCOW_BACKING_MAX = 1023
-IMAGE_SCRIPT = (
-    "set -eu; "
-    ". /opt/stratum-generated/bootstrap.env; "
-    'if [ "$VMBOOT_SOURCE" = mount ]; then '
-    'docker build -t "$VMBOOT_IMAGE" /opt/vmboot-src; '
-    "else "
-    'if [ "$VMBOOT_SOURCE" = ghcr ] && [ -s /opt/stratum-ghcr-token ]; then '
-    "tr -d '[:space:]' < /opt/stratum-ghcr-token | "
-    'docker login "$GHCR_DOMAIN" -u "$GHCR_USER" --password-stdin >/dev/null; '
-    "fi; "
-    'docker pull "$VMBOOT_IMAGE"; '
-    "fi"
-)
+
+
+def registry_containers(inventory):
+    guest = inventory.lab.guest
+    return tuple(
+        guest.container(name)
+        for name in ("tailscale", "routes", "boxes", "pypi", "images", "catalog")
+    )
+
+
+def image_script(inventory):
+    guest = inventory.lab.guest
+    return (
+        "set -eu; "
+        f". {guest.generated}/bootstrap.env; "
+        'if [ "$VMBOOT_SOURCE" = mount ]; then '
+        'docker build -t "$VMBOOT_IMAGE" /opt/vmboot-src; '
+        "else "
+        f'if [ "$VMBOOT_SOURCE" = ghcr ] && [ -s {guest.ghcr_token} ]; then '
+        f"tr -d '[:space:]' < {guest.ghcr_token} | "
+        'docker login "$GHCR_DOMAIN" -u "$GHCR_USER" --password-stdin >/dev/null; '
+        "fi; "
+        'docker pull "$VMBOOT_IMAGE"; '
+        "fi"
+    )
+
+
+def wrapper_script(inventory):
+    guest = inventory.lab.guest
+    return f"""#!/bin/sh
+set -eu
+set -a
+. {guest.generated}/bootstrap.env
+set +a
+if [ -d {guest.overlay} ] && [ -n "$(ls -A {guest.overlay} 2>/dev/null)" ]; then
+  cp -a {guest.overlay}/. {guest.work_dir}/
+fi
+run() {{
+  exec docker run --rm -i \\
+    -e VMBOOT_IMAGE \\
+    -e VMBOOT_SOURCE \\
+    -e GHCR_DOMAIN \\
+    -e GHCR_USER \\
+    -e VMBOOT_WORK \\
+    -e VMBOOT_GENERATED \\
+    -e VMBOOT_SECRETS \\
+    -e VMBOOT_OVERLAY \\
+    -e VMBOOT_GHCR_TOKEN \\
+    -e VMBOOT_SLUG \\
+    -e COMPOSE_PROJECT_NAME \\
+    -v /var/run/docker.sock:/var/run/docker.sock \\
+    -v {guest.work_dir}:{guest.work_dir} \\
+    -v {guest.generated}:{guest.generated}:ro \\
+    -v {guest.secrets}:{guest.secrets} \\
+    -v /etc/komodo:/etc/komodo \\
+    -v /run:/run \\
+    -v /root/.docker:/root/.docker \\
+    -w {guest.work_dir} \\
+    "$@"
+}}
+if [ -f {guest.ghcr_token} ]; then
+  run -v {guest.ghcr_token}:{guest.ghcr_token}:ro "$VMBOOT_IMAGE" "$@"
+fi
+run "$VMBOOT_IMAGE" "$@"
+"""
 
 
 def _guest_lacks_server_flag(result):
@@ -164,6 +212,7 @@ class Lab:
         if self.inventory.is_core(vm):
             self._install_inventory(vg)
         self._ensure_image(vg)
+        self._install_wrapper(vg)
         self._stage_if_needed(vm, vg, onboarding_key)
         vg.provision("vmboot")
         self._tailnet(vm, drop_connected=False)
@@ -421,7 +470,7 @@ class Lab:
 
     def open_argv(self, name):
         vm = self.inventory.vm(name)
-        inner = "cd /work/stratum-platform && exec bash -l"
+        inner = f"cd {self.inventory.lab.guest.work_dir} && exec bash -l"
         if self.is_local(vm):
             return ["vagrant", "ssh", "--", "-t", inner]
         host = self.inventory.hosts[vm.host]
@@ -595,7 +644,7 @@ class Lab:
             vg = self.vagrant_for(vm)
             if vg.status() != "running":
                 continue
-            vg.ssh("sudo docker restart stratum-vps-periphery-1")
+            vg.ssh(f"sudo docker restart {self.inventory.lab.guest.container('periphery')}")
 
     def _wait_periphery(self, vm, attempts=PERIPHERY_POLLS):
         if self.inventory.is_core(vm) or not self.is_local(vm):
@@ -603,7 +652,10 @@ class Lab:
         if not self.inventory.lab.core_vm:
             return
         vg = self.vagrant_for(vm)
-        command = "sudo docker ps --filter name=stratum-vps-periphery-1 --format '{{.Status}}'"
+        command = (
+            "sudo docker ps --filter name="
+            f"{self.inventory.lab.guest.container('periphery')} --format '{{{{.Status}}}}'"
+        )
         for _ in range(attempts):
             result = vg.ssh(command)
             if result.code == 0 and result.out.strip().startswith("Up"):
@@ -647,11 +699,10 @@ class Lab:
         pat = self.inventory.lab.token_path(self.root)
         if not pat.is_file():
             return
-        vg.upload(pat, "/tmp/stratum-ghcr-token")
-        result = vg.ssh(
-            "sudo install -m 600 -o root -g root /tmp/stratum-ghcr-token /opt/stratum-ghcr-token "
-            "&& sudo rm -f /tmp/stratum-ghcr-token"
-        )
+        token = self.inventory.lab.guest.ghcr_token
+        tmp = f"/tmp/{Path(token).name}"
+        vg.upload(pat, tmp)
+        result = vg.ssh(f"sudo install -m 600 -o root -g root {tmp} {token} && sudo rm -f {tmp}")
         if result.code != 0:
             raise VmbootError(f"Could not install the GHCR token on {vm.name}.")
 
@@ -659,21 +710,28 @@ class Lab:
         source = self.root / "vm" / "inventory.toml"
         if not source.is_file():
             raise VmbootError(f"Missing {source}.")
-        command = (
-            "sudo mkdir -p /work/stratum-platform/vm && "
-            "sudo tee /work/stratum-platform/vm/inventory.toml >/dev/null"
-        )
+        work = self.inventory.lab.guest.work_dir
+        command = f"sudo mkdir -p {work}/vm && sudo tee {work}/vm/inventory.toml >/dev/null"
         result = vg.ssh(command, input=source.read_text())
         if result.code != 0:
             raise VmbootError(result.detail("Could not install the inventory on the admin guest."))
 
     def _ensure_image(self, vg):
-        result = vg.ssh("sudo bash -lc " + shlex.quote(IMAGE_SCRIPT))
+        result = vg.ssh("sudo bash -lc " + shlex.quote(image_script(self.inventory)))
         if result.code != 0:
             raise VmbootError(result.detail("Could not prepare the vmboot image."))
 
+    def _install_wrapper(self, vg):
+        script = wrapper_script(self.inventory)
+        result = vg.ssh(
+            "sudo tee /usr/local/bin/vmboot >/dev/null && sudo chmod 755 /usr/local/bin/vmboot",
+            input=script,
+        )
+        if result.code != 0:
+            raise VmbootError(result.detail("Could not install the guest vmboot wrapper."))
+
     def _refresh_floating_box(self, vm):
-        box = _floating_stratum_box(self.inventory, vm)
+        box = _floating_lab_box(self.inventory, vm)
         if box:
             update_local_box(self, vm, box)
 
@@ -729,7 +787,8 @@ class Lab:
 
     def _ensure_registry(self, vm, vg):
         listed = self._registry_containers(vg)
-        missing = [name for name in REGISTRY_CONTAINERS if name not in listed]
+        containers = registry_containers(self.inventory)
+        missing = [name for name in containers if name not in listed]
         if missing:
             names = ", ".join(missing)
             verb = "is" if len(missing) == 1 else "are"
@@ -739,7 +798,7 @@ class Lab:
         stopped = [
             name
             for name, state in listed.items()
-            if name in REGISTRY_CONTAINERS and not state.lower().startswith("up")
+            if name in containers and not state.lower().startswith("up")
         ]
         if stopped:
             command = "sudo docker start " + " ".join(shlex.quote(name) for name in stopped)
@@ -806,10 +865,10 @@ class Lab:
         self.runner.run(["xdg-open", url], check=True)
 
 
-def _floating_stratum_box(inventory, vm):
-    """Unpinned stratum/* box this VM boots. Empty when the box stays pinned."""
+def _floating_lab_box(inventory, vm):
+    """Unpinned namespaced box this VM boots. Empty when the box stays pinned."""
     box = vm.box or inventory.lab.box
-    if vm.box_version or box == inventory.lab.box or not box.startswith("stratum/"):
+    if vm.box_version or box == inventory.lab.box or not inventory.lab.owns_box(box):
         return ""
     return box
 

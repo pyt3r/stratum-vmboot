@@ -1,7 +1,7 @@
 [project]
 name = "vmboot-package"
 version = "0.1.0"
-description = "Boot and update the Stratum lab VMs."
+description = "Boot and update lab VMs."
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = []

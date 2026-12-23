@@ -1,0 +1,25 @@
+:8083 {
+	root * /srv
+
+	redir /images /images/ 308
+
+	@noslash path_regexp "^/images/[^/]+/[^/]+$"
+	redir @noslash {http.request.uri.path}/ 308
+
+	handle /images/ {
+		rewrite * /site/index.html
+		templates
+		file_server
+	}
+
+	@repo path_regexp "^/images/[^/]+/[^/]+/$"
+	handle @repo {
+		rewrite * /site/repo.html
+		templates
+		file_server
+	}
+
+	handle {
+		error 404
+	}
+}

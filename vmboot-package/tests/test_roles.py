@@ -62,15 +62,15 @@ class FakeTransport:
         if url.endswith("/write/CreateImageRegistryAccount"):
             return '{"domain":"ghcr.io"}'
         if url.endswith("/read/ListServers"):
-            return '[{"name":"stratum-dev-macbook","id":"s1"}]'
+            return '[{"name":"lab-dev","id":"s1"}]'
         if url.endswith("/read/ListStacks"):
             return "[]"
         if url.endswith("/write/CreateStack"):
-            return '{"name":"hello-dev-macbook"}'
+            return '{"name":"hello-dev"}'
         if url.endswith("/read/ListActions"):
             return "[]"
         if url.endswith("/write/CreateAction"):
-            return '{"name":"start-dev-macbook"}'
+            return '{"name":"start-dev"}'
         return "{}"
 
 
@@ -84,6 +84,7 @@ def guest_paths(tmp_path, vm_name):
         komodo=tmp_path / "komodo",
         stage_key=tmp_path / "stage",
         return_key=tmp_path / "return",
+        slug="lab",
     )
     paths.generated.mkdir()
     paths.secrets.mkdir()
@@ -95,14 +96,14 @@ def guest_paths(tmp_path, vm_name):
 
 
 def test_admin_update_mints_a_key_and_starts_the_hub(tmp_path):
-    paths = guest_paths(tmp_path, "admin-macbook")
+    paths = guest_paths(tmp_path, "admin")
     (paths.secrets / "komodo.env").write_text(
         "KOMODO_DATABASE_PASSWORD=db\nKOMODO_INIT_ADMIN_PASSWORD=pw\n"
     )
     stacks = paths.work / "stacks"
     stacks.mkdir()
-    (stacks / "list").write_text("stacks/hello/compose.yaml\n")
-    hello = stacks / "hello"
+    (stacks / "list").write_text("stacks/app/compose.yaml\n")
+    hello = stacks / "app"
     hello.mkdir()
     (hello / "compose.yaml").write_text("name: hello\n")
     paths.ghcr_token.write_text("token\n")
@@ -117,11 +118,11 @@ def test_admin_update_mints_a_key_and_starts_the_hub(tmp_path):
     assert hub and "hub" in hub[0]["args"]
     assert paths.return_key.read_text().strip() == "priv"
     assert "KOMODO_ONBOARDING_KEY=priv" in (paths.secrets / "komodo.env").read_text()
-    written = (paths.komodo / "stacks" / "hello" / ".env").read_text()
+    written = (paths.komodo / "stacks" / "app" / ".env").read_text()
     assert written == (
         f"STRATUM_REGISTRY={REGISTRY_HOST}\n"
-        f"STRATUM_IMAGE_HELLO={REGISTRY_HOST}/stratum-platform/hello:latest\n"
-        f"STRATUM_IMAGE_VMBOOT={REGISTRY_HOST}/stratum-platform/vmboot:latest\n"
+        f"STRATUM_IMAGE_APP={REGISTRY_HOST}/lab/app:latest\n"
+        f"STRATUM_IMAGE_VMBOOT={REGISTRY_HOST}/lab/vmboot:latest\n"
     )
     assert any(url.endswith("/write/CreateOnboardingKey") for url in transport.urls)
     assert any("ImageRegistry" in url for url in transport.urls)
@@ -135,7 +136,7 @@ def test_admin_update_mints_a_key_and_starts_the_hub(tmp_path):
 
 
 def test_dev_update_sends_a_staged_key_once(tmp_path):
-    paths = guest_paths(tmp_path, "dev-macbook")
+    paths = guest_paths(tmp_path, "dev")
     paths.stage_key.write_text("staged-key\n")
     runner = FakeRunner()
     assert update_guest(paths, runner, attempts=1) == 0
@@ -148,17 +149,17 @@ def test_dev_update_sends_a_staged_key_once(tmp_path):
 
 def test_registry_update_starts_the_box_server(tmp_path, monkeypatch):
     monkeypatch.setenv("VMBOOT_IMAGE", "vmboot:test")
-    paths = guest_paths(tmp_path, "registry-macbook")
+    paths = guest_paths(tmp_path, "registry")
     runner = FakeRunner()
     assert update_guest(paths, runner, attempts=1) == 0
     store = [
         call
         for call in runner.calls
-        if call["args"][:2] == ["docker", "run"] and "/srv/stratum-boxes" in call["args"]
+        if call["args"][:2] == ["docker", "run"] and "/srv/lab-boxes" in call["args"]
     ]
     assert store and store[0]["args"][store[0]["args"].index("--entrypoint") + 1] == "mkdir"
-    assert "/srv/stratum-packages" in store[0]["args"]
-    assert "/srv/stratum-images" in store[0]["args"]
+    assert "/srv/lab-packages" in store[0]["args"]
+    assert "/srv/lab-images" in store[0]["args"]
     registry = [
         call
         for call in runner.calls
@@ -171,14 +172,14 @@ def test_registry_update_starts_the_box_server(tmp_path, monkeypatch):
 
 
 def test_tailscale_must_stay_up(tmp_path):
-    paths = guest_paths(tmp_path, "dev-macbook")
+    paths = guest_paths(tmp_path, "dev")
     runner = FakeRunner(ps="tailscale Restarting\n")
     with pytest.raises(VmbootError, match="Tailscale did not stay up"):
         update_guest(paths, runner, attempts=1)
 
 
 def test_sync_stacks_is_admin_only(tmp_path):
-    paths = guest_paths(tmp_path, "uat-macbook")
+    paths = guest_paths(tmp_path, "uat")
     with pytest.raises(VmbootError, match="admin guest"):
         sync_guest_stacks(paths, FakeRunner(), attempts=1)
 
@@ -187,11 +188,11 @@ def _stack_list(paths):
     (paths.secrets / "komodo.env").write_text("KOMODO_INIT_ADMIN_PASSWORD=pw\n")
     stacks = paths.work / "stacks"
     stacks.mkdir()
-    (stacks / "list").write_text("stacks/hello/compose.yaml\n")
+    (stacks / "list").write_text("stacks/app/compose.yaml\n")
 
 
 def test_sync_stacks_can_target_one_server(tmp_path):
-    paths = guest_paths(tmp_path, "admin-macbook")
+    paths = guest_paths(tmp_path, "admin")
     _stack_list(paths)
 
     class Transport:
@@ -203,9 +204,9 @@ def test_sync_stacks_can_target_one_server(tmp_path):
                 return '{"jwt":"token"}'
             if url.endswith("/read/ListServers"):
                 rows = [
-                    "stratum-dev-macbook",
-                    "stratum-uat-macbook",
-                    "stratum-uat-desktop",
+                    "lab-dev",
+                    "lab-uat",
+                    "lab-uat-linux",
                 ]
                 encoded = ",".join(f'{{"name":"{name}","id":"{name}"}}' for name in rows)
                 return f"[{encoded}]"
@@ -213,7 +214,7 @@ def test_sync_stacks_can_target_one_server(tmp_path):
                 return "[]"
             if url.endswith("/write/CreateStack"):
                 self.creates.append(json.loads(body)["name"])
-                return '{"name":"hello"}'
+                return '{"name":"app"}'
             if "DeployStack" in url:
                 return '{"success":true}'
             return "{}"
@@ -225,15 +226,15 @@ def test_sync_stacks_can_target_one_server(tmp_path):
             FakeRunner(),
             transport=transport,
             attempts=1,
-            server="stratum-dev-macbook",
+            server="lab-dev",
         )
         == 0
     )
-    assert transport.creates == ["hello-dev-macbook"]
+    assert transport.creates == ["app-dev"]
 
 
 def test_sync_stacks_redeploy_uses_deploy_stack(tmp_path):
-    paths = guest_paths(tmp_path, "admin-macbook")
+    paths = guest_paths(tmp_path, "admin")
     _stack_list(paths)
 
     class Transport:
@@ -245,11 +246,11 @@ def test_sync_stacks_redeploy_uses_deploy_stack(tmp_path):
             if url.endswith("/auth/login/LoginLocalUser"):
                 return '{"jwt":"token"}'
             if url.endswith("/read/ListServers"):
-                return '[{"name":"stratum-uat-macbook","id":"s1"}]'
+                return '[{"name":"lab-uat","id":"s1"}]'
             if url.endswith("/read/ListStacks"):
                 return "[]"
             if url.endswith("/write/CreateStack"):
-                return '{"name":"hello"}'
+                return '{"name":"app"}'
             if "DeployStack" in url:
                 return '{"success":true}'
             return "{}"
@@ -261,7 +262,7 @@ def test_sync_stacks_redeploy_uses_deploy_stack(tmp_path):
             FakeRunner(),
             transport=transport,
             attempts=1,
-            server="stratum-uat-macbook",
+            server="lab-uat",
             redeploy=True,
         )
         == 0
@@ -271,7 +272,7 @@ def test_sync_stacks_redeploy_uses_deploy_stack(tmp_path):
 
 
 def test_sync_stacks_ignores_an_unknown_server(tmp_path, capsys):
-    paths = guest_paths(tmp_path, "admin-macbook")
+    paths = guest_paths(tmp_path, "admin")
     _stack_list(paths)
     transport = FakeTransport()
     assert (
@@ -283,34 +284,34 @@ def test_sync_stacks_ignores_an_unknown_server(tmp_path, capsys):
 
 def test_install_stack_files_writes_registry_env(tmp_path):
     work = tmp_path / "work"
-    hello = work / "stacks" / "hello"
+    hello = work / "stacks" / "app"
     hello.mkdir(parents=True)
-    (work / "stacks" / "list").write_text("stacks/hello/compose.yaml\n")
+    (work / "stacks" / "list").write_text("stacks/app/compose.yaml\n")
     (hello / "compose.yaml").write_text("name: hello\n")
     names = install_stack_files(
         work,
         tmp_path / "komodo",
         {"STRATUM_REGISTRY": REGISTRY_HOST},
     )
-    assert names == ["hello"]
-    env = tmp_path / "komodo" / "stacks" / "hello" / ".env"
+    assert names == ["app"]
+    env = tmp_path / "komodo" / "stacks" / "app" / ".env"
     assert env.read_text() == f"STRATUM_REGISTRY={REGISTRY_HOST}\n"
-    assert (tmp_path / "komodo" / "stacks" / "hello" / "compose.yaml").is_file()
+    assert (tmp_path / "komodo" / "stacks" / "app" / "compose.yaml").is_file()
     names = install_stack_files(
         work,
         tmp_path / "komodo-images",
         {
             "STRATUM_REGISTRY": REGISTRY_HOST,
-            "STRATUM_IMAGE_HELLO": "ghcr.io/pyt3r/stratum-apps/hello:latest",
+            "STRATUM_IMAGE_APP": "ghcr.io/example/app:latest",
         },
     )
-    assert names == ["hello"]
-    written = (tmp_path / "komodo-images" / "stacks" / "hello" / ".env").read_text()
-    assert "STRATUM_IMAGE_HELLO=ghcr.io/pyt3r/stratum-apps/hello:latest" in written
+    assert names == ["app"]
+    written = (tmp_path / "komodo-images" / "stacks" / "app" / ".env").read_text()
+    assert "STRATUM_IMAGE_APP=ghcr.io/example/app:latest" in written
 
 
 def test_pull_images_expands_the_registry(tmp_path):
-    (tmp_path / "images").write_text("${STRATUM_REGISTRY}/stratum-platform/hello:latest\n")
+    (tmp_path / "images").write_text("${STRATUM_REGISTRY}/lab/app:latest\n")
     runner = FakeRunner()
     _pull_images(
         runner,
@@ -320,12 +321,12 @@ def test_pull_images_expands_the_registry(tmp_path):
     assert runner.calls[0]["args"] == [
         "docker",
         "pull",
-        f"{REGISTRY_HOST}/stratum-platform/hello:latest",
+        f"{REGISTRY_HOST}/lab/app:latest",
     ]
 
 
 def test_pull_images_names_a_missing_variable(tmp_path):
-    (tmp_path / "images").write_text("${STRATUM_REGISTRY}/stratum-platform/hello:latest\n")
+    (tmp_path / "images").write_text("${STRATUM_REGISTRY}/lab/app:latest\n")
     with pytest.raises(VmbootError, match="STRATUM_REGISTRY"):
         _pull_images(FakeRunner(), tmp_path, {})
 
@@ -391,7 +392,7 @@ class ImageRunner:
         if args[:2] == ["docker", "login"]:
             return Result(0, "", "")
         if "config" in args and "--images" in args:
-            if cwd and str(cwd).endswith("hello"):
+            if cwd and str(cwd).endswith("app"):
                 return Result(0, "hello:1\ncaddy:1\n", "")
             return Result(0, "caddy:1\ntailscale:1\n", "")
         if "config" in args and "--format" in args:
@@ -411,11 +412,11 @@ class ImageRunner:
 
 
 def _image_guest(tmp_path):
-    paths = guest_paths(tmp_path, "admin-macbook")
+    paths = guest_paths(tmp_path, "admin")
     stacks = paths.work / "stacks"
     stacks.mkdir()
-    (stacks / "list").write_text("stacks/hello/compose.yaml\n")
-    run_dir = paths.komodo / "stacks" / "hello"
+    (stacks / "list").write_text("stacks/app/compose.yaml\n")
+    run_dir = paths.komodo / "stacks" / "app"
     run_dir.mkdir(parents=True)
     (run_dir / "compose.yaml").write_text("name: hello\n")
     (run_dir / ".env").write_text("STRATUM_REGISTRY=registry.example\n")
@@ -440,10 +441,10 @@ def test_pull_images_lists_admin_then_stacks_then_overlay(tmp_path):
 
 def test_pull_images_prints_the_version_before_and_after(tmp_path, capsys):
     paths = _image_guest(tmp_path)
-    (paths.work / "images").write_text("registry.example/stratum-platform/hello:latest\n")
+    (paths.work / "images").write_text("registry.example/lab/app:latest\n")
     runner = ImageRunner(
         versions={
-            "registry.example/stratum-platform/hello:latest": (
+            "registry.example/lab/app:latest": (
                 "0.1.20260101000000",
                 "0.1.20260201000000",
             ),
@@ -453,15 +454,14 @@ def test_pull_images_prints_the_version_before_and_after(tmp_path, capsys):
     assert pull_images(paths, runner) == 0
     printed = capsys.readouterr().out
     assert (
-        "Pulled registry.example/stratum-platform/hello:latest. "
-        "0.1.20260101000000 -> 0.1.20260201000000"
+        "Pulled registry.example/lab/app:latest. 0.1.20260101000000 -> 0.1.20260201000000"
     ) in printed
     assert "Pulled caddy:1. 1 -> 1" in printed
 
 
 def test_pull_images_adds_vmboot_and_logs_in_to_ghcr(tmp_path, monkeypatch):
     monkeypatch.setenv("VMBOOT_SOURCE", "ghcr")
-    monkeypatch.setenv("VMBOOT_IMAGE", "ghcr.io/pyt3r/stratum-vmboot/vmboot:latest")
+    monkeypatch.setenv("VMBOOT_IMAGE", "ghcr.io/example/vmboot:latest")
     monkeypatch.setenv("GHCR_DOMAIN", "ghcr.io")
     monkeypatch.setenv("GHCR_USER", "pyt3r")
     paths = _image_guest(tmp_path)
@@ -469,7 +469,7 @@ def test_pull_images_adds_vmboot_and_logs_in_to_ghcr(tmp_path, monkeypatch):
     runner = ImageRunner()
     assert pull_images(paths, runner) == 0
     pulls = [args[-1] for args in runner.calls if args[:2] == ["docker", "pull"]]
-    assert pulls[-1] == "ghcr.io/pyt3r/stratum-vmboot/vmboot:latest"
+    assert pulls[-1] == "ghcr.io/example/vmboot:latest"
     logins = [args for args in runner.calls if args[:2] == ["docker", "login"]]
     assert logins and logins[0][2:4] == ["ghcr.io", "-u"]
     assert not any("up" in args for args in runner.calls)
@@ -506,7 +506,7 @@ def test_update_containers_skips_a_stopped_stack_and_recreates_a_running_one(tmp
     assert update_containers(paths, running) == 0
     ups = [args for args in running.calls if "up" in args]
     assert len(ups) == 1
-    assert "-p" in ups[0] and "hello" in ups[0]
+    assert "-p" in ups[0] and "app" in ups[0]
     assert ups[0][-2:] == ["up", "-d"]
 
 
@@ -519,14 +519,14 @@ def test_pull_then_update_recreates_containers_whose_image_changed(tmp_path):
     assert update_containers(paths, runner) == 0
     ups = [args for args in runner.calls if "up" in args]
     assert any(args[-4:] == ["up", "-d", "--no-deps", "routes"] for args in ups)
-    assert any("-p" in args and "hello" in args and args[-2:] == ["up", "-d"] for args in ups)
+    assert any("-p" in args and "app" in args and args[-2:] == ["up", "-d"] for args in ups)
 
 
 def test_relay_uses_the_tailscale_network(tmp_path, monkeypatch):
     monkeypatch.setenv("VMBOOT_IMAGE", "vmboot:test")
-    paths = guest_paths(tmp_path, "admin-macbook")
+    paths = guest_paths(tmp_path, "admin")
     runner = FakeRunner()
-    assert relay(paths, runner, ["macbook", "restart", "uat-macbook"]) == 0
+    assert relay(paths, runner, ["macbook", "restart", "uat"]) == 0
     docker = [call for call in runner.calls if call["args"][:2] == ["docker", "run"]]
     assert docker[0]["stream"] is True
     assert docker[0]["input"] is None
@@ -537,34 +537,34 @@ def test_relay_uses_the_tailscale_network(tmp_path, monkeypatch):
         "-i",
         "--network=container:cid",
         "-v",
-        "/opt/stratum-secrets/komodo-relay:/opt/komodo-relay:ro",
+        f"{paths.secrets}/komodo-relay:/opt/komodo-relay:ro",
         "-e",
         "RELAY_SSH=lab@lab-mac",
         "vmboot:test",
         "internal",
         "ssh",
         "restart",
-        "uat-macbook",
+        "uat",
     ]
 
 
 def test_relay_sends_the_onboarding_key_for_the_named_host(tmp_path, monkeypatch):
     monkeypatch.setenv("VMBOOT_IMAGE", "vmboot:test")
-    paths = guest_paths(tmp_path, "admin-macbook")
+    paths = guest_paths(tmp_path, "admin")
     (paths.secrets / "komodo.env").write_text("KOMODO_ONBOARDING_KEY=relay-key\n")
     runner = FakeRunner()
-    assert relay(paths, runner, ["desktop", "create", "uat-desktop"]) == 0
+    assert relay(paths, runner, ["desktop", "create", "uat-linux"]) == 0
     docker = [call for call in runner.calls if call["args"][:2] == ["docker", "run"]]
     assert docker[0]["input"] == "relay-key\n"
-    assert docker[0]["args"][-4:] == ["ssh", "create", "uat-desktop", "--key-stdin"]
+    assert docker[0]["args"][-4:] == ["ssh", "create", "uat-linux", "--key-stdin"]
     assert "RELAY_SSH=desktop" in docker[0]["args"]
     with pytest.raises(VmbootError, match="RELAY_SSH_MISSING"):
-        relay(paths, runner, ["missing", "start", "uat-desktop"])
+        relay(paths, runner, ["missing", "start", "uat-linux"])
 
 
 def test_relay_can_capture_the_remote_output(tmp_path, monkeypatch):
     monkeypatch.setenv("VMBOOT_IMAGE", "vmboot:test")
-    paths = guest_paths(tmp_path, "admin-macbook")
+    paths = guest_paths(tmp_path, "admin")
     runner = FakeRunner()
     result = relay(paths, runner, ["macbook", "box-status"], capture=True)
     assert result.code == 0
@@ -584,7 +584,7 @@ def test_ssh_relay_pins_the_known_hosts():
 
     assert (
         ssh_relay(
-            ["restart", "uat-macbook"],
+            ["restart", "uat"],
             runner=Recorder(),
             environ={"RELAY_SSH": "lab@lab-mac"},
         )
@@ -603,12 +603,12 @@ def test_ssh_relay_pins_the_known_hosts():
         "BatchMode=yes",
         "lab@lab-mac",
         "restart",
-        "uat-macbook",
+        "uat",
     ]
 
 
 def test_admin_update_installs_actions_when_the_manifest_exists(tmp_path):
-    paths = guest_paths(tmp_path, "admin-macbook")
+    paths = guest_paths(tmp_path, "admin")
     (paths.secrets / "komodo.env").write_text(
         "KOMODO_DATABASE_PASSWORD=db\nKOMODO_INIT_ADMIN_PASSWORD=pw\n"
     )
@@ -620,11 +620,11 @@ def test_admin_update_installs_actions_when_the_manifest_exists(tmp_path):
                 "scripts": {"run": "const command = ARGS.command;\n"},
                 "actions": [
                     {
-                        "name": "vmboot-start-dev-macbook",
+                        "name": "vmboot-start-dev",
                         "script": "run",
                         "arguments": {
-                            "server": "stratum-admin-macbook",
-                            "command": "start dev-macbook",
+                            "server": "lab-admin",
+                            "command": "start dev",
                         },
                     }
                 ],
@@ -643,7 +643,7 @@ def test_admin_update_installs_actions_when_the_manifest_exists(tmp_path):
     assert created
     assert created[0]["config"]["file_contents"] == "const command = ARGS.command;\n"
     assert created[0]["config"]["arguments_format"] == "json"
-    assert json.loads(created[0]["config"]["arguments"])["command"] == "start dev-macbook"
+    assert json.loads(created[0]["config"]["arguments"])["command"] == "start dev"
     assert any(url.endswith("/read/ListProcedures") for url in transport.urls)
 
 
@@ -651,14 +651,14 @@ def test_admin_update_logs_in_before_the_overlay_pull(tmp_path, monkeypatch):
     monkeypatch.setenv("VMBOOT_SOURCE", "ghcr")
     monkeypatch.setenv("GHCR_DOMAIN", "ghcr.io")
     monkeypatch.setenv("GHCR_USER", "pyt3r")
-    paths = guest_paths(tmp_path, "admin-macbook")
+    paths = guest_paths(tmp_path, "admin")
     (paths.secrets / "komodo.env").write_text(
         "KOMODO_DATABASE_PASSWORD=db\nKOMODO_INIT_ADMIN_PASSWORD=pw\n"
     )
-    (paths.work / "images").write_text("${STRATUM_IMAGE_HELLO}\n")
+    (paths.work / "images").write_text("${STRATUM_IMAGE_APP}\n")
     paths.generated.joinpath("vm.env").write_text(
         paths.generated.joinpath("vm.env").read_text()
-        + "STRATUM_IMAGE_HELLO=ghcr.io/pyt3r/stratum-apps/hello:latest\n"
+        + "STRATUM_IMAGE_APP=ghcr.io/example/app:latest\n"
     )
     paths.ghcr_token.write_text("token\n")
     runner = FakeRunner()
@@ -670,10 +670,10 @@ def test_admin_update_logs_in_before_the_overlay_pull(tmp_path, monkeypatch):
         index for index, call in enumerate(runner.calls) if call["args"][:2] == ["docker", "pull"]
     )
     assert login < pull
-    assert runner.calls[pull]["args"][-1] == "ghcr.io/pyt3r/stratum-apps/hello:latest"
+    assert runner.calls[pull]["args"][-1] == "ghcr.io/example/app:latest"
 
 
 def test_wrong_vm_name_is_refused(tmp_path):
-    paths = guest_paths(tmp_path, "dev-macbook")
-    with pytest.raises(VmbootError, match="not admin-macbook"):
-        update_guest(paths, FakeRunner(), expect_vm="admin-macbook", attempts=1)
+    paths = guest_paths(tmp_path, "dev")
+    with pytest.raises(VmbootError, match="not admin"):
+        update_guest(paths, FakeRunner(), expect_vm="admin", attempts=1)

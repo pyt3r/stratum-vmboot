@@ -1,6 +1,6 @@
 # vmboot-package
 
-Distribution name `vmboot-package`. Import name `vmboot`. Source lives in `src/vmboot/`. Tests live in `tests/`.
+Distribution name `vmboot-package`. Import name `vmboot`. Source lives in `src/vmboot/`. Package assets live in `src/vmboot/assets/`. Tests live in `tests/`.
 
 This package is a member of the stratum-vmboot workspace. The workspace root owns the lockfile, `.venv`, and `.github/workflows/`. CI is `.github/workflows/ci.yml`. Release to Azure Artifacts and GHCR is `.github/workflows/release.yml`. The lab in `../stratum-platform` installs this directory from `../stratum-vmboot/vmboot-package`.
 

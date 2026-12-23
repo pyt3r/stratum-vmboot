@@ -1,20 +1,32 @@
 # Lab inventory. vmboot host renders vm/machines/<name>/.generated from this file.
-# Tailscale hostnames are stratum-<vm>. Tags stay one per role.
+# Tailscale hostnames are lab-<vm>. Tags stay one per role.
 # A VM with no box_version floats to the latest catalog version.
 # [[python]] and [[images]] are what host publish, release, and refresh build.
 
 [lab]
+title = "Lab"
 tailnet = "labnet-01"
-vmboot_image = "ghcr.io/pyt3r/stratum-vmboot/vmboot:latest"
+vmboot_image = "ghcr.io/example/vmboot:latest"
 vmboot_source = "registry"
 image_source = "registry"
-vmboot_registry_image = "lab-registry/stratum-platform/vmboot:latest"
+vmboot_registry_image = "lab-registry.labnet-01.ts.net/lab/vmboot:latest"
 box = "debian/trixie64"
 box_version = "13.20260519.1"
+box_namespace = "lab"
+image_namespace = "lab"
 ghcr_domain = "ghcr.io"
-ghcr_user = "pyt3r"
-core_vm = "admin-macbook"
-registry_vm = "registry-macbook"
+ghcr_user = "example"
+core_vm = "admin"
+registry_vm = "registry"
+name_prefix = "lab"
+
+[guest]
+slug = "lab"
+work_dir = "/work/lab"
+compose_project = "lab"
+
+[tailscale]
+provision_tag = "tag:cli-provisioned"
 
 [hosts.macbook]
 platform = "darwin"
@@ -27,50 +39,50 @@ ssh = "lab@lab-mac"
 [hosts.desktop]
 platform = "linux"
 ssh = "desktop"
-repo = "/home/lab/Projects/stratum-platform"
+repo = "/home/lab/Projects/lab"
 
 [[vms]]
-name = "admin-macbook"
+name = "admin"
 role = "admin"
 host = "macbook"
 order = 10
 sync = "copy"
 
 [[vms]]
-name = "registry-macbook"
+name = "registry"
 role = "registry"
 host = "macbook"
 order = 15
 sync = "copy"
 
 [[vms]]
-name = "dev-macbook"
+name = "dev"
 role = "dev"
 host = "macbook"
 order = 20
 sync = "mount"
-box = "stratum/agent"
+box = "lab/agent"
 
 [[vms]]
-name = "uat-macbook"
+name = "uat"
 role = "uat"
 host = "macbook"
 order = 30
 sync = "copy"
-box = "stratum/agent"
+box = "lab/agent"
 release = true
 
 [[vms]]
-name = "uat-desktop"
+name = "uat-linux"
 role = "uat"
 host = "desktop"
 order = 10
 sync = "copy"
-box = "stratum/agent"
+box = "lab/agent"
 
 [[python]]
-name = "stratum-package"
-path = "../stratum-apps/stratum-package"
+name = "app-package"
+path = "../apps/app-package"
 
 [[python]]
 name = "vmboot-package"
@@ -80,10 +92,11 @@ name = "vmboot"
 context = "vmboot-package"
 package = "vmboot-package"
 dockerfile = "Dockerfile.registry"
-ghcr = "ghcr.io/pyt3r/stratum-vmboot/vmboot"
+ghcr = "ghcr.io/example/vmboot"
 
 [[images]]
-name = "hello"
-context = "../stratum-apps/web/hello"
-package = "stratum-package"
-ghcr = "ghcr.io/pyt3r/stratum-apps/hello"
+name = "app"
+context = "../apps/web/app"
+package = "app-package"
+ghcr = "ghcr.io/example/app"
+refresh = true

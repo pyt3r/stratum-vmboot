@@ -9,7 +9,7 @@ from pathlib import Path
 
 from vmboot.artifacts import STAMPED_TAG
 from vmboot.errors import VmbootError
-from vmboot.host.registry_store import IMAGES_CONTAINER
+from vmboot.host.registry_store import images_container
 
 _VERSION_LINE = re.compile(r'^(version\s*=\s*)"[^"]*"', re.MULTILINE)
 _DIST_VERSION = re.compile(r"^[^-]+-(\d+(?:\.\d+)*)(?:-.*\.whl|\.tar\.gz)$")
@@ -173,7 +173,7 @@ class Publisher:
         wheels = [path for path in built if path.suffix == ".whl"]
         if not wheels:
             raise VmbootError(f"uv build did not write a wheel for {version}.")
-        remote_dir = f"/srv/stratum-packages/{package}"
+        remote_dir = f"{self.lab.inventory.lab.guest.packages}/{package}"
         vg = self.lab.registry()
         quoted = shlex.quote(remote_dir)
         made = vg.ssh(
@@ -217,8 +217,9 @@ class Publisher:
         ]
         file_args = ["-f", str(context / spec.dockerfile)] if spec.dockerfile else []
         host = self.lab.inventory.lab.registry_host
-        tag = f"{host}/stratum-platform/{spec.name}:{version}"
-        latest = f"{host}/stratum-platform/{spec.name}:latest"
+        repo = self.lab.inventory.lab.image_repo(spec.name)
+        tag = f"{host}/{repo}:{version}"
+        latest = f"{host}/{repo}:latest"
         self.lab.runner.run(
             [
                 "docker",
@@ -242,7 +243,7 @@ class Publisher:
         print(f"Published {latest}.")
 
     def _published_version(self, package):
-        remote = f"/srv/stratum-packages/{package}"
+        remote = f"{self.lab.inventory.lab.guest.packages}/{package}"
         listed = self.lab.registry().ssh(f"ls -1 {shlex.quote(remote)}", check=False)
         names = []
         if listed.code == 0:
@@ -258,10 +259,11 @@ class Publisher:
     def _prune_images(self, names):
         vg = self.lab.registry()
         removed_any = False
+        guest = self.lab.inventory.lab.guest
+        namespace = self.lab.inventory.lab.image_namespace
         for name in names:
             tags_dir = (
-                "/srv/stratum-images/docker/registry/v2/repositories/"
-                f"stratum-platform/{name}/_manifests/tags"
+                f"{guest.images}/docker/registry/v2/repositories/{namespace}/{name}/_manifests/tags"
             )
             listed = vg.ssh(f"ls -1 {shlex.quote(tags_dir)}", check=False)
             if listed.code != 0:
@@ -277,20 +279,23 @@ class Publisher:
             print(f"Pruned {name}: removed {len(stale)} old tags.")
         if not removed_any:
             return
+        container = images_container(self.lab)
         collected = vg.ssh(
-            f"sudo docker exec {IMAGES_CONTAINER} registry garbage-collect "
+            f"sudo docker exec {container} registry garbage-collect "
             "--delete-untagged /etc/distribution/config.yml",
             check=False,
         )
         if collected.code != 0:
             raise VmbootError(collected.detail("Could not garbage-collect the image registry."))
-        restarted = vg.ssh(f"sudo docker restart {IMAGES_CONTAINER}", check=False)
+        restarted = vg.ssh(f"sudo docker restart {container}", check=False)
         if restarted.code != 0:
             raise VmbootError(restarted.detail("Could not restart the image registry."))
         self._wait_for_registry(vg)
 
     def _wait_for_registry(self, vg):
-        command = f"sudo docker exec {IMAGES_CONTAINER} wget -q -O- http://127.0.0.1:5000/v2/"
+        command = (
+            f"sudo docker exec {images_container(self.lab)} wget -q -O- http://127.0.0.1:5000/v2/"
+        )
         for _ in range(REGISTRY_POLLS):
             result = vg.ssh(command, check=False)
             if result.code == 0:

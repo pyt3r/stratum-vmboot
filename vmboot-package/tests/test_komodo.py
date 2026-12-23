@@ -32,37 +32,38 @@ def test_registry_and_api_ok():
     assert body["account"]["token"] == "token"
     assert api_ok({"domain": "ghcr.io"}, "domain", "ghcr.io") == "ok"
     assert api_ok({"error": {"error": "nope"}}, "name", "ghcr.io") == "nope"
-    assert api_ok({"data": {"name": "hello"}}, "name", "ghcr.io") == "ok"
+    assert api_ok({"data": {"name": "app"}}, "name", "ghcr.io") == "ok"
     assert count_of({"data": [{}, {}]}) == 2
 
 
 def test_stack_plan_uses_the_hostname_suffix():
     rows = stack_plan(
-        {"stratum-dev-macbook": "server"},
+        {"lab-dev": "server"},
         {},
-        ["hello"],
-        ["stratum-dev-macbook"],
+        ["app"],
+        ["lab-dev"],
         "/etc/komodo/stacks",
+        prefix="lab",
     )
     assert rows == [
         (
-            "hello-dev-macbook",
+            "app-dev",
             "",
             "server",
-            "/etc/komodo/stacks/hello",
-            "hello",
-            "stratum-dev-macbook",
+            "/etc/komodo/stacks/app",
+            "app",
+            "lab-dev",
         )
     ]
     created = stack_body(*rows[0][:5], "ghcr.io", "pyt3r")
-    assert created["name"] == "hello-dev-macbook"
+    assert created["name"] == "app-dev"
     assert created["config"]["server_id"] == "server"
     updated = stack_body(
-        "hello-dev-macbook",
+        "app-dev",
         "id-1",
         "server",
-        "/etc/komodo/stacks/hello",
-        "hello",
+        "/etc/komodo/stacks/app",
+        "app",
         "ghcr.io",
         "pyt3r",
     )
@@ -86,7 +87,8 @@ class Scripted:
 def _ensure(routes, guests, redeploy=False):
     transport = Scripted(routes)
     client = KomodoClient(transport, "ghcr.io", "pyt3r", attempts=1)
-    client.ensure_stacks("jwt", ["hello"], guests, "/etc/komodo/stacks", redeploy=redeploy)
+    client.prefix = "lab"
+    client.ensure_stacks("jwt", ["app"], guests, "/etc/komodo/stacks", redeploy=redeploy)
     return transport
 
 
@@ -95,17 +97,17 @@ def _deploy_urls(transport):
 
 
 def test_action_body_creates_or_updates():
-    arguments = {"command": "update uat-macbook", "wait": ["stratum-uat-macbook"]}
-    created = action_body("vmboot-update-uat-macbook", "", "let code", arguments)
+    arguments = {"command": "update uat", "wait": ["lab-uat"]}
+    created = action_body("vmboot-update-uat", "", "let code", arguments)
     assert created == {
-        "name": "vmboot-update-uat-macbook",
+        "name": "vmboot-update-uat",
         "config": {
             "file_contents": "let code",
-            "arguments": '{"command": "update uat-macbook", "wait": ["stratum-uat-macbook"]}',
+            "arguments": '{"command": "update uat", "wait": ["lab-uat"]}',
             "arguments_format": "json",
         },
     }
-    updated = action_body("vmboot-update-uat-macbook", "id-1", "let code", arguments)
+    updated = action_body("vmboot-update-uat", "id-1", "let code", arguments)
     assert updated["id"] == "id-1"
     assert "name" not in updated
     assert updated["config"]["arguments_format"] == "json"
@@ -114,42 +116,42 @@ def test_action_body_creates_or_updates():
 
 def test_ensure_actions_creates_then_updates():
     row = {
-        "name": "vmboot-start-uat-macbook",
+        "name": "vmboot-start-uat",
         "script": "run",
-        "arguments": {"server": "stratum-admin-macbook", "command": "start uat-macbook"},
+        "arguments": {"server": "lab-admin", "command": "start uat"},
     }
     scripts = {"run": "let code", "wait": "let wait"}
     created = Scripted(
         [
             ("/read/ListActions", "[]"),
-            ("/write/CreateAction", '{"name":"vmboot-start-uat-macbook"}'),
+            ("/write/CreateAction", '{"name":"vmboot-start-uat"}'),
         ]
     )
     KomodoClient(created, "ghcr.io", "pyt3r", attempts=1).ensure_actions("jwt", scripts, [row])
     assert created.calls[0] == ("http://127.0.0.1:9120/read/ListActions", {"limit": 0})
     assert created.calls[1][0].endswith("/write/CreateAction")
-    assert created.calls[1][1]["name"] == "vmboot-start-uat-macbook"
+    assert created.calls[1][1]["name"] == "vmboot-start-uat"
     assert created.calls[1][1]["config"]["file_contents"] == "let code"
     assert created.calls[1][1]["config"]["arguments_format"] == "json"
     assert json.loads(created.calls[1][1]["config"]["arguments"]) == row["arguments"]
     updated = Scripted(
         [
-            ("/read/ListActions", '[{"name":"vmboot-start-uat-macbook","id":"a1"}]'),
-            ("/write/UpdateAction", '{"name":"vmboot-start-uat-macbook"}'),
+            ("/read/ListActions", '[{"name":"vmboot-start-uat","id":"a1"}]'),
+            ("/write/UpdateAction", '{"name":"vmboot-start-uat"}'),
         ]
     )
     KomodoClient(updated, "ghcr.io", "pyt3r", attempts=1).ensure_actions("jwt", scripts, [row])
     assert updated.calls[1][0].endswith("/write/UpdateAction")
     assert updated.calls[1][1]["id"] == "a1"
     assert updated.calls[1][1]["config"]["file_contents"] == "let code"
-    assert json.loads(updated.calls[1][1]["config"]["arguments"])["command"] == "start uat-macbook"
+    assert json.loads(updated.calls[1][1]["config"]["arguments"])["command"] == "start uat"
 
 
 def test_ensure_actions_skips_an_unknown_script(capsys):
     transport = Scripted(
         [
             ("/read/ListActions", "[]"),
-            ("/write/CreateAction", '{"name":"vmboot-start-dev-macbook"}'),
+            ("/write/CreateAction", '{"name":"vmboot-start-dev"}'),
         ]
     )
     KomodoClient(transport, "ghcr.io", "pyt3r", attempts=1).ensure_actions(
@@ -157,19 +159,19 @@ def test_ensure_actions_skips_an_unknown_script(capsys):
         {"run": "let code"},
         [
             {
-                "name": "vmboot-start-dev-macbook",
+                "name": "vmboot-start-dev",
                 "script": "run",
-                "arguments": {"server": "stratum-admin-macbook", "command": "start"},
+                "arguments": {"server": "lab-admin", "command": "start"},
             },
             {
-                "name": "vmboot-wait-dev-macbook",
+                "name": "vmboot-wait-dev",
                 "script": "missing",
-                "arguments": {"server": "stratum-dev-macbook"},
+                "arguments": {"server": "lab-dev"},
             },
         ],
     )
     written = [body["name"] for url, body in transport.calls if url.endswith("/write/CreateAction")]
-    assert written == ["vmboot-start-dev-macbook"]
+    assert written == ["vmboot-start-dev"]
     assert "unknown script" in capsys.readouterr().out
 
 
@@ -221,18 +223,18 @@ def test_ensure_procedures_creates_and_deletes_stale_names():
 
 def test_ensure_actions_deletes_stale_names():
     listed = [
-        {"name": "vmboot-start-dev-macbook", "id": "keep"},
+        {"name": "vmboot-start-dev", "id": "keep"},
         {"name": "vmboot-start-old", "id": "stale-new"},
-        {"name": "start-dev-macbook", "id": "stale-old"},
+        {"name": "start-dev", "id": "stale-old"},
         {"name": "stop-all-macbook", "id": "stale-group"},
-        {"name": "restart-uat-desktop", "id": "stale-restart"},
-        {"name": "update-images-admin-macbook", "id": "stale-images"},
+        {"name": "restart-uat-linux", "id": "stale-restart"},
+        {"name": "update-images-admin", "id": "stale-images"},
         {"name": "hello-custom", "id": "custom"},
     ]
     transport = Scripted(
         [
             ("/read/ListActions", json.dumps(listed)),
-            ("/write/UpdateAction", '{"name":"vmboot-start-dev-macbook"}'),
+            ("/write/UpdateAction", '{"name":"vmboot-start-dev"}'),
             ("/write/DeleteAction", '{"name":"gone"}'),
         ]
     )
@@ -241,9 +243,9 @@ def test_ensure_actions_deletes_stale_names():
         {"run": "let code"},
         [
             {
-                "name": "vmboot-start-dev-macbook",
+                "name": "vmboot-start-dev",
                 "script": "run",
-                "arguments": {"server": "stratum-admin-macbook", "command": "start dev-macbook"},
+                "arguments": {"server": "lab-admin", "command": "start dev"},
             }
         ],
     )
@@ -262,23 +264,23 @@ def test_ensure_actions_deletes_stale_names():
 def test_ensure_stacks_deploys_after_create_or_update():
     created = _ensure(
         [
-            ("/read/ListServers", '[{"name":"stratum-dev-macbook","id":"s1"}]'),
+            ("/read/ListServers", '[{"name":"lab-dev","id":"s1"}]'),
             ("/read/ListStacks", "[]"),
-            ("/write/CreateStack", '{"name":"hello-dev-macbook"}'),
+            ("/write/CreateStack", '{"name":"app-dev"}'),
             ("/execute/DeployStackIfChanged", '{"success":true}'),
         ],
-        ["stratum-dev-macbook"],
+        ["lab-dev"],
     )
     assert _deploy_urls(created) == ["http://127.0.0.1:9120/execute/DeployStackIfChanged"]
-    assert created.calls[-1][1] == {"stack": "hello-dev-macbook"}
+    assert created.calls[-1][1] == {"stack": "app-dev"}
     updated = _ensure(
         [
-            ("/read/ListServers", '[{"name":"stratum-dev-macbook","id":"s1"}]'),
-            ("/read/ListStacks", '[{"name":"hello-dev-macbook","id":"stack-1"}]'),
-            ("/write/UpdateStack", '{"name":"hello-dev-macbook"}'),
+            ("/read/ListServers", '[{"name":"lab-dev","id":"s1"}]'),
+            ("/read/ListStacks", '[{"name":"app-dev","id":"stack-1"}]'),
+            ("/write/UpdateStack", '{"name":"app-dev"}'),
             ("/execute/DeployStackIfChanged", '{"success":true}'),
         ],
-        ["stratum-dev-macbook"],
+        ["lab-dev"],
     )
     assert any(url.endswith("/write/UpdateStack") for url, _body in updated.calls)
     assert _deploy_urls(updated) == ["http://127.0.0.1:9120/execute/DeployStackIfChanged"]
@@ -287,29 +289,29 @@ def test_ensure_stacks_deploys_after_create_or_update():
 def test_ensure_stacks_does_not_deploy_a_missing_server():
     transport = _ensure(
         [
-            ("/read/ListServers", '[{"name":"stratum-dev-macbook","id":"s1"}]'),
+            ("/read/ListServers", '[{"name":"lab-dev","id":"s1"}]'),
             ("/read/ListStacks", "[]"),
-            ("/write/CreateStack", '{"name":"hello-dev-macbook"}'),
+            ("/write/CreateStack", '{"name":"app-dev"}'),
             ("/execute/DeployStackIfChanged", '{"success":true}'),
         ],
-        ["stratum-dev-macbook", "stratum-uat-macbook"],
+        ["lab-dev", "lab-uat"],
     )
     deployed = [
         body["stack"] for url, body in transport.calls if url.endswith("DeployStackIfChanged")
     ]
-    assert deployed == ["hello-dev-macbook"]
+    assert deployed == ["app-dev"]
 
 
 def test_ensure_stacks_falls_back_when_ifchanged_is_rejected():
     rejected = _ensure(
         [
-            ("/read/ListServers", '[{"name":"stratum-dev-macbook","id":"s1"}]'),
+            ("/read/ListServers", '[{"name":"lab-dev","id":"s1"}]'),
             ("/read/ListStacks", "[]"),
-            ("/write/CreateStack", '{"name":"hello-dev-macbook"}'),
+            ("/write/CreateStack", '{"name":"app-dev"}'),
             ("/execute/DeployStackIfChanged", '{"error":"not found"}'),
             ("/execute/DeployStack", '{"success":true}'),
         ],
-        ["stratum-dev-macbook"],
+        ["lab-dev"],
     )
     assert [url.rsplit("/", 1)[-1] for url in _deploy_urls(rejected)] == [
         "DeployStackIfChanged",
@@ -317,12 +319,12 @@ def test_ensure_stacks_falls_back_when_ifchanged_is_rejected():
     ]
     failed = _ensure(
         [
-            ("/read/ListServers", '[{"name":"stratum-dev-macbook","id":"s1"}]'),
+            ("/read/ListServers", '[{"name":"lab-dev","id":"s1"}]'),
             ("/read/ListStacks", "[]"),
-            ("/write/CreateStack", '{"name":"hello-dev-macbook"}'),
+            ("/write/CreateStack", '{"name":"app-dev"}'),
             ("/execute/DeployStackIfChanged", '{"error":"compose failed"}'),
         ],
-        ["stratum-dev-macbook"],
+        ["lab-dev"],
     )
     assert [url.rsplit("/", 1)[-1] for url in _deploy_urls(failed)] == ["DeployStackIfChanged"]
 
@@ -330,12 +332,12 @@ def test_ensure_stacks_falls_back_when_ifchanged_is_rejected():
 def test_ensure_stacks_redeploy_calls_deploy_stack():
     transport = _ensure(
         [
-            ("/read/ListServers", '[{"name":"stratum-dev-macbook","id":"s1"}]'),
-            ("/read/ListStacks", '[{"name":"hello-dev-macbook","id":"stack-1"}]'),
-            ("/write/UpdateStack", '{"name":"hello-dev-macbook"}'),
+            ("/read/ListServers", '[{"name":"lab-dev","id":"s1"}]'),
+            ("/read/ListStacks", '[{"name":"app-dev","id":"stack-1"}]'),
+            ("/write/UpdateStack", '{"name":"app-dev"}'),
             ("/execute/DeployStack", '{"success":true}'),
         ],
-        ["stratum-dev-macbook"],
+        ["lab-dev"],
         redeploy=True,
     )
     assert _deploy_urls(transport) == ["http://127.0.0.1:9120/execute/DeployStack"]

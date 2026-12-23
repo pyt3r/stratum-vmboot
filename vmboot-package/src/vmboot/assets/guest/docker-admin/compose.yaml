@@ -1,0 +1,273 @@
+# Admin plane. Hubs (profile hub) run only on the core VM.
+# The registry profile (boxes, Python, images, and the image catalog) runs only on the registry guest.
+# The managed profile starts Periphery when the inventory names a core VM.
+# Agents share the Tailscale sidecar and are not published on the guest.
+# Caddy on the guest listens on 80 and 443. It does not forward to a managed app.
+# Funnel is not configured.
+#
+#   vmboot guest update --vm <name>
+name: ${COMPOSE_PROJECT_NAME}
+
+services:
+  tailscale:
+    image: tailscale/tailscale:v1.104.7
+    hostname: ${TS_HOSTNAME:?set TS_HOSTNAME in vm.env}
+    environment:
+      TS_HOSTNAME: ${TS_HOSTNAME:?set TS_HOSTNAME in vm.env}
+      TS_AUTHKEY: ${TS_AUTHKEY:?set TS_AUTHKEY in the role secrets env}
+      TS_EXTRA_ARGS: "--advertise-tags=tag:${TS_TAG:?set TS_TAG in vm.env}"
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_SERVE_CONFIG: /config/serve.json
+      TS_USERSPACE: "false"
+    volumes:
+      - tailscale-state:/var/lib/tailscale
+      - ./serve:/config:ro
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    cap_add:
+      - net_admin
+      - sys_module
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "tailscale", "--socket=/tmp/tailscaled.sock", "status"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+
+  # A Tailscale restart keeps the container id, so dependents stay attached to
+  # a network namespace that is gone. Periphery is one of them, and Komodo
+  # cannot reach the guest to restart the others. This watcher stays on the
+  # bridge and restarts every container whose network mode is that Tailscale
+  # container once Tailscale is healthy again.
+  netns-watch:
+    image: docker:29.10.0-cli
+    restart: unless-stopped
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        docker events \
+          --filter label=com.docker.compose.project=${COMPOSE_PROJECT_NAME} \
+          --filter label=com.docker.compose.service=tailscale \
+          --filter event=health_status \
+          --format '{{.Actor.ID}} {{.Action}}' |
+        while read -r id status; do
+          case "$$status" in *healthy*) ;; *) continue ;; esac
+          case "$$status" in *unhealthy*) continue ;; esac
+          for c in $$(docker ps -aq --filter label=com.docker.compose.project=${COMPOSE_PROJECT_NAME}); do
+            mode=$$(docker inspect -f '{{.HostConfig.NetworkMode}}' "$$c")
+            if [ "$$mode" = "container:$$id" ]; then
+              echo "restart $$c"
+              docker restart "$$c"
+            fi
+          done
+        done
+
+  routes:
+    image: caddy:2.11.9
+    network_mode: service:tailscale
+    depends_on:
+      tailscale:
+        condition: service_healthy
+        restart: true
+    restart: unless-stopped
+    environment:
+      STRATUM_REGISTRY: ${STRATUM_REGISTRY:-}
+      KOMODO_TITLE: ${KOMODO_TITLE:-}
+      STRATUM_IMAGE_VMBOOT: ${STRATUM_IMAGE_VMBOOT:-}
+    volumes:
+      - ./${ROUTES_FILE:-routes.Caddyfile}:/etc/caddy/Caddyfile:ro
+      - ./registry-home:/srv/home:ro
+
+  boxes:
+    image: caddy:2.11.9
+    profiles: ["registry"]
+    network_mode: service:tailscale
+    depends_on:
+      tailscale:
+        condition: service_healthy
+        restart: true
+    restart: unless-stopped
+    volumes:
+      - ${STRATUM_BOXES}:/srv/boxes:ro
+      - ./boxes.Caddyfile:/etc/caddy/Caddyfile:ro
+
+  pypi:
+    image: pypiserver/pypiserver:v2.4.3
+    profiles: ["registry"]
+    network_mode: service:tailscale
+    depends_on:
+      tailscale:
+        condition: service_healthy
+        restart: true
+    restart: unless-stopped
+    # The image entrypoint refuses a read-only packages directory.
+    # pypi-server only reads it. There is no upload password.
+    entrypoint: ["pypi-server"]
+    command: ["run", "-p", "8082", "--server-base-url", "/pypi/", "/data/packages"]
+    volumes:
+      - ${STRATUM_PACKAGES}:/data/packages:ro
+
+  images:
+    image: registry:3.0.0
+    profiles: ["registry"]
+    network_mode: service:tailscale
+    depends_on:
+      tailscale:
+        condition: service_healthy
+        restart: true
+    restart: unless-stopped
+    environment:
+      REGISTRY_HTTP_ADDR: 127.0.0.1:5000
+      REGISTRY_HTTP_RELATIVEURLS: "true"
+    volumes:
+      - ${STRATUM_IMAGES}:/var/lib/registry
+
+  catalog:
+    image: caddy:2.11.9
+    profiles: ["registry"]
+    network_mode: service:tailscale
+    depends_on:
+      tailscale:
+        condition: service_healthy
+        restart: true
+    restart: unless-stopped
+    environment:
+      STRATUM_REGISTRY: ${STRATUM_REGISTRY:-}
+    volumes:
+      - ${STRATUM_IMAGES}:/srv/store:ro
+      - ./registry-images:/srv/site:ro
+      - ./images.Caddyfile:/etc/caddy/Caddyfile:ro
+
+  mongo:
+    image: mongo:8.0.38
+    profiles: ["hub"]
+    network_mode: service:tailscale
+    depends_on:
+      tailscale:
+        condition: service_healthy
+        restart: true
+    # Loopback only. Core shares this network namespace, so the tailnet
+    # cannot open the database.
+    command: ["--bind_ip", "127.0.0.1", "--quiet", "--wiredTigerCacheSizeGB", "0.25"]
+    restart: unless-stopped
+    labels:
+      komodo.skip: "true"
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${KOMODO_DATABASE_USERNAME:-admin}
+      MONGO_INITDB_ROOT_PASSWORD: ${KOMODO_DATABASE_PASSWORD:-}
+    volumes:
+      - mongo-data:/data/db
+      - mongo-config:/data/configdb
+
+  komodo:
+    image: ghcr.io/moghtech/komodo-core:2.3.4
+    profiles: ["hub"]
+    init: true
+    network_mode: service:tailscale
+    depends_on:
+      tailscale:
+        condition: service_healthy
+        restart: true
+    restart: unless-stopped
+    labels:
+      komodo.skip: "true"
+    environment:
+      KOMODO_DATABASE_ADDRESS: 127.0.0.1:27017
+      KOMODO_DATABASE_USERNAME: ${KOMODO_DATABASE_USERNAME:-admin}
+      KOMODO_DATABASE_PASSWORD: ${KOMODO_DATABASE_PASSWORD:-}
+      KOMODO_LOCAL_AUTH: "true"
+      KOMODO_DISABLE_USER_REGISTRATION: "true"
+      KOMODO_INIT_ADMIN_USERNAME: ${KOMODO_INIT_ADMIN_USERNAME:-admin}
+      KOMODO_INIT_ADMIN_PASSWORD: ${KOMODO_INIT_ADMIN_PASSWORD:-}
+      KOMODO_FIRST_SERVER_NAME: ${KOMODO_FIRST_SERVER_NAME:-}
+      KOMODO_HOST: ${KOMODO_HOST:-}
+      KOMODO_TITLE: ${KOMODO_TITLE}
+      KOMODO_PERIPHERY_PUBLIC_KEY: file:/config/keys/periphery.pub
+    volumes:
+      - komodo-keys:/config/keys
+
+  periphery:
+    image: ghcr.io/moghtech/komodo-periphery:2.3.4
+    profiles: ["managed"]
+    init: true
+    network_mode: service:tailscale
+    depends_on:
+      tailscale:
+        condition: service_healthy
+        restart: true
+    restart: unless-stopped
+    environment:
+      PERIPHERY_CORE_ADDRESS: ${PERIPHERY_CORE_ADDRESS:-}
+      PERIPHERY_CONNECT_AS: ${TS_HOSTNAME:?set TS_HOSTNAME in vm.env}
+      PERIPHERY_ONBOARDING_KEY: ${PERIPHERY_ONBOARDING_KEY:-}
+      PERIPHERY_CORE_PUBLIC_KEYS: file:/config/keys/core.pub
+      PERIPHERY_ROOT_DIRECTORY: /etc/komodo
+      PERIPHERY_INCLUDE_DISK_MOUNTS: /etc/hostname
+    volumes:
+      - komodo-keys:/config/keys
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /proc:/proc
+      - /etc/komodo:/etc/komodo
+      # The terminal runs the guest vmboot wrapper inside this container. The
+      # wrapper mounts the GHCR token into vmboot only when it can see
+      # the token file. That file is on the host, so /opt has to be
+      # visible here. Docker resolves the vmboot container's mounts on the host.
+      - /usr/local/bin/vmboot:/usr/local/bin/vmboot:ro
+      - /opt:/opt:ro
+      - ${STRATUM_WORK}:${STRATUM_WORK}
+
+  dozzle:
+    image: amir20/dozzle:v11.4.2
+    profiles: ["hub"]
+    network_mode: service:tailscale
+    depends_on:
+      tailscale:
+        condition: service_healthy
+        restart: true
+    restart: unless-stopped
+    environment:
+      DOZZLE_BASE: /dozzle
+      DOZZLE_REMOTE_AGENT: ${DOZZLE_REMOTE_AGENT:-}
+      # The page gives up on the event stream at 8s. A stopped guest has to fail
+      # inside that window or the UI reports that it cannot reach the API.
+      DOZZLE_TIMEOUT: 2s
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - dozzle-data:/data
+
+  dozzle-agent:
+    image: amir20/dozzle:v11.4.2
+    command: agent
+    network_mode: service:tailscale
+    depends_on:
+      tailscale:
+        condition: service_healthy
+        restart: true
+    restart: unless-stopped
+    environment:
+      DOZZLE_HOSTNAME: ${TS_HOSTNAME:?set TS_HOSTNAME in vm.env}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+
+  caddy:
+    image: caddy:2.11.9
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+
+volumes:
+  tailscale-state:
+  mongo-data:
+  mongo-config:
+  komodo-keys:
+  dozzle-data:
+  caddy-data:
+  caddy-config:

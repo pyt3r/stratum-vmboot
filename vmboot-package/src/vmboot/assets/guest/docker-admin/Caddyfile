@@ -1,0 +1,12 @@
+{
+	auto_https off
+}
+
+:80 {
+	respond "no public app" 404
+}
+
+:443 {
+	tls internal
+	respond "no public app" 404
+}

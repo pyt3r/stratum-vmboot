@@ -34,13 +34,13 @@ def test_stamped_versions_ignore_latest_and_count_what_is_newer():
 
 def test_table_aligns_columns_and_json_keeps_the_same_fields():
     inventory = load_inventory(ROOT / "inventory.toml")
-    rows = report_rows(inventory, _registry(), _guests(), vm="dev-macbook")
+    rows = report_rows(inventory, _registry(), _guests(), vm="dev")
     text = render_table(rows)
     header, first = text.splitlines()[:2]
     assert header.split() == ["VM", "KIND", "ARTIFACT", "CURRENT", "LATEST", "BEHIND", "ACTION"]
-    assert "dev-macbook" in first
+    assert "dev" in first
     payload = json.loads(render_json(rows))
-    assert payload[0]["vm"] == "dev-macbook"
+    assert payload[0]["vm"] == "dev"
     assert set(payload[0]) == {"vm", "kind", "artifact", "current", "latest", "behind", "action"}
 
 
@@ -50,49 +50,45 @@ def test_action_rules_for_boxes_images_containers_and_wheels():
         (row.vm, row.kind, row.artifact): row
         for row in report_rows(inventory, _registry(), _guests())
     }
-    box = rows[("uat-macbook", "box", "stratum/agent")]
+    box = rows[("uat", "box", "lab/agent")]
     assert box.current == OLD
     assert box.latest == NEW
     assert box.behind == "1"
-    assert box.action == "vmboot-create-and-wait-uat-macbook (rebuilds VM)"
-    assert rows[("dev-macbook", "box", "stratum/agent")].action == "-"
-    assert rows[("admin-macbook", "box", "debian/trixie64")].action == "Create VM admin-macbook"
-    assert rows[("registry-macbook", "package", "vmboot")].current == "ghcr, not compared"
-    assert (
-        rows[("dev-macbook", "image", "vmboot:latest")].action == "vmboot-pull-images-dev-macbook"
-    )
-    container = rows[("uat-macbook", "container", "hello-hello-1")]
+    assert box.action == "vmboot-create-and-wait-uat (rebuilds VM)"
+    assert rows[("dev", "box", "lab/agent")].action == "-"
+    assert rows[("admin", "box", "debian/trixie64")].action == "Create VM admin"
+    assert rows[("registry", "package", "vmboot")].current == "ghcr, not compared"
+    assert rows[("dev", "image", "vmboot:latest")].action == "vmboot-pull-images-dev"
+    container = rows[("uat", "container", "app-app-1")]
     assert container.behind == "1"
-    assert container.action == "vmboot-update-containers-uat-macbook"
-    assert rows[("admin-macbook", "container", "stratum-vps-komodo-1")].action == (
-        "Update VM admin-macbook"
+    assert container.action == "vmboot-update-containers-uat"
+    assert rows[("admin", "container", "lab-komodo-1")].action == ("Update VM admin")
+    assert rows[("uat-linux", "vm", "-")].current == "stopped"
+    assert rows[("uat-linux", "vm", "-")].action == "vmboot-start-and-wait-uat-linux"
+    assert rows[("uat-linux", "box", "lab/agent")].action == (
+        "vmboot-create-sync-and-wait-uat-linux (rebuilds VM)"
     )
-    assert rows[("uat-desktop", "vm", "-")].current == "stopped"
-    assert rows[("uat-desktop", "vm", "-")].action == "vmboot-start-and-wait-uat-desktop"
-    assert rows[("uat-desktop", "box", "stratum/agent")].action == (
-        "vmboot-create-sync-and-wait-uat-desktop (rebuilds VM)"
-    )
-    refresh = rows[("uat-macbook", "package", "stratum-package")]
+    refresh = rows[("uat", "package", "app-package")]
     assert refresh.current == MID
     assert refresh.latest == WHEEL
-    assert refresh.action == "vmboot-refresh-and-wait-uat-macbook"
+    assert refresh.action == "vmboot-refresh-and-wait-uat"
     publish = rows[("-", "package", "vmboot-package")]
     assert publish.action == "Package & Push Images (all)"
-    scoped = report_rows(inventory, _registry(), _guests(), vm="dev-macbook")
-    assert all(row.vm == "dev-macbook" for row in scoped)
+    scoped = report_rows(inventory, _registry(), _guests(), vm="dev")
+    assert all(row.vm == "dev" for row in scoped)
 
 
 def test_gather_matches_digests_and_reports_a_refused_host():
     inventory = load_inventory(ROOT / "inventory.toml")
     rows = gather_report(inventory, _fetch, _read, _box_status)
     by_key = {(row.vm, row.kind, row.artifact): row for row in rows}
-    image = by_key[("dev-macbook", "image", "vmboot:latest")]
+    image = by_key[("dev", "image", "vmboot:latest")]
     assert image.current == OLD
     assert image.behind == "1"
-    assert image.action == "vmboot-pull-images-dev-macbook"
-    assert by_key[("uat-desktop", "box", "stratum/agent")].current == "host refused box-status"
-    assert by_key[("uat-macbook", "vm", "-")].current == "stopped"
-    assert by_key[("registry-macbook", "package", "vmboot")].current == "ghcr, not compared"
+    assert image.action == "vmboot-pull-images-dev"
+    assert by_key[("uat-linux", "box", "lab/agent")].current == "host refused box-status"
+    assert by_key[("uat", "vm", "-")].current == "stopped"
+    assert by_key[("registry", "package", "vmboot")].current == "ghcr, not compared"
 
 
 def test_ghcr_mode_skips_wheel_rows_and_does_not_compare_images(tmp_path):
@@ -105,10 +101,10 @@ def test_ghcr_mode_skips_wheel_rows_and_does_not_compare_images(tmp_path):
     )
     inventory = load_inventory(path)
     guests = _guests()
-    guests["uat-macbook"]["images"] = [
+    guests["uat"]["images"] = [
         {
-            "name": "hello",
-            "reference": "ghcr.io/pyt3r/stratum-apps/hello:latest",
+            "name": "app",
+            "reference": "ghcr.io/example/app:latest",
             "id": "sha256:hello",
             "version": NEW,
         }
@@ -116,13 +112,13 @@ def test_ghcr_mode_skips_wheel_rows_and_does_not_compare_images(tmp_path):
     rows = {
         (row.vm, row.kind, row.artifact): row for row in report_rows(inventory, _registry(), guests)
     }
-    assert rows[("dev-macbook", "package", "vmboot")].current == "ghcr, not compared"
-    assert rows[("uat-macbook", "image", "hello:latest")].current == "ghcr, not compared"
-    assert ("uat-macbook", "package", "stratum-package") not in rows
+    assert rows[("dev", "package", "vmboot")].current == "ghcr, not compared"
+    assert rows[("uat", "image", "app:latest")].current == "ghcr, not compared"
+    assert ("uat", "package", "app-package") not in rows
     assert ("-", "package", "vmboot-package") not in rows
-    container = rows[("uat-macbook", "container", "hello-hello-1")]
+    container = rows[("uat", "container", "app-app-1")]
     assert container.current == "ghcr, not compared"
-    assert container.action == "vmboot-update-containers-uat-macbook"
+    assert container.action == "vmboot-update-containers-uat"
 
 
 def test_guest_artifacts_fails_when_the_registry_is_down(tmp_path):
@@ -146,9 +142,9 @@ def test_guest_artifacts_fails_when_the_registry_is_down(tmp_path):
 
 def _registry():
     return {
-        "boxes": {"stratum/agent": [OLD, NEW], "debian/trixie64": [PIN]},
+        "boxes": {"lab/agent": [OLD, NEW], "debian/trixie64": [PIN]},
         "wheels": {
-            "stratum-package": [MID, WHEEL],
+            "app-package": [MID, WHEEL],
             "vmboot-package": [MID, NEW],
         },
         "images": {
@@ -158,10 +154,10 @@ def _registry():
                 "packages": {"vmboot-package": MID},
                 "digests": {f"sha256:{OLD}": OLD, f"sha256:{NEW}": NEW},
             },
-            "hello": {
+            "app": {
                 "tags": [MID, NEW, "latest"],
                 "version": NEW,
-                "packages": {"stratum-package": MID},
+                "packages": {"app-package": MID},
                 "digests": {},
             },
         },
@@ -171,18 +167,18 @@ def _registry():
 def _guests():
     vmboot = {
         "name": "vmboot",
-        "reference": "registry.example/stratum-platform/vmboot:latest",
+        "reference": "registry.example/lab/vmboot:latest",
         "id": "sha256:local",
         "version": OLD,
     }
     hello = {
-        "name": "hello",
-        "reference": "registry.example/stratum-platform/hello:latest",
+        "name": "app",
+        "reference": "registry.example/lab/app:latest",
         "id": "sha256:hello",
         "version": NEW,
     }
     return {
-        "admin-macbook": {
+        "admin": {
             "state": "running",
             "box": "debian/trixie64",
             "version": "13.20260519.0",
@@ -190,7 +186,7 @@ def _guests():
             "images": [vmboot],
             "containers": [
                 {
-                    "name": "stratum-vps-komodo-1",
+                    "name": "lab-komodo-1",
                     "image": "vmboot",
                     "version": OLD,
                     "image_id": "sha256:local",
@@ -199,7 +195,7 @@ def _guests():
                 }
             ],
         },
-        "registry-macbook": {
+        "registry": {
             "state": "running",
             "box": "debian/trixie64",
             "version": PIN,
@@ -207,34 +203,34 @@ def _guests():
             "images": [],
             "containers": [],
         },
-        "dev-macbook": {
+        "dev": {
             "state": "running",
-            "box": "stratum/agent",
+            "box": "lab/agent",
             "version": NEW,
             "inspected": True,
             "images": [vmboot],
             "containers": [],
         },
-        "uat-macbook": {
+        "uat": {
             "state": "running",
-            "box": "stratum/agent",
+            "box": "lab/agent",
             "version": OLD,
             "inspected": True,
             "images": [vmboot, hello],
             "containers": [
                 {
-                    "name": "hello-hello-1",
-                    "image": "hello",
+                    "name": "app-app-1",
+                    "image": "app",
                     "version": MID,
                     "image_id": "sha256:old-hello",
                     "local_id": "sha256:hello",
-                    "service": "hello",
+                    "service": "app",
                 }
             ],
         },
-        "uat-desktop": {
+        "uat-linux": {
             "state": "stopped",
-            "box": "stratum/agent",
+            "box": "lab/agent",
             "version": OLD,
             "images": [],
             "containers": [],
@@ -243,24 +239,24 @@ def _guests():
 
 
 def _fetch(path, headers=None):
-    if path == "/boxes/stratum/agent/catalog.json":
+    if path == "/boxes/lab/agent/catalog.json":
         return 200, {}, json.dumps({"versions": [{"version": OLD}, {"version": NEW}]})
     if path == "/boxes/debian/trixie64/catalog.json":
         return 200, {}, json.dumps({"versions": [{"version": PIN}]})
     if path == "/pypi/simple/vmboot-package/":
         return 200, {}, f'<a href="vmboot_package-{MID}-py3-none-any.whl">x</a>'
-    if path == "/pypi/simple/stratum-package/":
-        return 200, {}, f'<a href="stratum_package-{WHEEL}-py3-none-any.whl">x</a>'
-    if path == "/v2/stratum-platform/vmboot/tags/list":
+    if path == "/pypi/simple/app-package/":
+        return 200, {}, f'<a href="app_package-{WHEEL}-py3-none-any.whl">x</a>'
+    if path == "/v2/lab/vmboot/tags/list":
         return 200, {}, json.dumps({"tags": ["latest", OLD, NEW]})
-    if path == "/v2/stratum-platform/hello/tags/list":
+    if path == "/v2/lab/app/tags/list":
         return 200, {}, json.dumps({"tags": ["latest", NEW]})
-    if path.startswith("/v2/stratum-platform/vmboot/manifests/"):
+    if path.startswith("/v2/lab/vmboot/manifests/"):
         tag = path.rsplit("/", 1)[-1]
         digest = f"sha256:{OLD}" if tag == OLD else f"sha256:{NEW}"
         body = json.dumps({"config": {"digest": "sha256:config"}})
         return 200, {"Docker-Content-Digest": digest}, body
-    if path.startswith("/v2/stratum-platform/") and "/manifests/" in path:
+    if path.startswith("/v2/lab/") and "/manifests/" in path:
         body = json.dumps({"config": {"digest": "sha256:config"}})
         return 200, {"docker-content-digest": f"sha256:{NEW}"}, body
     if "/blobs/" in path:
@@ -272,16 +268,16 @@ def _fetch(path, headers=None):
 def _read(method, params):
     server = params.get("server")
     if method == "ListServers":
-        return [{"name": "stratum-dev-macbook", "id": "s1"}]
+        return [{"name": "lab-dev", "id": "s1"}]
     if method == "GetServerState":
-        return {"status": "Ok" if server == "stratum-dev-macbook" else "NotOk"}
-    if method == "ListDockerImages" and server == "stratum-dev-macbook":
+        return {"status": "Ok" if server == "lab-dev" else "NotOk"}
+    if method == "ListDockerImages" and server == "lab-dev":
         return [
             {
                 "id": "sha256:local",
                 "name": "vmboot:latest",
-                "tags": ["registry.example/stratum-platform/vmboot:latest"],
-                "digests": [f"registry.example/stratum-platform/vmboot@sha256:{OLD}"],
+                "tags": ["registry.example/lab/vmboot:latest"],
+                "digests": [f"registry.example/lab/vmboot@sha256:{OLD}"],
             }
         ]
     if method == "InspectDockerImage":
@@ -300,27 +296,27 @@ def _box_status(host):
             {
                 "vms": [
                     {
-                        "name": "admin-macbook",
+                        "name": "admin",
                         "state": "running",
                         "box": "debian/trixie64",
                         "version": PIN,
                     },
                     {
-                        "name": "registry-macbook",
+                        "name": "registry",
                         "state": "running",
                         "box": "debian/trixie64",
                         "version": PIN,
                     },
                     {
-                        "name": "dev-macbook",
+                        "name": "dev",
                         "state": "running",
-                        "box": "stratum/agent",
+                        "box": "lab/agent",
                         "version": NEW,
                     },
                     {
-                        "name": "uat-macbook",
+                        "name": "uat",
                         "state": "poweroff",
-                        "box": "stratum/agent",
+                        "box": "lab/agent",
                         "version": OLD,
                     },
                 ]

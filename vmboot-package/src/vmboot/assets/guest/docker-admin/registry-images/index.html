@@ -1,0 +1,40 @@
+{{$root := "store/docker/registry/v2/repositories" -}}
+{{$registry := env "STRATUM_REGISTRY" -}}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Images</title>
+  <style>
+    body { background: #fff; color: #111; }
+  </style>
+</head>
+<body>
+  <h1>Images</h1>
+  <p><a href="/">Registry</a></p>
+  {{- if fileExists $root}}
+    {{- range $ns := sortAlpha (listFiles $root)}}
+      {{- if not (hasPrefix "_" $ns)}}
+        {{- $nsPath := printf "%s/%s" $root $ns}}
+        {{- if (fileStat $nsPath).IsDir}}
+          {{- range $name := sortAlpha (listFiles $nsPath)}}
+            {{- if not (hasPrefix "_" $name)}}
+              {{- $repoPath := printf "%s/%s" $nsPath $name}}
+              {{- if fileExists (printf "%s/_manifests" $repoPath)}}
+                {{- $tagsPath := printf "%s/_manifests/tags" $repoPath}}
+                {{- $count := 0}}
+                {{- if fileExists $tagsPath}}{{$count = len (listFiles $tagsPath)}}{{end}}
+  <p>
+    <a href="/images/{{pathEscape $ns}}/{{pathEscape $name}}/">{{$ns}}/{{$name}}</a>
+    ({{$count}} {{if eq $count 1}}tag{{else}}tags{{end}})<br>
+    <code>docker pull {{$registry}}/{{$ns}}/{{$name}}:latest</code>
+  </p>
+              {{- end}}
+            {{- end}}
+          {{- end}}
+        {{- end}}
+      {{- end}}
+    {{- end}}
+  {{- end}}
+</body>
+</html>

@@ -1,0 +1,72 @@
+{{- $parts := splitList "/" (trimAll "/" .OriginalReq.URL.Path)}}
+{{- if lt (len $parts) 3}}{{httpError 404}}{{end}}
+{{- $ns := index $parts 1}}
+{{- $name := index $parts 2}}
+{{- if or (eq $ns ".") (eq $ns "..") (eq $name ".") (eq $name "..")}}{{httpError 404}}{{end}}
+{{- $registry := env "STRATUM_REGISTRY"}}
+{{- $repoPath := printf "store/docker/registry/v2/repositories/%s/%s" $ns $name}}
+{{- if not (fileExists (printf "%s/_manifests" $repoPath))}}{{httpError 404}}{{end}}
+{{- $tagsPath := printf "%s/_manifests/tags" $repoPath}}
+{{- $tags := list}}
+{{- if fileExists $tagsPath}}{{$tags = sortAlpha (listFiles $tagsPath)}}{{end}}
+{{- $latestLink := printf "%s/latest/current/link" $tagsPath}}
+{{- $latestDigest := ""}}
+{{- if fileExists $latestLink}}{{$latestDigest = trim (readFile $latestLink)}}{{end}}
+{{- $stamps := list}}
+{{- $others := list}}
+{{- range $tag := reverse $tags}}
+  {{- if ne $tag "latest"}}
+    {{- $bits := splitList "." $tag}}
+    {{- if eq (len $bits) 3}}
+      {{- if regexMatch "^[0-9]{14}$" (index $bits 2)}}
+        {{- $stamps = append $stamps $tag}}
+      {{- else}}
+        {{- $others = append $others $tag}}
+      {{- end}}
+    {{- else}}
+      {{- $others = append $others $tag}}
+    {{- end}}
+  {{- end}}
+{{- end}}
+{{- $ordered := list}}
+{{- if has "latest" $tags}}{{$ordered = append $ordered "latest"}}{{end}}
+{{- range $tag := $stamps}}{{$ordered = append $ordered $tag}}{{end}}
+{{- range $tag := $others}}{{$ordered = append $ordered $tag}}{{end -}}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>{{$ns}}/{{$name}}</title>
+  <style>
+    body { background: #fff; color: #111; }
+    th, td { padding: 0.15em 1em 0.15em 0; vertical-align: top; text-align: left; }
+    td:nth-child(-n+2) { white-space: nowrap; }
+  </style>
+</head>
+<body>
+  <h1>{{$ns}}/{{$name}}</h1>
+  <p><a href="/images/">Images</a></p>
+  <pre>docker pull {{$registry}}/{{$ns}}/{{$name}}:latest</pre>
+  <table>
+    <tr><th>Tag</th><th>Digest</th><th>Pull</th></tr>
+    {{- range $tag := $ordered}}
+      {{- $link := printf "%s/%s/current/link" $tagsPath $tag}}
+      {{- $digest := ""}}
+      {{- if fileExists $link}}{{$digest = trim (readFile $link)}}{{end}}
+      {{- $short := ""}}
+      {{- if $digest}}
+        {{- if hasPrefix "sha256:" $digest}}
+          {{- $short = printf "sha256:%s" (trunc 12 (trimPrefix "sha256:" $digest))}}
+        {{- else}}
+          {{- $short = trunc 19 $digest}}
+        {{- end}}
+      {{- end}}
+    <tr>
+      <td>{{$tag}}{{if and (ne $tag "latest") (ne $latestDigest "") (eq $digest $latestDigest)}} (same as latest){{end}}</td>
+      <td><code>{{$short}}</code></td>
+      <td><code>docker pull {{$registry}}/{{$ns}}/{{$name}}:{{$tag}}</code></td>
+    </tr>
+    {{- end}}
+  </table>
+</body>
+</html>

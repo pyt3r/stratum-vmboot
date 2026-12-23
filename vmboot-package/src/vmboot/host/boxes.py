@@ -51,12 +51,15 @@ def _version_key(version):
 KEEP_BOX_VERSIONS = 3
 
 
-def stale_box_versions(name, versions, keep=KEEP_BOX_VERSIONS, pinned=()):
-    """Versions of a stratum/* box that are past the newest `keep`, ignoring pins.
+def stale_box_versions(name, versions, keep=KEEP_BOX_VERSIONS, pinned=(), namespace=""):
+    """Versions of a namespaced lab box that are past the newest `keep`, ignoring pins.
 
     Other names, including the debian mirror, are never stale.
     """
-    if not str(name).startswith("stratum/"):
+    if namespace:
+        if not str(name).startswith(namespace + "/"):
+            return []
+    elif "/" not in str(name):
         return []
     held = {str(item) for item in pinned if str(item)}
     unique = []
@@ -72,9 +75,10 @@ def stale_box_versions(name, versions, keep=KEEP_BOX_VERSIONS, pinned=()):
     return [version for version in ordered if version not in kept]
 
 
-def _kept_entries(name, entries):
+def _kept_entries(name, entries, namespace=""):
     entries = list(entries or [])
-    if not name.startswith("stratum/"):
+    owned = name.startswith(namespace + "/") if namespace else "/" in str(name)
+    if not owned:
         return entries
     return [item for item in entries if _STAMPED_VERSION.fullmatch(str(item.get("version", "")))]
 
@@ -184,6 +188,15 @@ class Boxes:
     def __init__(self, lab):
         self.lab = lab
 
+    def _namespace(self):
+        return self.lab.inventory.lab.box_namespace
+
+    def _boxes_root(self):
+        return self.lab.inventory.lab.guest.boxes
+
+    def _owned(self, name):
+        return self.lab.inventory.lab.owns_box(name)
+
     def mirror_base(self):
         lab = self.lab.inventory.lab
         _require_name(lab.box)
@@ -209,12 +222,12 @@ class Boxes:
     def package(self, role, stamp=""):
         lab = self.lab.inventory.lab
         if role == "base":
-            name = "stratum/base"
+            name = lab.box_name("base")
             parent = lab.box
             build_layer = "base"
         elif role == "agent":
-            name = "stratum/agent"
-            parent = "stratum/base"
+            name = lab.box_name("agent")
+            parent = lab.box_name("base")
             build_layer = "vm"
         else:
             raise VmbootError("Package base or agent.")
@@ -241,7 +254,7 @@ class Boxes:
     def published(self, name):
         _require_name(name)
         catalog = self._read_catalog(self.lab.registry(), name)
-        return bool(_kept_entries(name, catalog.get("versions")))
+        return bool(_kept_entries(name, catalog.get("versions"), self._namespace()))
 
     def push(self, name, version, path, parent):
         _require_name(name)
@@ -250,7 +263,7 @@ class Boxes:
         if not path.is_file():
             raise VmbootError(f"Missing {path}.")
         vg = self.lab.registry()
-        remote_dir = f"/srv/stratum-boxes/{name}/{version}"
+        remote_dir = f"{self._boxes_root()}/{name}/{version}"
         quoted_dir = shlex.quote(remote_dir)
         made = vg.ssh(
             f"sudo mkdir -p {quoted_dir} && sudo chown vagrant:vagrant {quoted_dir}",
@@ -274,16 +287,17 @@ class Boxes:
             item for item in catalog.get("versions") or [] if item.get("version") != version
         ]
         versions.append({"version": version, "providers": [provider]})
-        entries = _kept_entries(name, versions)
+        entries = _kept_entries(name, versions, self._namespace())
         dropped = set(
             stale_box_versions(
                 name,
                 [str(item.get("version")) for item in entries if item.get("version")],
                 pinned=self._pinned_versions(name),
+                namespace=self._namespace(),
             )
         )
         catalog["versions"] = [item for item in entries if str(item.get("version")) not in dropped]
-        catalog_path = f"/srv/stratum-boxes/{name}/catalog.json"
+        catalog_path = f"{self._boxes_root()}/{name}/catalog.json"
         quoted = shlex.quote(catalog_path)
         written = vg.ssh(
             f"sudo tee {quoted} >/dev/null",
@@ -295,7 +309,7 @@ class Boxes:
         kept = {str(item.get("version")) for item in catalog["versions"]}
         removed = self._prune_remote_boxes(vg, name, kept)
         opened = vg.ssh(
-            f"sudo chmod -R a+rX {shlex.quote(f'/srv/stratum-boxes/{name}')}",
+            f"sudo chmod -R a+rX {shlex.quote(f'{self._boxes_root()}/{name}')}",
             check=False,
         )
         if opened.code != 0:
@@ -315,9 +329,9 @@ class Boxes:
         ]
 
     def _prune_remote_boxes(self, vg, name, kept):
-        if not name.startswith("stratum/"):
+        if not self._owned(name):
             return set()
-        remote = f"/srv/stratum-boxes/{name}"
+        remote = f"{self._boxes_root()}/{name}"
         listed = vg.ssh(f"ls -1 {shlex.quote(remote)}", check=False)
         if listed.code != 0:
             raise VmbootError(listed.detail(f"Could not list {remote}."))
@@ -336,7 +350,8 @@ class Boxes:
         return set(stale)
 
     def _box_file_prefixes(self):
-        names = {"stratum/base", "stratum/agent", self.lab.inventory.lab.box}
+        lab = self.lab.inventory.lab
+        names = {lab.box_name("base"), lab.box_name("agent"), lab.box}
         for vm in self.lab.inventory.vms:
             if vm.box:
                 names.add(vm.box)
@@ -356,7 +371,7 @@ class Boxes:
                 continue
             if path.resolve() == published:
                 continue
-            if name.startswith("stratum/") and path.name.startswith(prefix):
+            if self._owned(name) and path.name.startswith(prefix):
                 version = path.name[len(prefix) : -len(".box")]
                 if version not in kept:
                     path.unlink()
@@ -369,7 +384,7 @@ class Boxes:
         return removed, legacy
 
     def _read_catalog(self, vg, name):
-        path = f"/srv/stratum-boxes/{name}/catalog.json"
+        path = f"{self._boxes_root()}/{name}/catalog.json"
         result = vg.ssh(f"cat {shlex.quote(path)}", check=False)
         if result.code != 0 or not result.out.strip():
             return {"name": name, "versions": []}
@@ -386,7 +401,7 @@ class Boxes:
         name = str(catalog.get("name") or "")
         versions = [
             str(item["version"])
-            for item in _kept_entries(name, catalog.get("versions"))
+            for item in _kept_entries(name, catalog.get("versions"), self._namespace())
             if item.get("version")
         ]
         if not versions:

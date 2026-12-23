@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>{{env "KOMODO_TITLE"}} registry</title>
+  <style>
+    body { background: #fff; color: #111; }
+  </style>
+</head>
+<body>
+  <h1>{{env "KOMODO_TITLE"}} registry</h1>
+  <p>Three channels on this host. No login. Tailscale is the gate.</p>
+
+  <h2>Vagrant boxes</h2>
+  <p><a href="/boxes/">/boxes/</a></p>
+  <pre>https://{{env "STRATUM_REGISTRY"}}/boxes/&lt;box&gt;/catalog.json</pre>
+
+  <h2>Python</h2>
+  <p><a href="/pypi/simple/">/pypi/simple/</a></p>
+  <pre>uv run --no-project --index lab=https://{{env "STRATUM_REGISTRY"}}/pypi/simple/ --with vmboot-package vmboot --help</pre>
+
+  <h2>Docker images</h2>
+  <p><a href="/images/">/images/</a></p>
+  <p>API: <a href="/v2/_catalog">/v2/_catalog</a></p>
+  <pre>docker pull {{env "STRATUM_IMAGE_VMBOOT"}}</pre>
+</body>
+</html>
