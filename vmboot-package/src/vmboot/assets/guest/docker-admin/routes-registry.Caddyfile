@@ -1,0 +1,21 @@
+:8444 {
+	handle /v2* {
+		reverse_proxy 127.0.0.1:5000 {
+			flush_interval -1
+		}
+	}
+	handle /pypi* {
+		reverse_proxy 127.0.0.1:8082
+	}
+	handle /boxes* {
+		reverse_proxy 127.0.0.1:8081
+	}
+	handle /images* {
+		reverse_proxy 127.0.0.1:8083
+	}
+	handle {
+		root * /srv/home
+		templates
+		file_server
+	}
+}

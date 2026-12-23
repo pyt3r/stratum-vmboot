@@ -126,11 +126,11 @@ def names_of(obj):
     return found
 
 
-def stack_plan(servers, stacks, stack_names, guests, root):
+def stack_plan(servers, stacks, stack_names, guests, root, prefix=""):
     rows = []
     for guest in guests:
         server_id = servers.get(guest) or ""
-        role = guest.removeprefix("stratum-")
+        role = guest.removeprefix(f"{prefix}-") if prefix else guest
         for name in stack_names:
             stack_name = f"{name}-{role}"
             rows.append(
@@ -208,6 +208,8 @@ class KomodoClient:
         self.url = url.rstrip("/")
         self.sleep = sleep or (lambda _seconds: None)
         self.attempts = attempts
+        self.prefix = ""
+        self.guest_label = "guests"
 
     def _request(self, method, path, body, jwt=""):
         headers = {"Content-Type": "application/json"}
@@ -246,7 +248,11 @@ class KomodoClient:
         obj = self._request(
             "POST",
             "/write/CreateOnboardingKey",
-            {"name": "stratum-guests", "expires": 0, "privileged": True},
+            {
+                "name": f"{self.prefix}-guests" if self.prefix else self.guest_label,
+                "expires": 0,
+                "privileged": True,
+            },
             jwt,
         )
         key = private_key_from(obj)
@@ -307,7 +313,7 @@ class KomodoClient:
         servers = self.list_named(jwt, "/read/ListServers")
         stacks = self.list_named(jwt, "/read/ListStacks")
         for stack_name, stack_id, server_id, run_dir, project, guest in stack_plan(
-            servers, stacks, stack_names, guests, root
+            servers, stacks, stack_names, guests, root, prefix=self.prefix
         ):
             if not server_id:
                 print(

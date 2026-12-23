@@ -21,21 +21,68 @@ from vmboot.guest.stack import (
     recreate_project,
     stack_images,
 )
-from vmboot.inventory import load_inventory
+from vmboot.inventory import GuestLayout, load_inventory
 from vmboot.run import Runner
 
-PERIPHERY_VOLUME_KEY = "/var/lib/docker/volumes/stratum-vps_komodo-keys/_data/periphery.key"
+
+def _opt_dir(suffix):
+    matches = sorted(path for path in Path("/opt").glob(f"*-{suffix}") if path.is_dir())
+    return matches[0] if matches else None
+
+
+def discover_guest_paths():
+    """Find guest mounts from the environment, the working directory, or /opt."""
+    generated = os.environ.get("VMBOOT_GENERATED") or ""
+    generated_path = Path(generated) if generated else _opt_dir("generated")
+    slug = os.environ.get("VMBOOT_SLUG") or ""
+    if not slug and generated_path is not None:
+        name = generated_path.name
+        slug = name[: -len("-generated")] if name.endswith("-generated") else ""
+    layout = GuestLayout(slug=slug or GuestLayout().slug)
+    work = Path(os.environ.get("VMBOOT_WORK") or Path.cwd())
+    secrets_default = f"/opt/{slug}-secrets" if slug else layout.secrets
+    token_default = f"/opt/{slug}-ghcr-token" if slug else layout.ghcr_token
+    secrets = Path(os.environ.get("VMBOOT_SECRETS") or secrets_default)
+    token = Path(os.environ.get("VMBOOT_GHCR_TOKEN") or token_default)
+    return {
+        "work": work,
+        "generated": generated_path or Path(layout.generated),
+        "secrets": secrets,
+        "ghcr_token": token,
+        "slug": slug or layout.slug,
+    }
 
 
 @dataclass
 class GuestPaths:
-    work: Path = Path("/work/stratum-platform")
-    generated: Path = Path("/opt/stratum-generated")
-    secrets: Path = Path("/opt/stratum-secrets")
-    ghcr_token: Path = Path("/opt/stratum-ghcr-token")
+    work: Path = None
+    generated: Path = None
+    secrets: Path = None
+    ghcr_token: Path = None
     komodo: Path = Path("/etc/komodo")
     stage_key: Path = Path("/run/komodo-onboarding-key")
     return_key: Path = Path("/run/komodo-onboarding-key.return")
+    slug: str = ""
+
+    def __post_init__(self):
+        found = discover_guest_paths()
+        if self.work is None:
+            self.work = found["work"]
+        if self.generated is None:
+            self.generated = found["generated"]
+        if self.secrets is None:
+            self.secrets = found["secrets"]
+        if self.ghcr_token is None:
+            self.ghcr_token = found["ghcr_token"]
+        if not self.slug:
+            self.slug = found["slug"]
+        self.work = Path(self.work)
+        self.generated = Path(self.generated)
+        self.secrets = Path(self.secrets)
+        self.ghcr_token = Path(self.ghcr_token)
+        self.komodo = Path(self.komodo)
+        self.stage_key = Path(self.stage_key)
+        self.return_key = Path(self.return_key)
 
 
 def _chmod(path):
@@ -54,14 +101,38 @@ def _read_staged(path):
     return key
 
 
-def _periphery_has_key(runner, image):
+def compose_project(paths, vm_env=None):
+    if vm_env and vm_env.get("COMPOSE_PROJECT_NAME"):
+        return vm_env["COMPOSE_PROJECT_NAME"]
+    env_project = os.environ.get("COMPOSE_PROJECT_NAME", "")
+    if env_project:
+        return env_project
+    compose = Path(paths.work) / "docker-admin" / "compose.yaml"
+    if compose.is_file():
+        for line in compose.read_text().splitlines():
+            if line.startswith("name:"):
+                value = line.split(":", 1)[1].strip().strip("\"'")
+                if value and not value.startswith("${"):
+                    return value
+    return GuestLayout().compose_project
+
+
+def guest_layout(paths, vm_env=None):
+    slug = paths.slug or GuestLayout().slug
+    project = compose_project(paths, vm_env)
+    work = str(paths.work)
+    return GuestLayout(slug=slug, work_dir=work, compose_project=project)
+
+
+def _periphery_has_key(runner, image, paths, vm_env=None):
+    key = guest_layout(paths, vm_env).volume_key()
     result = runner.run(
         [
             "docker",
             "run",
             "--rm",
             "-v",
-            f"{PERIPHERY_VOLUME_KEY}:/periphery.key:ro",
+            f"{key}:/periphery.key:ro",
             image,
             "internal",
             "nonempty",
@@ -126,19 +197,33 @@ def _compose(runner, paths, extra, vm_env=None):
     return Compose(runner, paths.work, env_files, extra, profiles=profiles)
 
 
-def _client(runner, container_id, transport, sleep, attempts):
+def _name_prefix(vm_env):
+    if vm_env.get("STRATUM_PREFIX"):
+        return vm_env["STRATUM_PREFIX"]
+    hostname = vm_env.get("TS_HOSTNAME", "")
+    vm = vm_env.get("STRATUM_VM", "")
+    suffix = f"-{vm}"
+    if hostname.endswith(suffix) and vm:
+        return hostname[: -len(suffix)]
+    return ""
+
+
+def _client(runner, container_id, transport, sleep, attempts, vm_env=None):
     if transport is None:
         image = os.environ.get("VMBOOT_IMAGE", "")
         if not image:
             raise VmbootError("VMBOOT_IMAGE is empty.")
         transport = DockerNetworkTransport(runner, image, container_id)
-    return KomodoClient(
+    client = KomodoClient(
         transport,
         domain=os.environ.get("GHCR_DOMAIN", "ghcr.io"),
         user=os.environ.get("GHCR_USER", ""),
         sleep=sleep,
         attempts=attempts,
     )
+    if vm_env:
+        client.prefix = _name_prefix(vm_env)
+    return client
 
 
 def _load_guest(paths):
@@ -176,21 +261,19 @@ def _publish_key(paths, key):
     _chmod(paths.return_key)
 
 
-def _onboarding_for_periphery(paths, runner, image):
+def _onboarding_for_periphery(paths, runner, image, vm_env=None):
     staged = _read_staged(paths.stage_key)
     if staged:
         return staged
-    if image and _periphery_has_key(runner, image):
+    if image and _periphery_has_key(runner, image, paths, vm_env):
         print("Periphery already has a key. This run will not send the onboarding key.")
     return ""
 
 
-STORES = ("/srv/stratum-boxes", "/srv/stratum-packages", "/srv/stratum-images")
-
-
-def _ensure_stores(runner, image):
+def _ensure_stores(runner, image, paths, vm_env=None):
     if not image:
         raise VmbootError("VMBOOT_IMAGE is empty.")
+    stores = guest_layout(paths, vm_env).stores
     result = runner.run(
         [
             "docker",
@@ -202,7 +285,7 @@ def _ensure_stores(runner, image):
             "mkdir",
             image,
             "-p",
-            *STORES,
+            *stores,
         ],
         check=False,
     )
@@ -238,7 +321,7 @@ def _admin_hub(paths, runner, vm_env, names, stack, transport, sleep, attempts):
         print("Komodo Core was not started. The guest is up.")
         return
     stack.run(["--profile", "hub", "up", "-d", "mongo", "komodo", "dozzle"])
-    client = _client(runner, stack.service_id("komodo"), transport, sleep, attempts)
+    client = _client(runner, stack.service_id("komodo"), transport, sleep, attempts, vm_env)
     jwt = client.login(vm_env.get("KOMODO_INIT_ADMIN_USERNAME", ""), admin_pass)
     if not jwt:
         print(
@@ -279,7 +362,7 @@ def update_guest(paths, runner, *, expect_vm="", transport=None, sleep=None, att
     if hub:
         _admin_hub(paths, runner, vm_env, names, stack, transport, sleep, attempts)
     elif managed:
-        staged = _onboarding_for_periphery(paths, runner, image)
+        staged = _onboarding_for_periphery(paths, runner, image, vm_env)
         stack.extra["PERIPHERY_ONBOARDING_KEY"] = staged
     if managed:
         stack.run(["up", "-d", "--force-recreate", "--no-deps", "periphery"])
@@ -291,7 +374,7 @@ def update_guest(paths, runner, *, expect_vm="", transport=None, sleep=None, att
             "Paste a reusable key that includes that tag, then run this again."
         )
     if registry:
-        _ensure_stores(runner, image)
+        _ensure_stores(runner, image, paths, vm_env)
         stack.run(
             [
                 "up",
@@ -320,7 +403,7 @@ def sync_guest_stacks(
         raise VmbootError("Komodo stack sync runs on the admin guest.")
     komodo_env = load(paths.secrets / "komodo.env")
     stack = _compose(runner, paths, {}, vm_env)
-    client = _client(runner, stack.service_id("komodo"), transport, sleep, attempts)
+    client = _client(runner, stack.service_id("komodo"), transport, sleep, attempts, vm_env)
     jwt = client.login(
         vm_env.get("KOMODO_INIT_ADMIN_USERNAME", ""),
         komodo_env.get("KOMODO_INIT_ADMIN_PASSWORD", ""),
@@ -614,7 +697,7 @@ def _komodo_read(paths, runner):
     container_id = stack.service_id("komodo")
     if not container_id:
         raise VmbootError("The komodo container is not running.")
-    client = _client(runner, container_id, None, None, 30)
+    client = _client(runner, container_id, None, None, 30, vm_env)
     jwt = client.login(
         vm_env.get("KOMODO_INIT_ADMIN_USERNAME", ""),
         komodo_env.get("KOMODO_INIT_ADMIN_PASSWORD", ""),
@@ -676,7 +759,7 @@ def relay(paths, runner, args, *, capture=False):
             "-i",
             f"--network=container:{container_id}",
             "-v",
-            "/opt/stratum-secrets/komodo-relay:/opt/komodo-relay:ro",
+            f"{paths.secrets}/komodo-relay:/opt/komodo-relay:ro",
             "-e",
             f"RELAY_SSH={target}",
             image,

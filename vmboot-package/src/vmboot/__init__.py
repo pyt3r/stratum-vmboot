@@ -1,4 +1,4 @@
-"""Host and guest control for the Stratum lab VMs."""
+"""Host and guest control for lab VMs."""
 
 import importlib.metadata
 

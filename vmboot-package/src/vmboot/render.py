@@ -6,12 +6,20 @@ from vmboot.inventory import machine_dir
 
 def render_vm_env(inventory, vm):
     tailnet = inventory.lab.tailnet
+    guest = inventory.lab.guest
     values = {
         "STRATUM_ROLE": vm.role,
         "STRATUM_VM": vm.name,
         "TS_HOSTNAME": vm.hostname,
         "TS_TAG": vm.tag,
         "TS_TAILNET": tailnet,
+        "COMPOSE_PROJECT_NAME": guest.compose_project,
+        "KOMODO_TITLE": inventory.lab.title,
+        "STRATUM_WORK": guest.work_dir,
+        "STRATUM_BOXES": guest.boxes,
+        "STRATUM_PACKAGES": guest.packages,
+        "STRATUM_IMAGES": guest.images,
+        "STRATUM_PREFIX": inventory.lab.name_prefix,
     }
     if inventory.lab.registry_vm:
         values["STRATUM_REGISTRY"] = inventory.lab.registry_host
@@ -44,12 +52,20 @@ def render_vm_env(inventory, vm):
 
 def render_bootstrap_env(inventory, vm):
     source, image = inventory.lab.vmboot_for(vm)
+    guest = inventory.lab.guest
     return dump(
         {
             "VMBOOT_SOURCE": source,
             "VMBOOT_IMAGE": image,
             "GHCR_DOMAIN": inventory.lab.ghcr_domain,
             "GHCR_USER": inventory.lab.ghcr_user,
+            "VMBOOT_WORK": guest.work_dir,
+            "VMBOOT_GENERATED": guest.generated,
+            "VMBOOT_SECRETS": guest.secrets,
+            "VMBOOT_OVERLAY": guest.overlay,
+            "VMBOOT_GHCR_TOKEN": guest.ghcr_token,
+            "VMBOOT_SLUG": guest.slug,
+            "COMPOSE_PROJECT_NAME": guest.compose_project,
         }
     )
 

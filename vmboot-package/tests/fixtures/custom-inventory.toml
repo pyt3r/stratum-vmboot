@@ -1,0 +1,62 @@
+# Every inventory setting customized away from the vmboot defaults.
+
+[lab]
+title = "Acme"
+tailnet = "acmenet"
+vmboot_image = "ghcr.io/acme/vmboot:latest"
+vmboot_source = "ghcr"
+image_source = "ghcr"
+box = "debian/trixie64"
+box_version = "13.20260519.1"
+box_namespace = "acme"
+image_namespace = "acme-lab"
+ghcr_domain = "ghcr.io"
+ghcr_user = "acme"
+core_vm = "hub"
+registry_vm = "store"
+name_prefix = "acme"
+ghcr_token = "secrets/token"
+
+[guest]
+slug = "acme"
+work_dir = "/work/acme"
+compose_project = "acme-stack"
+
+[tailscale]
+provision_tag = "tag:acme-provisioned"
+
+[hosts.macbook]
+platform = "darwin"
+
+[[vms]]
+name = "hub"
+role = "admin"
+host = "macbook"
+order = 10
+sync = "copy"
+
+[[vms]]
+name = "store"
+role = "registry"
+host = "macbook"
+order = 15
+sync = "copy"
+
+[[vms]]
+name = "work"
+role = "dev"
+host = "macbook"
+order = 20
+sync = "copy"
+box = "acme/agent"
+
+[[python]]
+name = "widget"
+path = "widget"
+
+[[images]]
+name = "widget"
+context = "widget"
+package = "widget"
+ghcr = "ghcr.io/acme/widget"
+refresh = true

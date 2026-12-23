@@ -97,7 +97,7 @@ sync = "copy"
 
 
 def test_registry_without_admin(tmp_path):
-    text = PLAIN.replace('box = "debian/trixie64"', 'box = "stratum/agent"')
+    text = PLAIN.replace('box = "debian/trixie64"', 'box = "lab/agent"')
     text = text.replace('name_prefix = "lab"\n', 'name_prefix = "lab"\nregistry_vm = "registry"\n')
     text += """
 [[vms]]
@@ -122,20 +122,15 @@ sync = "copy"
 
 def test_custom_prefix_and_release_flag(tmp_path):
     inventory = load_inventory(ROOT / "inventory.toml")
-    assert inventory.vm("uat-macbook").release is True
-    assert inventory.vm("uat-desktop").release is False
+    assert inventory.vm("uat").release is True
+    assert inventory.vm("uat-linux").release is False
     text = (
-        (ROOT / "inventory.toml")
-        .read_text()
-        .replace(
-            'ghcr_user = "pyt3r"',
-            'ghcr_user = "pyt3r"\nname_prefix = "acme"',
-        )
+        (ROOT / "inventory.toml").read_text().replace('name_prefix = "lab"', 'name_prefix = "acme"')
     )
     inventory = _write(tmp_path, text)
-    assert inventory.vm("dev-macbook").hostname == "acme-dev-macbook"
-    assert inventory.vm("dev-macbook").tag == "acme-dev"
-    assert inventory.lab.registry_host.startswith("acme-registry-macbook.")
+    assert inventory.vm("dev").hostname == "acme-dev"
+    assert inventory.vm("dev").tag == "acme-dev"
+    assert inventory.lab.registry_host.startswith("acme-registry.")
 
 
 def test_secrets_outside_the_repo(tmp_path):
@@ -194,7 +189,7 @@ hostname = "mac-b"
 
 
 def test_stratum_box_without_registry_is_rejected(tmp_path):
-    text = PLAIN.replace('box = "debian/trixie64"', 'box = "stratum/agent"')
+    text = PLAIN.replace('box = "debian/trixie64"', 'box = "vmboot/agent"')
     with pytest.raises(VmbootError, match="registry_vm"):
         _write(tmp_path, text)
 
@@ -215,11 +210,11 @@ def test_old_guest_env_still_starts_periphery(tmp_path):
     (paths.work / "docker-admin").mkdir()
     (paths.generated / "vm.env").write_text(
         "STRATUM_ROLE=dev\n"
-        "STRATUM_VM=dev-macbook\n"
-        "TS_HOSTNAME=stratum-dev-macbook\n"
-        "TS_TAG=stratum-dev\n"
+        "STRATUM_VM=dev\n"
+        "TS_HOSTNAME=lab-dev\n"
+        "TS_TAG=lab-dev\n"
         "TS_TAILNET=labnet-01\n"
-        "PERIPHERY_CORE_ADDRESS=ws://stratum-admin-macbook.labnet-01.ts.net:9120\n"
+        "PERIPHERY_CORE_ADDRESS=ws://lab-admin.labnet-01.ts.net:9120\n"
     )
     (paths.secrets / "tailscale.env").write_text("TS_AUTHKEY=tskey-client-secret\n")
 
@@ -255,8 +250,8 @@ def test_plain_guest_starts_listed_stacks(tmp_path):
     (paths.work / "docker-admin").mkdir()
     stacks = paths.work / "stacks"
     stacks.mkdir()
-    (stacks / "list").write_text("stacks/hello/compose.yaml\n")
-    hello = stacks / "hello"
+    (stacks / "list").write_text("stacks/app/compose.yaml\n")
+    hello = stacks / "app"
     hello.mkdir()
     (hello / "compose.yaml").write_text("name: hello\n")
     (paths.generated / "vm.env").write_text(render_vm_env(inventory, inventory.vm("solo")))
@@ -281,7 +276,7 @@ def test_plain_guest_starts_listed_stacks(tmp_path):
         if call["args"][:2] == ["docker", "compose"]
         and call["args"][-2:] == ["up", "-d"]
         and call["cwd"]
-        and str(call["cwd"]).endswith("hello")
+        and str(call["cwd"]).endswith("app")
     ]
     assert started
 
@@ -308,7 +303,7 @@ def test_render_writes_profiles_and_vagrantfiles(tmp_path):
     for item in inventory.vms:
         machine = vm / "machines" / item.name
         assert (machine / "profile.json").is_file()
-        assert "Stratum.configure(config)" in (machine / "Vagrantfile").read_text()
+        assert "Vmboot.configure(config)" in (machine / "Vagrantfile").read_text()
         env = (machine / ".generated" / "vm.env").read_text()
         assert "STRATUM_PROFILES=" in env
     assert (vm / "builder" / "profile.json").is_file()

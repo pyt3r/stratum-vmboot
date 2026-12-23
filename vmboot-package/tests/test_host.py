@@ -75,8 +75,8 @@ def test_order_starts_with_admin_and_stops_with_admin():
     inventory = load_inventory(ROOT / "inventory.toml")
     create = [vm.name for vm in ordered(inventory, inventory.group("macbook"), "create")]
     stop = [vm.name for vm in ordered(inventory, inventory.group("macbook"), "stop")]
-    assert create == ["admin-macbook", "registry-macbook", "dev-macbook", "uat-macbook"]
-    assert stop == ["uat-macbook", "dev-macbook", "registry-macbook", "admin-macbook"]
+    assert create == ["admin", "registry", "dev", "uat"]
+    assert stop == ["uat", "dev", "registry", "admin"]
 
 
 def test_create_group_brings_admin_up_before_the_others(tmp_path):
@@ -92,11 +92,11 @@ def test_create_group_brings_admin_up_before_the_others(tmp_path):
     runner = FakeRunner(handler)
     Lab(tmp_path, runner=runner, platform="darwin").create_group("macbook")
     ups = [Path(call["cwd"]).name for call in runner.calls if call["args"][:2] == ["vagrant", "up"]]
-    assert ups == ["admin-macbook", "registry-macbook", "dev-macbook", "uat-macbook"]
+    assert ups == ["admin", "registry", "dev", "uat"]
     rsynced = [
         Path(call["cwd"]).name for call in runner.calls if call["args"][:2] == ["vagrant", "rsync"]
     ]
-    assert rsynced == ["admin-macbook", "registry-macbook", "uat-macbook"]
+    assert rsynced == ["admin", "registry", "uat"]
     syncs = [call for call in runner.calls if "sync-stacks" in _argv(call)]
     assert len(syncs) == 1
     assert "--server" not in _argv(syncs[0])
@@ -121,7 +121,7 @@ def _record_power(events, states):
             elif "docker ps" in args[3]:
                 if ".Names" in args[3]:
                     lines = [
-                        f"stratum-vps-{service}-1\tUp"
+                        f"lab-{service}-1\tUp"
                         for service in ("tailscale", "routes", "boxes", "pypi", "images", "catalog")
                     ]
                     return Result(0, "\n".join(lines) + "\n", "")
@@ -136,14 +136,14 @@ def test_restart_stops_then_starts_and_waits_for_periphery(tmp_path):
     copy_tree(tmp_path)
     events = []
     slept = []
-    runner = FakeRunner(_record_power(events, {"uat-macbook": "running"}))
+    runner = FakeRunner(_record_power(events, {"uat": "running"}))
     lab = Lab(tmp_path, runner=runner, platform="darwin", sleep=slept.append)
-    assert lab.restart("uat-macbook") == 0
+    assert lab.restart("uat") == 0
     assert events == [
-        ("halt", "uat-macbook"),
-        ("up", "uat-macbook"),
-        ("periphery", "uat-macbook"),
-        ("wait", "uat-macbook"),
+        ("halt", "uat"),
+        ("up", "uat"),
+        ("periphery", "uat"),
+        ("wait", "uat"),
     ]
     assert slept == [5]
 
@@ -151,8 +151,8 @@ def test_restart_stops_then_starts_and_waits_for_periphery(tmp_path):
 def test_restart_skips_periphery_on_admin(tmp_path):
     copy_tree(tmp_path)
     events = []
-    runner = FakeRunner(_record_power(events, {"admin-macbook": "running"}))
-    assert Lab(tmp_path, runner=runner, platform="darwin").restart("admin-macbook") == 0
+    runner = FakeRunner(_record_power(events, {"admin": "running"}))
+    assert Lab(tmp_path, runner=runner, platform="darwin").restart("admin") == 0
     assert [kind for kind, _name in events] == ["halt", "up"]
 
 
@@ -160,10 +160,7 @@ def test_restart_group_stops_in_reverse_and_starts_forward(tmp_path):
     copy_tree(tmp_path)
     events = []
     slept = []
-    states = {
-        name: "running"
-        for name in ("admin-macbook", "registry-macbook", "dev-macbook", "uat-macbook")
-    }
+    states = {name: "running" for name in ("admin", "registry", "dev", "uat")}
     runner = FakeRunner(_record_power(events, states))
     lab = Lab(
         tmp_path,
@@ -174,26 +171,26 @@ def test_restart_group_stops_in_reverse_and_starts_forward(tmp_path):
     )
     assert lab.restart_group("macbook") == 0
     assert [name for kind, name in events if kind == "halt"] == [
-        "uat-macbook",
-        "dev-macbook",
-        "registry-macbook",
-        "admin-macbook",
+        "uat",
+        "dev",
+        "registry",
+        "admin",
     ]
     assert [name for kind, name in events if kind == "up"] == [
-        "admin-macbook",
-        "registry-macbook",
-        "dev-macbook",
-        "uat-macbook",
+        "admin",
+        "registry",
+        "dev",
+        "uat",
     ]
     assert [name for kind, name in events if kind == "periphery"] == [
-        "registry-macbook",
-        "dev-macbook",
-        "uat-macbook",
+        "registry",
+        "dev",
+        "uat",
     ]
     assert [name for kind, name in events if kind == "wait"] == [
-        "registry-macbook",
-        "dev-macbook",
-        "uat-macbook",
+        "registry",
+        "dev",
+        "uat",
     ]
     assert slept == [5]
 
@@ -201,7 +198,7 @@ def test_restart_group_stops_in_reverse_and_starts_forward(tmp_path):
 def test_pull_images_runs_the_guest_command(tmp_path):
     copy_tree(tmp_path)
     runner = FakeRunner(lambda args, _input, _cwd: status("running"))
-    assert Lab(tmp_path, runner=runner, platform="darwin").pull_images("dev-macbook") == 0
+    assert Lab(tmp_path, runner=runner, platform="darwin").pull_images("dev") == 0
     ssh = [call["args"][3] for call in runner.calls if call["args"][:3] == ["vagrant", "ssh", "-c"]]
     assert ssh == ["sudo vmboot guest pull-images"]
 
@@ -218,7 +215,7 @@ def test_update_containers_group_runs_admin_first(tmp_path):
         return Result(0, "", "")
 
     Lab(tmp_path, runner=FakeRunner(handler), platform="darwin").update_containers_group("macbook")
-    assert names == ["admin-macbook", "registry-macbook", "dev-macbook", "uat-macbook"]
+    assert names == ["admin", "registry", "dev", "uat"]
 
 
 def test_pull_images_group_relays_without_a_key(tmp_path):
@@ -226,7 +223,7 @@ def test_pull_images_group_relays_without_a_key(tmp_path):
 
     def handler(args, _input, _cwd):
         if args[0] == "tailscale":
-            return Result(0, "stratum-admin-macbook active\n", "")
+            return Result(0, "lab-admin active\n", "")
         return Result(0, "", "")
 
     runner = FakeRunner(handler)
@@ -239,50 +236,50 @@ def test_pull_images_group_relays_without_a_key(tmp_path):
 
 def test_gate_allows_inventory_targets_and_rejects_the_rest():
     inventory = load_inventory(ROOT / "inventory.toml")
-    assert accepted_gate("update uat-macbook", inventory, "macbook") == ["update", "uat-macbook"]
-    assert accepted_gate("delete dev-macbook", inventory, "macbook") == ["delete", "dev-macbook"]
-    assert accepted_gate("restart uat-macbook", inventory, "macbook") == ["restart", "uat-macbook"]
-    assert accepted_gate("release uat-macbook", inventory, "macbook") == ["release", "uat-macbook"]
-    assert accepted_gate("refresh uat-macbook", inventory, "macbook") == ["refresh", "uat-macbook"]
-    assert accepted_gate("create uat-macbook --key-stdin", inventory, "macbook") == [
+    assert accepted_gate("update uat", inventory, "macbook") == ["update", "uat"]
+    assert accepted_gate("delete dev", inventory, "macbook") == ["delete", "dev"]
+    assert accepted_gate("restart uat", inventory, "macbook") == ["restart", "uat"]
+    assert accepted_gate("release uat", inventory, "macbook") == ["release", "uat"]
+    assert accepted_gate("refresh uat", inventory, "macbook") == ["refresh", "uat"]
+    assert accepted_gate("create uat --key-stdin", inventory, "macbook") == [
         "create",
-        "uat-macbook",
+        "uat",
         "--key-stdin",
     ]
-    assert accepted_gate("create uat-desktop --key-stdin", inventory, "desktop") == [
+    assert accepted_gate("create uat-linux --key-stdin", inventory, "desktop") == [
         "create",
-        "uat-desktop",
+        "uat-linux",
         "--key-stdin",
     ]
     assert accepted_gate("box-status", inventory, "macbook") == ["box-status"]
     assert accepted_gate("box-status", inventory, "desktop") == ["box-status"]
     for command in (
-        "update admin-macbook",
-        "delete admin-macbook",
-        "start admin-macbook",
-        "restart admin-macbook",
-        "pull-images dev-macbook",
-        "update-containers dev-macbook",
-        "update-images dev-macbook",
-        "release admin-macbook",
-        "refresh admin-macbook",
-        "release uat-desktop",
-        "refresh dev-macbook",
+        "update admin",
+        "delete admin",
+        "start admin",
+        "restart admin",
+        "pull-images dev",
+        "update-containers dev",
+        "update-images dev",
+        "release admin",
+        "refresh admin",
+        "release uat-linux",
+        "refresh dev",
         "start --group macbook",
         "restart",
         "restart --group",
         "restart --group nope",
         "start unknown-vm",
-        "gate restart uat-macbook",
-        "open uat-macbook",
-        "start dev-macbook --key-stdin",
-        "create uat-desktop",
-        "start dev-macbook",
-        "box-status uat-macbook",
+        "gate restart uat",
+        "open uat",
+        "start dev --key-stdin",
+        "create uat-linux",
+        "start dev",
+        "box-status uat",
         "box-status --key-stdin",
     ):
-        host = "desktop" if "dev-macbook" in command and command.startswith("start ") else "macbook"
-        if command == "create uat-desktop":
+        host = "desktop" if "dev" in command and command.startswith("start ") else "macbook"
+        if command == "create uat-linux":
             host = "macbook"
         with pytest.raises(VmbootError):
             accepted_gate(command, inventory, host)
@@ -292,8 +289,8 @@ def test_gate_invokes_the_host_command(tmp_path):
     copy_tree(tmp_path)
     seen = []
     lab = Lab(tmp_path, runner=FakeRunner(lambda *_args: Result(0, "", "")), platform="darwin")
-    assert lab.gate("start dev-macbook", invoke=lambda argv: seen.append(argv) or 0) == 0
-    assert seen == [["host", "start", "dev-macbook"]]
+    assert lab.gate("start dev", invoke=lambda argv: seen.append(argv) or 0) == 0
+    assert seen == [["host", "start", "dev"]]
 
 
 def test_relay_key_installs_a_forced_command(tmp_path):
@@ -314,7 +311,7 @@ def test_relay_key_installs_a_forced_command(tmp_path):
             assert args[1:][:1] == ["-o"]
             assert "desktop" in args
             assert args[-2:] == ["bash", "-s"]
-            assert "cd /home/lab/Projects/stratum-platform &&" in (_input or "")
+            assert "cd /home/lab/Projects/lab &&" in (_input or "")
             return Result(0, "Installed the relay key in $dest.\n", "")
         return Result(0, "", "")
 
@@ -324,7 +321,7 @@ def test_relay_key_installs_a_forced_command(tmp_path):
     text = auth.read_text()
     assert 'PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin .venv/bin/vmboot host gate"' in text
     assert text.strip().endswith("ssh-ed25519 AAAArelay komodo-relay")
-    known = tmp_path / "secrets" / "vms" / "admin-macbook" / "komodo-relay" / "known_hosts"
+    known = tmp_path / "secrets" / "vms" / "admin" / "komodo-relay" / "known_hosts"
     known_text = known.read_text()
     assert "lab-mac" in known_text
     assert "desktop" in known_text
@@ -343,18 +340,18 @@ def test_stop_group_halts_admin_last(tmp_path):
     halts = [
         Path(call["cwd"]).name for call in runner.calls if call["args"][:2] == ["vagrant", "halt"]
     ]
-    assert halts == ["uat-macbook", "dev-macbook", "registry-macbook", "admin-macbook"]
+    assert halts == ["uat", "dev", "registry", "admin"]
 
 
 def test_desktop_group_relays_the_key_and_checks_the_tailnet(tmp_path):
     copy_tree(tmp_path)
-    secret = tmp_path / "secrets" / "vms" / "admin-macbook"
+    secret = tmp_path / "secrets" / "vms" / "admin"
     secret.mkdir(parents=True)
     (secret / "komodo.env").write_text("KOMODO_ONBOARDING_KEY=relay-key\n")
 
     def handler(args, _input, _cwd):
         if args[0] == "tailscale":
-            return Result(0, "stratum-admin-macbook active\n", "")
+            return Result(0, "lab-admin active\n", "")
         if args[:3] == ["vagrant", "status", "--machine-readable"]:
             return status("running")
         return Result(0, "", "")
@@ -380,23 +377,23 @@ def test_update_refuses_a_missing_vm(tmp_path):
     runner = FakeRunner(lambda *_args: status("not_created"))
     tailnet = RecordingTailnet()
     with pytest.raises(VmbootError, match="does not exist"):
-        Lab(tmp_path, runner=runner, platform="darwin", tailnet=tailnet).update("dev-macbook")
+        Lab(tmp_path, runner=runner, platform="darwin", tailnet=tailnet).update("dev")
     assert tailnet.calls == []
 
 
 def test_remote_command_quotes_the_repo():
-    args = remote_args("desktop", "/home/lab/Projects/stratum-platform", ["create", "uat-desktop"])
+    args = remote_args("desktop", "/home/lab/Projects/lab", ["create", "uat-linux"])
     assert args[0] == "ssh"
     assert args[1] == "desktop"
-    assert "cd /home/lab/Projects/stratum-platform &&" in args[2]
-    assert ".venv/bin/vmboot host create uat-desktop" in args[2]
+    assert "cd /home/lab/Projects/lab &&" in args[2]
+    assert ".venv/bin/vmboot host create uat-linux" in args[2]
 
 
 def test_open_uses_vagrant_locally_and_ssh_for_the_desktop(tmp_path):
     copy_tree(tmp_path)
     lab = Lab(tmp_path, runner=FakeRunner(lambda *_args: Result(0, "", "")), platform="darwin")
-    assert lab.open_argv("dev-macbook")[:2] == ["vagrant", "ssh"]
-    remote = lab.open_argv("uat-desktop")
+    assert lab.open_argv("dev")[:2] == ["vagrant", "ssh"]
+    remote = lab.open_argv("uat-linux")
     assert remote[:3] == ["ssh", "-t", "desktop"]
     assert "vagrant ssh" in remote[-1]
 
@@ -432,7 +429,7 @@ def test_create_and_delete_stream_vagrant_output(tmp_path):
     def handler(args, _input, cwd):
         if args[:3] == ["vagrant", "status", "--machine-readable"]:
             name = Path(cwd).name if cwd else ""
-            if name == "admin-macbook":
+            if name == "admin":
                 return status("running")
             if phase["delete"]:
                 return status("poweroff")
@@ -441,7 +438,7 @@ def test_create_and_delete_stream_vagrant_output(tmp_path):
 
     runner = FakeRunner(handler)
     lab = Lab(tmp_path, runner=runner, platform="darwin", tailnet=RecordingTailnet())
-    assert lab.create("uat-macbook") == 0
+    assert lab.create("uat") == 0
     create = [call for call in runner.calls if call["args"][0] == "vagrant"]
     assert [(call["args"][1], call["stream"]) for call in create] == [
         ("box", False),
@@ -459,10 +456,10 @@ def test_create_and_delete_stream_vagrant_output(tmp_path):
         "bootstrap",
         "vmboot",
     ]
-    assert "--server stratum-uat-macbook" in _argv(create[-1])
+    assert "--server lab-uat" in _argv(create[-1])
     runner.calls.clear()
     phase["delete"] = True
-    assert lab.delete("uat-macbook") == 0
+    assert lab.delete("uat") == 0
     delete = [call for call in runner.calls if call["args"][0] == "vagrant"]
     assert [(call["args"][1], call["stream"]) for call in delete] == [
         ("status", False),
@@ -491,10 +488,10 @@ def test_tasks_check_covers_both_files(tmp_path):
 
 def test_admin_has_no_role_box():
     inventory = load_inventory(ROOT / "inventory.toml")
-    assert box_role(inventory, inventory.vm("dev-macbook")) == "agent"
-    assert box_role(inventory, inventory.vm("admin-macbook")) is None
+    assert box_role(inventory, inventory.vm("dev")) == "agent"
+    assert box_role(inventory, inventory.vm("admin")) is None
     with pytest.raises(VmbootError, match="is not packaged"):
-        box_role(inventory, inventory.vm("registry-macbook"))
+        box_role(inventory, inventory.vm("registry"))
 
 
 def _box_handler(catalogs):
@@ -536,7 +533,7 @@ def test_mirror_base_repackages_and_uploads(tmp_path):
     )
     assert repackage["args"][3:] == ["debian/trixie64", "libvirt", "13.20260519.1"]
     upload = next(call for call in runner.calls if call["args"][:2] == ["vagrant", "upload"])
-    assert upload["args"][3] == ("/srv/stratum-boxes/debian/trixie64/13.20260519.1/libvirt.box")
+    assert upload["args"][3] == ("/srv/lab-boxes/debian/trixie64/13.20260519.1/libvirt.box")
     written = json.loads(catalogs["written"])
     assert written["versions"][-1]["version"] == "13.20260519.1"
     checksum = written["versions"][-1]["providers"][0]["checksum"]
@@ -555,7 +552,7 @@ def test_package_base_stamps_the_catalog_and_drops_old_versions(tmp_path):
     _write_root(tmp_path)
     current = json.dumps(
         {
-            "name": "stratum/base",
+            "name": "lab/base",
             "description": "Parent: debian/trixie64",
             "versions": [{"version": "2026.1126.1", "providers": []}],
         }
@@ -567,8 +564,8 @@ def test_package_base_stamps_the_catalog_and_drops_old_versions(tmp_path):
         }
     )
     catalogs = {
-        "/srv/stratum-boxes/stratum/base/catalog.json": current,
-        "/srv/stratum-boxes/debian/trixie64/catalog.json": parent,
+        "/srv/lab-boxes/lab/base/catalog.json": current,
+        "/srv/lab-boxes/debian/trixie64/catalog.json": parent,
     }
     runner = FakeRunner(_box_handler(catalogs))
     lab = Lab(tmp_path, runner=runner, platform="darwin")
@@ -579,10 +576,10 @@ def test_package_base_stamps_the_catalog_and_drops_old_versions(tmp_path):
         for call in runner.calls
         if call["args"][:2] == ["vagrant", "package"]
     ]
-    expected = tmp_path / "build" / "boxes" / f"stratum-base-{version}.box"
+    expected = tmp_path / "build" / "boxes" / f"lab-base-{version}.box"
     assert packaged == [str(expected)]
     upload = next(call for call in runner.calls if call["args"][:2] == ["vagrant", "upload"])
-    assert upload["args"][3].endswith(f"/stratum/base/{version}/libvirt.box")
+    assert upload["args"][3].endswith(f"/lab/base/{version}/libvirt.box")
     builder = _builder_calls(runner, tmp_path)
     assert [call["args"][1] for call in builder] == ["destroy", "up", "package", "destroy"]
     for call in builder:
@@ -599,7 +596,7 @@ def test_package_base_stamps_the_catalog_and_drops_old_versions(tmp_path):
     assert provider["architecture"] == "amd64"
     assert provider["checksum_type"] == "sha256"
     assert provider["checksum"] == hashlib.sha256(b"boxed").hexdigest()
-    assert provider["url"] == f"{REGISTRY_URL}/boxes/stratum/base/{version}/libvirt.box"
+    assert provider["url"] == f"{REGISTRY_URL}/boxes/lab/base/{version}/libvirt.box"
     assert written["description"] == "Parent: debian/trixie64 13.20260519.1"
     destroys = [call for call in runner.calls if call["args"][:2] == ["vagrant", "destroy"]]
     assert len(destroys) == 2
@@ -611,7 +608,7 @@ def test_package_agent_uses_the_newest_base(tmp_path):
     newest = "0.1.20261126130000"
     parent = json.dumps(
         {
-            "name": "stratum/base",
+            "name": "lab/base",
             "versions": [
                 {"version": "0.1.20261126120000", "providers": []},
                 {"version": "2026.1126.10", "providers": []},
@@ -621,9 +618,9 @@ def test_package_agent_uses_the_newest_base(tmp_path):
         }
     )
     catalogs = {
-        "/srv/stratum-boxes/stratum/base/catalog.json": parent,
-        "/srv/stratum-boxes/stratum/agent/catalog.json": json.dumps(
-            {"name": "stratum/agent", "versions": [{"version": "2026.1126.1", "providers": []}]}
+        "/srv/lab-boxes/lab/base/catalog.json": parent,
+        "/srv/lab-boxes/lab/agent/catalog.json": json.dumps(
+            {"name": "lab/agent", "versions": [{"version": "2026.1126.1", "providers": []}]}
         ),
     }
     runner = FakeRunner(_box_handler(catalogs))
@@ -633,13 +630,13 @@ def test_package_agent_uses_the_newest_base(tmp_path):
     builder = _builder_calls(runner, tmp_path)
     assert [call["args"][1] for call in builder] == ["destroy", "up", "package", "destroy"]
     for call in builder:
-        assert call["env"]["STRATUM_BUILD_PARENT"] == "stratum/base"
+        assert call["env"]["STRATUM_BUILD_PARENT"] == "lab/base"
         assert call["env"]["STRATUM_BUILD_PARENT_VERSION"] == newest
     up = next(call for call in builder if call["args"][:2] == ["vagrant", "up"])
     assert up["env"]["STRATUM_BUILD_LAYER"] == "vm"
     assert "STRATUM_BUILD_HUB" not in up["env"]
     written = json.loads(catalogs["written"])
-    assert written["description"] == f"Parent: stratum/base {newest}"
+    assert written["description"] == f"Parent: lab/base {newest}"
     assert [item["version"] for item in written["versions"]] == [version]
 
 
@@ -738,11 +735,11 @@ def test_package_ignores_an_old_scheme_parent(tmp_path):
     copy_tree(tmp_path)
     parent = json.dumps(
         {
-            "name": "stratum/base",
+            "name": "lab/base",
             "versions": [{"version": "2026.1126.10", "providers": []}],
         }
     )
-    catalogs = {"/srv/stratum-boxes/stratum/base/catalog.json": parent}
+    catalogs = {"/srv/lab-boxes/lab/base/catalog.json": parent}
     runner = FakeRunner(_box_handler(catalogs))
     lab = Lab(tmp_path, runner=runner, platform="darwin")
     with pytest.raises(VmbootError, match="Run vmboot host box package base first"):
@@ -753,17 +750,17 @@ def test_package_ignores_an_old_scheme_parent(tmp_path):
 def test_published_ignores_old_stratum_versions(tmp_path):
     copy_tree(tmp_path)
     catalogs = {
-        "/srv/stratum-boxes/stratum/base/catalog.json": json.dumps(
-            {"name": "stratum/base", "versions": [{"version": "2026.1128.1"}]}
+        "/srv/lab-boxes/lab/base/catalog.json": json.dumps(
+            {"name": "lab/base", "versions": [{"version": "2026.1128.1"}]}
         ),
-        "/srv/stratum-boxes/debian/trixie64/catalog.json": json.dumps(
+        "/srv/lab-boxes/debian/trixie64/catalog.json": json.dumps(
             {"name": "debian/trixie64", "versions": [{"version": "13.20260519.1"}]}
         ),
     }
     runner = FakeRunner(_box_handler(catalogs))
     lab = Lab(tmp_path, runner=runner, platform="darwin")
     boxes = Boxes(lab)
-    assert boxes.published("stratum/base") is False
+    assert boxes.published("lab/base") is False
     assert boxes.published("debian/trixie64") is True
 
 
@@ -776,7 +773,7 @@ def test_read_catalog_accepts_json_wrapped_in_ssh_noise(tmp_path):
         }
     )
     catalogs = {
-        "/srv/stratum-boxes/debian/trixie64/catalog.json": (
+        "/srv/lab-boxes/debian/trixie64/catalog.json": (
             f"vagrant: checkpoint notice\n{body}\nConnection to 127.0.0.1 closed.\n"
         )
     }
@@ -794,7 +791,7 @@ def test_read_catalog_accepts_json_wrapped_in_ssh_noise(tmp_path):
 
 def test_read_catalog_rejects_text_that_is_not_json(tmp_path):
     copy_tree(tmp_path)
-    catalogs = {"/srv/stratum-boxes/debian/trixie64/catalog.json": "not json\n"}
+    catalogs = {"/srv/lab-boxes/debian/trixie64/catalog.json": "not json\n"}
     runner = FakeRunner(_box_handler(catalogs))
     lab = Lab(tmp_path, runner=runner, platform="darwin")
     with pytest.raises(VmbootError, match="is not valid JSON"):
@@ -806,8 +803,8 @@ def test_push_trims_the_catalog_and_removes_old_versions(tmp_path, capsys):
     old = [f"0.1.2026110{index}000000" for index in range(1, 5)]
     new = "0.1.20261105000000"
     catalogs = {
-        "/srv/stratum-boxes/stratum/base/catalog.json": json.dumps(
-            {"name": "stratum/base", "versions": [{"version": version} for version in old]}
+        "/srv/lab-boxes/lab/base/catalog.json": json.dumps(
+            {"name": "lab/base", "versions": [{"version": version} for version in old]}
         )
     }
     listing = "\n".join([*old, new, "2026.1129.1", "catalog.json"]) + "\n"
@@ -819,37 +816,35 @@ def test_push_trims_the_catalog_and_removes_old_versions(tmp_path, capsys):
 
     box_dir = tmp_path / "build" / "boxes"
     box_dir.mkdir(parents=True)
-    current = box_dir / f"stratum-base-{new}.box"
+    current = box_dir / f"lab-base-{new}.box"
     current.write_bytes(b"new")
-    (box_dir / f"stratum-base-{old[0]}.box").write_bytes(b"old")
-    (box_dir / f"stratum-base-{old[3]}.box").write_bytes(b"kept")
-    (box_dir / "stratum-agent-0.1.20261101000000.box").write_bytes(b"agent")
+    (box_dir / f"lab-base-{old[0]}.box").write_bytes(b"old")
+    (box_dir / f"lab-base-{old[3]}.box").write_bytes(b"kept")
+    (box_dir / "lab-agent-0.1.20261101000000.box").write_bytes(b"agent")
     (box_dir / "debian-trixie64-13.20260519.1.box").write_bytes(b"debian")
-    (box_dir / "stratum-uat-macbook-1.box").write_bytes(b"legacy")
+    (box_dir / "lab-uat-1.box").write_bytes(b"legacy")
     (box_dir / "bento-debian.box").write_bytes(b"bento")
     runner = FakeRunner(handler)
     lab = Lab(tmp_path, runner=runner, platform="darwin")
-    assert Boxes(lab).push("stratum/base", new, current, "debian/trixie64 13.20260519.1") == 0
+    assert Boxes(lab).push("lab/base", new, current, "debian/trixie64 13.20260519.1") == 0
     written = json.loads(catalogs["written"])
     assert [item["version"] for item in written["versions"]] == [old[2], old[3], new]
     removed = _ssh_commands(runner, "sudo rm")
     assert len(removed) == 1
     for version in (old[0], old[1], "2026.1129.1"):
-        assert f"/stratum/base/{version}" in removed[0]
+        assert f"/lab/base/{version}" in removed[0]
     for version in (old[2], old[3], new, "catalog.json"):
-        assert f"/stratum/base/{version}" not in removed[0]
-    assert not (box_dir / f"stratum-base-{old[0]}.box").exists()
-    assert (box_dir / f"stratum-base-{old[3]}.box").is_file()
+        assert f"/lab/base/{version}" not in removed[0]
+    assert not (box_dir / f"lab-base-{old[0]}.box").exists()
+    assert (box_dir / f"lab-base-{old[3]}.box").is_file()
     assert current.is_file()
-    assert (box_dir / "stratum-agent-0.1.20261101000000.box").is_file()
+    assert (box_dir / "lab-agent-0.1.20261101000000.box").is_file()
     assert (box_dir / "debian-trixie64-13.20260519.1.box").is_file()
-    assert not (box_dir / "stratum-uat-macbook-1.box").exists()
+    assert not (box_dir / "lab-uat-1.box").exists()
     assert not (box_dir / "bento-debian.box").exists()
     printed = capsys.readouterr().out
-    assert "Pruned stratum/base: removed 3 old versions." in printed
-    assert (
-        "Removed old box files from build/boxes: bento-debian.box, stratum-uat-macbook-1.box"
-    ) in printed
+    assert "Pruned lab/base: removed 3 old versions." in printed
+    assert ("Removed old box files from build/boxes: bento-debian.box, lab-uat-1.box") in printed
 
 
 def test_push_keeps_a_pinned_box_version(tmp_path):
@@ -857,24 +852,24 @@ def test_push_keeps_a_pinned_box_version(tmp_path):
     inventory = tmp_path / "vm" / "inventory.toml"
     inventory.write_text(
         inventory.read_text().replace(
-            'sync = "mount"\nbox = "stratum/agent"\n',
-            'sync = "mount"\nbox = "stratum/agent"\nbox_version = "0.1.20261101000000"\n',
+            'sync = "mount"\nbox = "lab/agent"\n',
+            'sync = "mount"\nbox = "lab/agent"\nbox_version = "0.1.20261101000000"\n',
         )
     )
     pinned = "0.1.20261101000000"
     older = [f"0.1.2026110{index}000000" for index in range(1, 5)]
     new = "0.1.20261105000000"
     catalogs = {
-        "/srv/stratum-boxes/stratum/agent/catalog.json": json.dumps(
-            {"name": "stratum/agent", "versions": [{"version": version} for version in older]}
+        "/srv/lab-boxes/lab/agent/catalog.json": json.dumps(
+            {"name": "lab/agent", "versions": [{"version": version} for version in older]}
         )
     }
-    box = tmp_path / "build" / "boxes" / f"stratum-agent-{new}.box"
+    box = tmp_path / "build" / "boxes" / f"lab-agent-{new}.box"
     box.parent.mkdir(parents=True)
     box.write_bytes(b"agent")
     runner = FakeRunner(_box_handler(catalogs))
     lab = Lab(tmp_path, runner=runner, platform="darwin")
-    assert Boxes(lab).push("stratum/agent", new, box, "") == 0
+    assert Boxes(lab).push("lab/agent", new, box, "") == 0
     written = [item["version"] for item in json.loads(catalogs["written"])["versions"]]
     assert pinned in written
     assert "0.1.20261102000000" not in written
@@ -907,8 +902,8 @@ def test_delete_removes_a_tailscale_node_when_the_guest_is_gone(tmp_path):
     tailnet = RecordingTailnet()
     runner = FakeRunner(lambda args, _input, _cwd: status("not_created"))
     lab = Lab(tmp_path, runner=runner, platform="darwin", tailnet=tailnet)
-    assert lab.delete("uat-macbook") == 0
-    assert tailnet.calls == [{"vm": "uat-macbook", "tailnet": TAILNET, "drop_connected": True}]
+    assert lab.delete("uat") == 0
+    assert tailnet.calls == [{"vm": "uat", "tailnet": TAILNET, "drop_connected": True}]
     assert not [call for call in runner.calls if call["args"][:2] == ["vagrant", "destroy"]]
 
 
@@ -921,7 +916,7 @@ def test_delete_destroys_the_guest_before_its_tailscale_node(tmp_path):
         if args[:2] == ["vagrant", "destroy"]:
             order.append("destroy")
         if args[:3] == ["vagrant", "status", "--machine-readable"]:
-            return _states(cwd, {"uat-macbook": "poweroff"})
+            return _states(cwd, {"uat": "poweroff"})
         return Result(0, "", "")
 
     def cleanup(*args, **kwargs):
@@ -931,7 +926,7 @@ def test_delete_destroys_the_guest_before_its_tailscale_node(tmp_path):
     tailnet.cleanup = cleanup
     runner = FakeRunner(handler)
     lab = Lab(tmp_path, runner=runner, platform="darwin", tailnet=tailnet)
-    assert lab.delete("uat-macbook") == 0
+    assert lab.delete("uat") == 0
     assert order == ["destroy", ("tailnet", True)]
 
 
@@ -948,7 +943,7 @@ def test_create_replaces_an_existing_guest_before_it_joins(tmp_path):
         elif args[:2] == ["vagrant", "provision"]:
             order.append(args[3])
         if args[:3] == ["vagrant", "status", "--machine-readable"]:
-            return _states(cwd, {"uat-macbook": "poweroff", "admin-macbook": "running"})
+            return _states(cwd, {"uat": "poweroff", "admin": "running"})
         return Result(0, "", "")
 
     real_cleanup = tailnet.cleanup
@@ -960,12 +955,12 @@ def test_create_replaces_an_existing_guest_before_it_joins(tmp_path):
     tailnet.cleanup = cleanup
     runner = FakeRunner(handler)
     lab = Lab(tmp_path, runner=runner, platform="darwin", tailnet=tailnet)
-    assert lab.create("uat-macbook") == 0
+    assert lab.create("uat") == 0
     assert order == ["destroy", ("tailnet", True), "up", "bootstrap", "vmboot", ("tailnet", False)]
     assert tailnet.calls[0]["tailnet"] == TAILNET
     sync = [call for call in runner.calls if "sync-stacks" in _argv(call)]
     assert len(sync) == 1
-    assert "--server stratum-uat-macbook" in _argv(sync[0])
+    assert "--server lab-uat" in _argv(sync[0])
 
 
 def _installed_boxes(*names):
@@ -994,36 +989,36 @@ def _create_handler(boxes):
 
 def test_create_updates_an_installed_unpinned_stratum_box_before_up(tmp_path, monkeypatch):
     copy_tree(tmp_path)
-    box_dir = _box_home(tmp_path, monkeypatch, "stratum/agent")
-    runner = FakeRunner(_create_handler(_installed_boxes("stratum/agent", "debian/trixie64")))
+    box_dir = _box_home(tmp_path, monkeypatch, "lab/agent")
+    runner = FakeRunner(_create_handler(_installed_boxes("lab/agent", "debian/trixie64")))
     lab = Lab(tmp_path, runner=runner, platform="darwin", tailnet=RecordingTailnet())
-    assert lab.create("uat-macbook") == 0
+    assert lab.create("uat") == 0
     update = _call_at(runner.calls, lambda call: call["args"][:3] == ["vagrant", "box", "update"])
-    up = _call_at(runner.calls, lambda call: _is_up(call, "uat-macbook"))
+    up = _call_at(runner.calls, lambda call: _is_up(call, "uat"))
     assert update < up
     assert runner.calls[update]["args"] == [
         "vagrant",
         "box",
         "update",
         "--box",
-        "stratum/agent",
+        "lab/agent",
         "--provider",
         "libvirt",
     ]
-    assert Path(runner.calls[update]["cwd"]) == tmp_path / "vm" / "machines" / "uat-macbook"
-    catalog = f"{REGISTRY_URL}/boxes/stratum/agent/catalog.json"
+    assert Path(runner.calls[update]["cwd"]) == tmp_path / "vm" / "machines" / "uat"
+    catalog = f"{REGISTRY_URL}/boxes/lab/agent/catalog.json"
     assert (box_dir / "metadata_url").read_text() == catalog
 
 
 def test_create_leaves_a_pinned_box_installed(tmp_path, monkeypatch):
     copy_tree(tmp_path)
     _box_home(tmp_path, monkeypatch, "debian/trixie64")
-    agent = tmp_path / "vagrant-home" / "boxes" / "stratum-VAGRANTSLASH-agent"
+    agent = tmp_path / "vagrant-home" / "boxes" / "lab-VAGRANTSLASH-agent"
     agent.mkdir(parents=True)
     (agent / "metadata_url").write_text("https://example.invalid/old.json")
-    runner = FakeRunner(_create_handler(_installed_boxes("stratum/agent", "debian/trixie64")))
+    runner = FakeRunner(_create_handler(_installed_boxes("lab/agent", "debian/trixie64")))
     lab = Lab(tmp_path, runner=runner, platform="darwin", tailnet=RecordingTailnet())
-    assert lab.create("admin-macbook") == 0
+    assert lab.create("admin") == 0
     assert not any(call["args"][:3] == ["vagrant", "box", "update"] for call in runner.calls)
 
 
@@ -1031,8 +1026,8 @@ def test_create_skips_box_update_when_the_box_is_not_installed(tmp_path):
     copy_tree(tmp_path)
     runner = FakeRunner(_create_handler(""))
     lab = Lab(tmp_path, runner=runner, platform="darwin", tailnet=RecordingTailnet())
-    assert lab.create("uat-macbook") == 0
-    assert any(_is_up(call, "uat-macbook") for call in runner.calls)
+    assert lab.create("uat") == 0
+    assert any(_is_up(call, "uat") for call in runner.calls)
     assert not any(call["args"][:3] == ["vagrant", "box", "update"] for call in runner.calls)
 
 
@@ -1042,7 +1037,7 @@ def _write_linked_box(path, backing):
     path.write_bytes(struct.pack(">4sIQI", b"QFI\xfb", 3, 20, len(name)) + name)
 
 
-def _linked_box(tmp_path, name="uat-macbook"):
+def _linked_box(tmp_path, name="uat"):
     return (
         tmp_path
         / "vm"
@@ -1071,12 +1066,12 @@ def test_start_refuses_a_missing_backing_file_before_up(tmp_path):
     runner = FakeRunner(handler)
     lab = Lab(tmp_path, runner=runner, platform="darwin")
     with pytest.raises(VmbootError, match=r"box\.img") as caught:
-        lab.start("uat-macbook")
-    assert "Run Create VM uat-macbook." in str(caught.value)
-    with pytest.raises(VmbootError, match="Run Create VM uat-macbook."):
-        lab.update("uat-macbook")
-    with pytest.raises(VmbootError, match="Run Create VM uat-macbook."):
-        lab.restart("uat-macbook")
+        lab.start("uat")
+    assert "Run Create VM uat." in str(caught.value)
+    with pytest.raises(VmbootError, match="Run Create VM uat."):
+        lab.update("uat")
+    with pytest.raises(VmbootError, match="Run Create VM uat."):
+        lab.restart("uat")
     assert image.is_file()
     assert not any(call["args"][:2] == ["vagrant", "up"] for call in runner.calls)
     assert not any(call["args"][:2] == ["vagrant", "destroy"] for call in runner.calls)
@@ -1095,7 +1090,7 @@ def test_start_boots_when_the_backing_file_is_present(tmp_path):
         )
     )
     lab = Lab(tmp_path, runner=runner, platform="darwin")
-    assert lab.start("uat-macbook") == 0
+    assert lab.start("uat") == 0
     assert any(call["args"][:2] == ["vagrant", "up"] for call in runner.calls)
 
 
@@ -1105,17 +1100,17 @@ def test_update_reclaims_the_hostname_and_syncs_that_server(tmp_path):
 
     def handler(args, _input, cwd):
         if args[:3] == ["vagrant", "status", "--machine-readable"]:
-            return _states(cwd, {"dev-macbook": "poweroff", "admin-macbook": "running"})
+            return _states(cwd, {"dev": "poweroff", "admin": "running"})
         return Result(0, "", "")
 
     runner = FakeRunner(handler)
     lab = Lab(tmp_path, runner=runner, platform="darwin", tailnet=tailnet)
-    assert lab.update("dev-macbook") == 0
-    assert tailnet.calls == [{"vm": "dev-macbook", "tailnet": TAILNET, "drop_connected": False}]
+    assert lab.update("dev") == 0
+    assert tailnet.calls == [{"vm": "dev", "tailnet": TAILNET, "drop_connected": False}]
     assert not [call for call in runner.calls if call["args"][:2] == ["vagrant", "destroy"]]
     sync = [call for call in runner.calls if "sync-stacks" in _argv(call)]
     assert len(sync) == 1
-    assert "--server stratum-dev-macbook" in _argv(sync[0])
+    assert "--server lab-dev" in _argv(sync[0])
 
 
 def _write_pat(tmp_path):
@@ -1134,7 +1129,7 @@ def _running(args, _input, _cwd):
 def test_update_copies_the_inventory_onto_admin(tmp_path):
     copy_tree(tmp_path)
     runner = FakeRunner(_running)
-    assert Lab(tmp_path, runner=runner, platform="darwin").update("admin-macbook") == 0
+    assert Lab(tmp_path, runner=runner, platform="darwin").update("admin") == 0
     installed = [
         call
         for call in runner.calls
@@ -1150,20 +1145,20 @@ def test_update_uploads_the_ghcr_token_for_a_ghcr_guest(tmp_path):
     copy_tree(tmp_path)
     pat = _write_pat(tmp_path)
     runner = FakeRunner(_running)
-    assert Lab(tmp_path, runner=runner, platform="darwin").update("registry-macbook") == 0
+    assert Lab(tmp_path, runner=runner, platform="darwin").update("registry") == 0
     uploads = [call for call in runner.calls if call["args"][:2] == ["vagrant", "upload"]]
     assert len(uploads) == 1
-    assert uploads[0]["args"][2:] == [str(pat), "/tmp/stratum-ghcr-token"]
+    assert uploads[0]["args"][2:] == [str(pat), "/tmp/lab-ghcr-token"]
     ssh = [call["args"][3] for call in runner.calls if call["args"][:3] == ["vagrant", "ssh", "-c"]]
     assert ssh[0].startswith("sudo install -m 600")
-    assert "/opt/stratum-ghcr-token" in ssh[0]
+    assert "/opt/lab-ghcr-token" in ssh[0]
 
 
 def test_update_does_not_upload_the_ghcr_token_to_admin(tmp_path):
     copy_tree(tmp_path)
     _write_pat(tmp_path)
     runner = FakeRunner(_running)
-    assert Lab(tmp_path, runner=runner, platform="darwin").update("admin-macbook") == 0
+    assert Lab(tmp_path, runner=runner, platform="darwin").update("admin") == 0
     assert not [call for call in runner.calls if call["args"][:2] == ["vagrant", "upload"]]
 
 
@@ -1173,11 +1168,11 @@ def test_update_skips_the_ghcr_token_for_a_registry_guest(tmp_path):
 
     def handler(args, _input, cwd):
         if args[:3] == ["vagrant", "status", "--machine-readable"]:
-            return _states(cwd, {"dev-macbook": "running", "admin-macbook": "running"})
+            return _states(cwd, {"dev": "running", "admin": "running"})
         return Result(0, "", "")
 
     runner = FakeRunner(handler)
-    assert Lab(tmp_path, runner=runner, platform="darwin").update("dev-macbook") == 0
+    assert Lab(tmp_path, runner=runner, platform="darwin").update("dev") == 0
     assert not [call for call in runner.calls if call["args"][:2] == ["vagrant", "upload"]]
 
 
@@ -1193,18 +1188,18 @@ def _switch_to_ghcr(root):
 
 def test_inventory_parses_image_source_and_image_ref(tmp_path):
     inventory = load_inventory(ROOT / "inventory.toml")
-    hello = next(item for item in inventory.images if item.name == "hello")
+    hello = next(item for item in inventory.images if item.name == "app")
     assert inventory.lab.image_source == "registry"
-    assert hello.ghcr == "ghcr.io/pyt3r/stratum-apps/hello"
-    assert inventory.lab.image_ref(hello) == (f"{REGISTRY_HOST}/stratum-platform/hello:latest")
+    assert hello.ghcr == "ghcr.io/example/app"
+    assert inventory.lab.image_ref(hello) == (f"{REGISTRY_HOST}/lab/app:latest")
     copy_tree(tmp_path)
     _switch_to_ghcr(tmp_path)
     ghcr = load_inventory(tmp_path / "vm" / "inventory.toml")
-    hello = next(item for item in ghcr.images if item.name == "hello")
+    hello = next(item for item in ghcr.images if item.name == "app")
     assert ghcr.lab.image_source == "ghcr"
-    assert ghcr.lab.image_ref(hello) == "ghcr.io/pyt3r/stratum-apps/hello:latest"
-    text = render_vm_env(ghcr, ghcr.vm("dev-macbook"))
-    assert "STRATUM_IMAGE_HELLO=ghcr.io/pyt3r/stratum-apps/hello:latest" in text
+    assert ghcr.lab.image_ref(hello) == "ghcr.io/example/app:latest"
+    text = render_vm_env(ghcr, ghcr.vm("dev"))
+    assert "STRATUM_IMAGE_APP=ghcr.io/example/app:latest" in text
 
 
 def test_update_uploads_the_ghcr_token_to_admin_and_dev_in_ghcr_mode(tmp_path):
@@ -1217,29 +1212,29 @@ def test_update_uploads_the_ghcr_token_to_admin_and_dev_in_ghcr_mode(tmp_path):
             return _states(
                 cwd,
                 {
-                    "admin-macbook": "running",
-                    "dev-macbook": "running",
-                    "registry-macbook": "running",
+                    "admin": "running",
+                    "dev": "running",
+                    "registry": "running",
                 },
             )
         return Result(0, "", "")
 
     runner = FakeRunner(handler)
     lab = Lab(tmp_path, runner=runner, platform="darwin")
-    assert lab.update("admin-macbook") == 0
+    assert lab.update("admin") == 0
     admin_uploads = [call for call in runner.calls if call["args"][:2] == ["vagrant", "upload"]]
-    assert admin_uploads and admin_uploads[0]["args"][2:] == [str(pat), "/tmp/stratum-ghcr-token"]
+    assert admin_uploads and admin_uploads[0]["args"][2:] == [str(pat), "/tmp/lab-ghcr-token"]
     runner.calls.clear()
-    assert lab.update("dev-macbook") == 0
+    assert lab.update("dev") == 0
     dev_uploads = [call for call in runner.calls if call["args"][:2] == ["vagrant", "upload"]]
-    assert dev_uploads and dev_uploads[0]["args"][2:] == [str(pat), "/tmp/stratum-ghcr-token"]
+    assert dev_uploads and dev_uploads[0]["args"][2:] == [str(pat), "/tmp/lab-ghcr-token"]
 
 
 def test_update_containers_does_not_prepare_the_image_on_the_host(tmp_path):
     copy_tree(tmp_path)
     runner = FakeRunner(_running)
     lab = Lab(tmp_path, runner=runner, platform="darwin")
-    assert lab.update_containers("registry-macbook") == 0
+    assert lab.update_containers("registry") == 0
     ssh = [call["args"][3] for call in runner.calls if call["args"][:3] == ["vagrant", "ssh", "-c"]]
     assert ssh == ["sudo vmboot guest update-containers"]
 
@@ -1262,7 +1257,7 @@ def test_create_uploads_the_token_before_bootstrap(tmp_path):
 
     runner = FakeRunner(handler)
     lab = Lab(tmp_path, runner=runner, platform="darwin", tailnet=RecordingTailnet())
-    assert lab.create("registry-macbook") == 0
+    assert lab.create("registry") == 0
     assert order.index("upload") < order.index("bootstrap")
     assert ("vagrant", "up", "--no-provision") in order
 
@@ -1272,7 +1267,7 @@ def test_registry_create_does_not_sync_stacks(tmp_path):
     tailnet = RecordingTailnet()
     runner = FakeRunner(lambda args, _input, _cwd: status("not_created"))
     lab = Lab(tmp_path, runner=runner, platform="darwin", tailnet=tailnet)
-    assert lab.create("registry-macbook") == 0
+    assert lab.create("registry") == 0
     assert [call["drop_connected"] for call in tailnet.calls] == [True, False]
     assert not [call for call in runner.calls if "sync-stacks" in _argv(call)]
 
@@ -1308,14 +1303,14 @@ def test_delete_snapshots_a_running_registry_before_destroy(tmp_path, capsys):
 
     def handler(args, _input, cwd):
         if args[:3] == ["vagrant", "status", "--machine-readable"]:
-            return _states(cwd, {"registry-macbook": "running"})
+            return _states(cwd, {"registry": "running"})
         if args[:2] == ["vagrant", "ssh-config"]:
             return Result(0, SSH_CONFIG, "")
         return Result(0, "", "")
 
     runner = FakeRunner(handler)
     lab = Lab(tmp_path, runner=runner, platform="darwin", tailnet=RecordingTailnet())
-    assert lab.delete("registry-macbook") == 0
+    assert lab.delete("registry") == 0
     assert _registry_calls(runner) == [
         "stop",
         "ssh-config",
@@ -1326,9 +1321,9 @@ def test_delete_snapshots_a_running_registry_before_destroy(tmp_path, capsys):
     ]
     copies = [call for call in runner.calls if call["args"][:1] == ["rsync"]]
     assert [call["args"][-2] for call in copies] == [
-        "default:/srv/stratum-boxes/",
-        "default:/srv/stratum-packages/",
-        "default:/srv/stratum-images/",
+        "default:/srv/lab-boxes/",
+        "default:/srv/lab-packages/",
+        "default:/srv/lab-images/",
     ]
     assert [Path(call["args"][-1]).name for call in copies] == ["boxes", "packages", "images"]
     assert all(call["stream"] is True for call in copies)
@@ -1343,14 +1338,14 @@ def test_delete_starts_a_stopped_registry_before_the_snapshot(tmp_path):
 
     def handler(args, _input, cwd):
         if args[:3] == ["vagrant", "status", "--machine-readable"]:
-            return _states(cwd, {"registry-macbook": "poweroff"})
+            return _states(cwd, {"registry": "poweroff"})
         if args[:2] == ["vagrant", "ssh-config"]:
             return Result(0, SSH_CONFIG, "")
         return Result(0, "", "")
 
     runner = FakeRunner(handler)
     lab = Lab(tmp_path, runner=runner, platform="darwin", tailnet=RecordingTailnet())
-    assert lab.delete("registry-macbook") == 0
+    assert lab.delete("registry") == 0
     kinds = _registry_calls(runner)
     assert kinds[0] == ("vagrant", "up", "--no-provision")
     assert kinds[1:] == ["stop", "ssh-config", "rsync", "rsync", "rsync", "destroy"]
@@ -1363,7 +1358,7 @@ def test_delete_keeps_a_snapshot_when_the_registry_was_never_created(tmp_path):
     marker.write_text("keep")
     runner = FakeRunner(lambda args, _input, _cwd: status("not_created"))
     lab = Lab(tmp_path, runner=runner, platform="darwin", tailnet=RecordingTailnet())
-    assert lab.delete("registry-macbook") == 0
+    assert lab.delete("registry") == 0
     assert marker.read_text() == "keep"
     assert _registry_calls(runner) == []
 
@@ -1376,7 +1371,7 @@ def test_snapshot_keeps_the_previous_copy_when_rsync_fails(tmp_path):
 
     def handler(args, _input, cwd):
         if args[:3] == ["vagrant", "status", "--machine-readable"]:
-            return _states(cwd, {"registry-macbook": "running"})
+            return _states(cwd, {"registry": "running"})
         if args[:2] == ["vagrant", "ssh-config"]:
             return Result(0, SSH_CONFIG, "")
         if args[:1] == ["rsync"]:
@@ -1386,7 +1381,7 @@ def test_snapshot_keeps_the_previous_copy_when_rsync_fails(tmp_path):
     runner = FakeRunner(handler)
     lab = Lab(tmp_path, runner=runner, platform="darwin", tailnet=RecordingTailnet())
     with pytest.raises(VmbootError, match="rsync failed"):
-        lab.delete("registry-macbook")
+        lab.delete("registry")
     assert marker.read_text() == "keep"
     assert not (tmp_path / "build" / "registry.tmp").exists()
     assert "destroy" not in _registry_calls(runner)
@@ -1398,12 +1393,12 @@ def test_delete_does_not_snapshot_a_guest(tmp_path, capsys):
 
     def handler(args, _input, cwd):
         if args[:3] == ["vagrant", "status", "--machine-readable"]:
-            return _states(cwd, {"uat-macbook": "poweroff"})
+            return _states(cwd, {"uat": "poweroff"})
         return Result(0, "", "")
 
     runner = FakeRunner(handler)
     lab = Lab(tmp_path, runner=runner, platform="darwin", tailnet=RecordingTailnet())
-    assert lab.delete("uat-macbook") == 0
+    assert lab.delete("uat") == 0
     assert _registry_calls(runner) == ["destroy"]
     assert "Saved the registry stores" not in capsys.readouterr().out
 
@@ -1424,7 +1419,7 @@ def test_registry_create_restores_a_snapshot_before_vmboot(tmp_path, capsys):
 
     runner = FakeRunner(handler)
     lab = Lab(tmp_path, runner=runner, platform="darwin", tailnet=RecordingTailnet())
-    assert lab.create("registry-macbook") == 0
+    assert lab.create("registry") == 0
     kinds = _registry_calls(runner)
     assert "bootstrap" in kinds
     assert "vmboot" in kinds
@@ -1434,12 +1429,12 @@ def test_registry_create_restores_a_snapshot_before_vmboot(tmp_path, capsys):
     assert kinds.index("rsync") < kinds.index("vmboot")
     copies = [call["args"][-1] for call in runner.calls if call["args"][:1] == ["rsync"]]
     assert copies == [
-        "default:/srv/stratum-boxes/",
-        "default:/srv/stratum-packages/",
-        "default:/srv/stratum-images/",
+        "default:/srv/lab-boxes/",
+        "default:/srv/lab-packages/",
+        "default:/srv/lab-images/",
     ]
     printed = capsys.readouterr().out
-    assert "Restored the registry stores for registry-macbook from build/registry." in printed
+    assert "Restored the registry stores for registry from build/registry." in printed
     assert "No registry snapshot" not in printed
 
 
@@ -1447,7 +1442,7 @@ def test_registry_create_starts_empty_without_a_snapshot(tmp_path, capsys):
     copy_tree(tmp_path)
     runner = FakeRunner(lambda args, _input, _cwd: status("not_created"))
     lab = Lab(tmp_path, runner=runner, platform="darwin", tailnet=RecordingTailnet())
-    assert lab.create("registry-macbook") == 0
+    assert lab.create("registry") == 0
     assert _registry_calls(runner) == [
         ("vagrant", "up", "--no-provision"),
         "bootstrap",
@@ -1465,12 +1460,12 @@ def test_create_does_not_restore_a_guest(tmp_path, capsys):
 
     def handler(args, _input, cwd):
         if args[:3] == ["vagrant", "status", "--machine-readable"]:
-            return _states(cwd, {"uat-macbook": "not_created", "admin-macbook": "running"})
+            return _states(cwd, {"uat": "not_created", "admin": "running"})
         return Result(0, "", "")
 
     runner = FakeRunner(handler)
     lab = Lab(tmp_path, runner=runner, platform="darwin", tailnet=RecordingTailnet())
-    assert lab.create("uat-macbook") == 0
+    assert lab.create("uat") == 0
     assert not [call for call in runner.calls if call["args"][:1] == ["rsync"]]
     assert "ssh-config" not in _registry_calls(runner)
     assert "Saved the registry stores" not in capsys.readouterr().out
@@ -1482,7 +1477,7 @@ def test_remote_create_syncs_stacks_on_this_machine(tmp_path):
 
     def handler(args, _input, _cwd):
         if args[0] == "tailscale":
-            return Result(0, "stratum-admin-macbook active\n", "")
+            return Result(0, "lab-admin active\n", "")
         if args[:3] == ["vagrant", "status", "--machine-readable"]:
             return status("running")
         return Result(0, "", "")
@@ -1490,13 +1485,13 @@ def test_remote_create_syncs_stacks_on_this_machine(tmp_path):
     runner = FakeRunner(handler)
     tailnet = RecordingTailnet()
     lab = Lab(tmp_path, runner=runner, platform="darwin", tailnet=tailnet)
-    assert lab.create("uat-desktop") == 0
+    assert lab.create("uat-linux") == 0
     assert tailnet.calls == []
     remote = [call for call in runner.calls if call["args"][0] == "ssh"]
-    assert "create uat-desktop" in remote[0]["args"][-1]
+    assert "create uat-linux" in remote[0]["args"][-1]
     sync = [call for call in runner.calls if "sync-stacks" in _argv(call)]
     assert len(sync) == 1
-    assert "--server stratum-uat-desktop" in _argv(sync[0])
+    assert "--server lab-uat-linux" in _argv(sync[0])
 
 
 def test_sync_stacks_falls_back_when_the_guest_has_no_server_flag(tmp_path):
@@ -1506,28 +1501,26 @@ def test_sync_stacks_falls_back_when_the_guest_has_no_server_flag(tmp_path):
         if args[:3] == ["vagrant", "status", "--machine-readable"]:
             return status("running")
         if args[:3] == ["vagrant", "ssh", "-c"] and "--server" in args[3]:
-            return Result(2, "", "unrecognized arguments: --server stratum-uat-macbook")
+            return Result(2, "", "unrecognized arguments: --server lab-uat")
         return Result(0, "", "")
 
     runner = FakeRunner(handler)
     lab = Lab(tmp_path, runner=runner, platform="darwin")
-    assert lab.sync_stacks(server="stratum-uat-macbook") == 0
+    assert lab.sync_stacks(server="lab-uat") == 0
     ssh = [call["args"][3] for call in runner.calls if call["args"][:3] == ["vagrant", "ssh", "-c"]]
     assert ssh == [
-        "sudo vmboot guest sync-stacks --server stratum-uat-macbook",
+        "sudo vmboot guest sync-stacks --server lab-uat",
         "sudo vmboot guest sync-stacks",
     ]
 
 
 def test_sync_stacks_parsers_accept_a_server():
     guest = _build_parser().parse_args(
-        ["guest", "sync-stacks", "--server", "stratum-uat-macbook", "--redeploy"]
+        ["guest", "sync-stacks", "--server", "lab-uat", "--redeploy"]
     )
-    host = _build_parser().parse_args(
-        ["host", "sync-stacks", "--server", "stratum-uat-macbook", "--redeploy"]
-    )
-    assert guest.server == "stratum-uat-macbook"
-    assert host.server == "stratum-uat-macbook"
+    host = _build_parser().parse_args(["host", "sync-stacks", "--server", "lab-uat", "--redeploy"])
+    assert guest.server == "lab-uat"
+    assert host.server == "lab-uat"
     assert guest.redeploy is True
     assert host.redeploy is True
     plain = _build_parser().parse_args(["host", "sync-stacks"])
@@ -1554,8 +1547,8 @@ def test_release_version_rejects_a_base_without_major_minor():
 
 
 def test_stage_parser_accepts_a_package_and_a_stamp():
-    staged = _build_parser().parse_args(["stage", "stratum-package", "--stamp", STAMP])
-    assert staged.package == "stratum-package"
+    staged = _build_parser().parse_args(["stage", "app-package", "--stamp", STAMP])
+    assert staged.package == "app-package"
     assert staged.stamp == STAMP
     bare = _build_parser().parse_args(["stage", "vmboot-package"])
     assert bare.stamp == ""
@@ -1563,9 +1556,9 @@ def test_stage_parser_accepts_a_package_and_a_stamp():
 
 def test_newest_dist_version_picks_the_highest_stamp():
     names = [
-        "stratum_package-0.1.20260101000000-py3-none-any.whl",
-        "stratum_package-0.1.20260101000000.tar.gz",
-        "stratum_package-0.2.20251201000000-py3-none-any.whl",
+        "app_package-0.1.20260101000000-py3-none-any.whl",
+        "app_package-0.1.20260101000000.tar.gz",
+        "app_package-0.2.20251201000000-py3-none-any.whl",
         "README.txt",
     ]
     assert newest_dist_version(names) == "0.2.20251201000000"
@@ -1573,13 +1566,13 @@ def test_newest_dist_version_picks_the_highest_stamp():
 
 
 def test_release_parsers_name_a_vm_and_publish_names_are_optional():
-    release = _build_parser().parse_args(["host", "release", "uat-macbook"])
-    refresh = _build_parser().parse_args(["host", "refresh", "uat-macbook"])
-    assert release.name == "uat-macbook"
-    assert refresh.name == "uat-macbook"
-    named = _build_parser().parse_args(["host", "publish", "image", "hello"])
+    release = _build_parser().parse_args(["host", "release", "uat"])
+    refresh = _build_parser().parse_args(["host", "refresh", "uat"])
+    assert release.name == "uat"
+    assert refresh.name == "uat"
+    named = _build_parser().parse_args(["host", "publish", "image", "app"])
     bare = _build_parser().parse_args(["host", "publish", "python"])
-    assert named.name == "hello"
+    assert named.name == "app"
     assert bare.name is None
     with pytest.raises(SystemExit):
         _build_parser().parse_args(["host", "republish"])
@@ -1623,13 +1616,13 @@ class FakeTailscale:
 
 
 def _secret(tmp_path, text):
-    path = tmp_path / "secrets" / "vms" / "uat-macbook"
+    path = tmp_path / "secrets" / "vms" / "uat"
     path.mkdir(parents=True)
     (path / "tailscale.env").write_text(text)
 
 
 def _uat_devices():
-    hostname = "stratum-uat-macbook"
+    hostname = "lab-uat"
     tailnet = TAILNET
     return [
         {
@@ -1652,8 +1645,8 @@ def _uat_devices():
         },
         {
             "id": "other",
-            "hostname": "stratum-dev-macbook",
-            "name": f"stratum-dev-macbook.{tailnet}.ts.net",
+            "hostname": "lab-dev",
+            "name": f"lab-dev.{tailnet}.ts.net",
             "connectedToControl": False,
         },
     ]
@@ -1674,19 +1667,19 @@ def test_cleanup_deletes_offline_matches_and_renames_a_suffix(tmp_path):
     copy_tree(tmp_path)
     _secret(tmp_path, "TS_CLIENTID=override-id\nTS_AUTHKEY=tskey-client-k123-secret\n")
     api = FakeTailscale(_uat_devices())
-    vm = load_inventory(tmp_path / "vm" / "inventory.toml").vm("uat-macbook")
+    vm = load_inventory(tmp_path / "vm" / "inventory.toml").vm("uat")
     Tailnet(opener=api).cleanup(tmp_path, vm, TAILNET)
     token = _tailnet_calls(api, suffix="/oauth/token")[0][1]
     fields = parse_qs(token)
     assert fields["client_id"] == ["override-id"]
     assert fields["scope"] == ["devices:core"]
-    assert fields["tags"] == ["tag:stratum-uat"]
+    assert fields["tags"] == ["tag:lab-uat"]
     deleted = [url.rsplit("/", 1)[-1] for url, _body in _tailnet_calls(api, method="DELETE")]
     assert deleted == ["offline", "numbered"]
     renames = _tailnet_calls(api, suffix="/name")
     assert len(renames) == 1
     assert renames[0][0].endswith("/device/suffix/name")
-    assert json.loads(renames[0][1]) == {"name": "stratum-uat-macbook"}
+    assert json.loads(renames[0][1]) == {"name": "lab-uat"}
     assert not any(url.endswith("/device/other") for _method, url, _body in api.calls)
 
 
@@ -1694,7 +1687,7 @@ def test_cleanup_drops_a_connected_node_before_create(tmp_path):
     copy_tree(tmp_path)
     _secret(tmp_path, "TS_AUTHKEY=tskey-client-k123-secret\n")
     api = FakeTailscale(_uat_devices())
-    vm = load_inventory(tmp_path / "vm" / "inventory.toml").vm("uat-macbook")
+    vm = load_inventory(tmp_path / "vm" / "inventory.toml").vm("uat")
     Tailnet(opener=api).cleanup(tmp_path, vm, TAILNET, drop_connected=True)
     deleted = [url.rsplit("/", 1)[-1] for url, _body in _tailnet_calls(api, method="DELETE")]
     assert deleted == ["offline", "numbered", "suffix"]
@@ -1706,7 +1699,7 @@ def test_cleanup_drops_a_connected_node_before_create(tmp_path):
 def test_cleanup_api_error_does_not_raise(tmp_path):
     copy_tree(tmp_path)
     _secret(tmp_path, "TS_AUTHKEY=tskey-client-k123-secret\n")
-    vm = load_inventory(tmp_path / "vm" / "inventory.toml").vm("uat-macbook")
+    vm = load_inventory(tmp_path / "vm" / "inventory.toml").vm("uat")
 
     def explode(_request):
         raise urllib.error.URLError("down")
@@ -1715,9 +1708,7 @@ def test_cleanup_api_error_does_not_raise(tmp_path):
 
 
 def _write_root(root, version="0.1.0"):
-    (root / "pyproject.toml").write_text(
-        f'[project]\nname = "stratum-platform"\nversion = "{version}"\n'
-    )
+    (root / "pyproject.toml").write_text(f'[project]\nname = "lab"\nversion = "{version}"\n')
 
 
 def _write_project(root, name, version):
@@ -1727,23 +1718,23 @@ def _write_project(root, name, version):
 
 
 def _lab_root(tmp_path):
-    root = tmp_path / "stratum-platform"
+    root = tmp_path / "lab"
     root.mkdir()
     copy_tree(root)
     return root
 
 
 def _apps_package(platform, name, version):
-    _write_project(platform.parent / "stratum-apps", name, version)
+    _write_project(platform.parent / "apps", name, version)
 
 
 def _apps_hello(platform):
-    (platform.parent / "stratum-apps" / "web" / "hello").mkdir(parents=True, exist_ok=True)
+    (platform.parent / "apps" / "web" / "app").mkdir(parents=True, exist_ok=True)
 
 
 def _projects(platform):
     _write_root(platform)
-    _apps_package(platform, "stratum-package", "0.1.6")
+    _apps_package(platform, "app-package", "0.1.6")
     _apps_hello(platform)
     _write_project(platform, "vmboot-package", "0.1.3")
 
@@ -1787,7 +1778,7 @@ def test_stale_box_versions_keeps_three_and_every_pin():
         "0.1.20260101000000",
     ]
     assert stale_box_versions(
-        "stratum/base",
+        "lab/base",
         versions,
         pinned=["0.1.20260101000000"],
     ) == ["0.1.20260102000000"]
@@ -1860,11 +1851,11 @@ def test_publish_python_stamps_a_staged_copy(tmp_path, capsys):
         call["args"][3] for call in runner.calls if call["args"][:2] == ["vagrant", "upload"]
     ]
     assert uploads == [
-        f"/srv/stratum-packages/vmboot-package/vmboot_package-{version}-py3-none-any.whl",
-        f"/srv/stratum-packages/vmboot-package/vmboot_package-{version}.tar.gz",
+        f"/srv/lab-packages/vmboot-package/vmboot_package-{version}-py3-none-any.whl",
+        f"/srv/lab-packages/vmboot-package/vmboot_package-{version}.tar.gz",
     ]
     oldest = f"0.1.{int(STAMP) - 10}"
-    remote = "/srv/stratum-packages/vmboot-package"
+    remote = "/srv/lab-packages/vmboot-package"
     wheel, sdist = _dist_names("vmboot_package", oldest)
     assert _ssh_commands(runner, "rm ") == [f"rm -f -- {remote}/{wheel} {remote}/{sdist}"]
     printed = capsys.readouterr().out
@@ -1912,7 +1903,7 @@ def test_publish_vmboot_installs_the_newest_published_wheel(tmp_path, capsys):
     def handler(args, _input, _cwd):
         if args[:3] == ["vagrant", "status", "--machine-readable"]:
             return status("running")
-        if args[:3] == ["vagrant", "ssh", "-c"] and "/srv/stratum-packages/" in args[3]:
+        if args[:3] == ["vagrant", "ssh", "-c"] and "/srv/lab-packages/" in args[3]:
             return Result(0, listing + "\n", "")
         return Result(0, "", "")
 
@@ -1922,8 +1913,8 @@ def test_publish_vmboot_installs_the_newest_published_wheel(tmp_path, capsys):
     build = next(call for call in runner.calls if call["args"][:2] == ["docker", "build"])
     assert build["args"][build["args"].index("--platform") + 1] == "linux/amd64"
     host = REGISTRY_HOST
-    tag = f"{host}/stratum-platform/vmboot:{version}"
-    latest = f"{host}/stratum-platform/vmboot:latest"
+    tag = f"{host}/lab/vmboot:{version}"
+    latest = f"{host}/lab/vmboot:latest"
     assert build["args"][build["args"].index("-t") + 1] == tag
     assert latest in build["args"]
     assert build["args"][-1] == str(tmp_path / "vmboot-package")
@@ -1943,15 +1934,15 @@ def test_publish_vmboot_installs_the_newest_published_wheel(tmp_path, capsys):
 
 def test_publish_hello_installs_the_newest_published_wheel(tmp_path, capsys):
     root = _lab_root(tmp_path)
-    _apps_package(root, "stratum-package", "0.1.6")
+    _apps_package(root, "app-package", "0.1.6")
     _apps_hello(root)
     version = f"0.1.{STAMP}"
     wheel = "0.1.20260101000000"
     listing = "\n".join(
         [
-            f"stratum_package-{wheel}-py3-none-any.whl",
-            f"stratum_package-{wheel}.tar.gz",
-            "stratum_package-0.1.20251201000000-py3-none-any.whl",
+            f"app_package-{wheel}-py3-none-any.whl",
+            f"app_package-{wheel}.tar.gz",
+            "app_package-0.1.20251201000000-py3-none-any.whl",
             "README.txt",
         ]
     )
@@ -1959,32 +1950,32 @@ def test_publish_hello_installs_the_newest_published_wheel(tmp_path, capsys):
     def handler(args, _input, _cwd):
         if args[:3] == ["vagrant", "status", "--machine-readable"]:
             return status("running")
-        if args[:3] == ["vagrant", "ssh", "-c"] and "/srv/stratum-packages/" in args[3]:
+        if args[:3] == ["vagrant", "ssh", "-c"] and "/srv/lab-packages/" in args[3]:
             return Result(0, listing + "\n", "")
         return Result(0, "", "")
 
     runner = FakeRunner(handler)
     lab = Lab(root, runner=runner, platform="darwin")
-    assert Publisher(lab).image("hello", STAMP) == 0
+    assert Publisher(lab).image("app", STAMP) == 0
     build = next(call for call in runner.calls if call["args"][:2] == ["docker", "build"])
-    hello = tmp_path / "stratum-apps" / "web" / "hello"
+    hello = tmp_path / "apps" / "web" / "app"
     assert build["args"][-1] == str(hello.resolve())
     assert f"PACKAGE_VERSION={wheel}" in build["args"]
     assert f"IMAGE_VERSION={version}" in build["args"]
     assert f"PACKAGE_VERSION={version}" not in build["args"]
     assert f"AZURE_INDEX_URL={lab.inventory.lab.pypi_url}" in build["args"]
-    assert f"Using stratum-package {wheel}." in capsys.readouterr().out
+    assert f"Using app-package {wheel}." in capsys.readouterr().out
     host = REGISTRY_HOST
     pushes = [call["args"][2] for call in runner.calls if call["args"][:2] == ["docker", "push"]]
     assert pushes == [
-        f"{host}/stratum-platform/hello:{version}",
-        f"{host}/stratum-platform/hello:latest",
+        f"{host}/lab/app:{version}",
+        f"{host}/lab/app:latest",
     ]
 
 
 def test_publish_hello_refuses_when_the_wheel_is_missing(tmp_path):
     root = _lab_root(tmp_path)
-    _apps_package(root, "stratum-package", "0.1.6")
+    _apps_package(root, "app-package", "0.1.6")
     _apps_hello(root)
 
     def handler(args, _input, _cwd):
@@ -1996,8 +1987,8 @@ def test_publish_hello_refuses_when_the_wheel_is_missing(tmp_path):
 
     runner = FakeRunner(handler)
     lab = Lab(root, runner=runner, platform="darwin")
-    with pytest.raises(VmbootError, match="publish python stratum-package"):
-        Publisher(lab).image("hello", STAMP)
+    with pytest.raises(VmbootError, match="publish python app-package"):
+        Publisher(lab).image("app", STAMP)
     assert not [call for call in runner.calls if call["args"][:2] == ["docker", "build"]]
 
 
@@ -2005,16 +1996,16 @@ def test_publish_hello_asks_for_the_stratum_apps_clone(tmp_path):
     copy_tree(tmp_path)
     runner = FakeRunner(lambda *_args: Result(0, "", ""))
     lab = Lab(tmp_path, runner=runner, platform="darwin")
-    with pytest.raises(VmbootError, match="Clone stratum-apps next to stratum-platform"):
-        Publisher(lab).image("hello", STAMP)
+    with pytest.raises(VmbootError, match="Clone apps next to"):
+        Publisher(lab).image("app", STAMP)
 
 
 def test_publish_python_asks_for_the_stratum_apps_clone(tmp_path):
     copy_tree(tmp_path)
     runner = FakeRunner(lambda *_args: Result(0, "", ""))
     lab = Lab(tmp_path, runner=runner, platform="darwin")
-    with pytest.raises(VmbootError, match="Clone stratum-apps next to stratum-platform"):
-        Publisher(lab).python("stratum-package", STAMP)
+    with pytest.raises(VmbootError, match="Clone apps next to"):
+        Publisher(lab).python("app-package", STAMP)
 
 
 def _image_handler(listing):
@@ -2023,7 +2014,7 @@ def _image_handler(listing):
     def handler(args, _input, _cwd):
         if args[:3] == ["vagrant", "status", "--machine-readable"]:
             return status("running")
-        if args[:3] == ["vagrant", "ssh", "-c"] and "/srv/stratum-packages/" in args[3]:
+        if args[:3] == ["vagrant", "ssh", "-c"] and "/srv/lab-packages/" in args[3]:
             return Result(0, wheel, "")
         if args[:3] == ["vagrant", "ssh", "-c"] and args[3].startswith("ls -1 "):
             return Result(0, listing, "")
@@ -2061,9 +2052,9 @@ def test_publish_image_prunes_old_tags_then_restarts(tmp_path, capsys):
     assert "/vmboot/_manifests/tags/0.1.00000000000002" in command
     assert "/tags/latest" not in command
     assert "/tags/dev" not in command
-    assert "stratum-vps-images-1" in _ssh_text(calls[collected])
+    assert "lab-images-1" in _ssh_text(calls[collected])
     assert "--delete-untagged" in _ssh_text(calls[collected])
-    assert _ssh_text(calls[restarted]) == "sudo docker restart stratum-vps-images-1"
+    assert _ssh_text(calls[restarted]) == "sudo docker restart lab-images-1"
     assert "http://127.0.0.1:5000/v2/" in _ssh_text(calls[answered])
     assert "Pruned vmboot: removed 2 old tags." in capsys.readouterr().out
 
@@ -2084,7 +2075,7 @@ def test_dependents_follow_the_image_package(tmp_path):
     copy_tree(tmp_path)
     lab = Lab(tmp_path, runner=FakeRunner(lambda *_args: Result(0, "", "")), platform="darwin")
     publisher = Publisher(lab)
-    assert [item.name for item in publisher.dependents("stratum-package")] == ["hello"]
+    assert [item.name for item in publisher.dependents("app-package")] == ["app"]
     assert [item.name for item in publisher.dependents("vmboot-package")] == ["vmboot"]
 
 
@@ -2113,7 +2104,7 @@ def _pipeline_handler(catalogs, *, states, boxes=""):
             booted.add(name)
         if args[:3] == ["vagrant", "ssh", "-c"] and "docker ps -a" in args[3]:
             lines = [
-                f"stratum-vps-{service}-1\tUp"
+                f"lab-{service}-1\tUp"
                 for service in ("tailscale", "routes", "boxes", "pypi", "images", "catalog")
             ]
             return Result(0, "\n".join(lines) + "\n", "")
@@ -2130,7 +2121,7 @@ def _pipeline_handler(catalogs, *, states, boxes=""):
         if (
             args[:3] == ["vagrant", "ssh", "-c"]
             and args[3].startswith("ls -1 ")
-            and "/srv/stratum-packages/" in args[3]
+            and "/srv/lab-packages/" in args[3]
         ):
             dist = f"pkg-0.1.{STAMP}"
             return Result(0, f"{dist}-py3-none-any.whl\n{dist}.tar.gz\n", "")
@@ -2171,12 +2162,12 @@ def test_release_orders_start_publish_box_and_create(tmp_path, monkeypatch):
     root = _lab_root(tmp_path)
     _projects(root)
     vagrant_home = tmp_path / "vagrant-home"
-    box_dir = vagrant_home / "boxes" / "stratum-VAGRANTSLASH-agent"
+    box_dir = vagrant_home / "boxes" / "lab-VAGRANTSLASH-agent"
     box_dir.mkdir(parents=True)
-    (box_dir / "metadata_url").write_text(f"{REGISTRY_URL}/stratum/agent/catalog.json")
+    (box_dir / "metadata_url").write_text(f"{REGISTRY_URL}/lab/agent/catalog.json")
     monkeypatch.setenv("VAGRANT_HOME", str(vagrant_home))
-    states = {"admin-macbook": "poweroff", "registry-macbook": "poweroff"}
-    installed = "stratum/agent (libvirt, 2026.1128.1)\n"
+    states = {"admin": "poweroff", "registry": "poweroff"}
+    installed = "lab/agent (libvirt, 2026.1128.1)\n"
     runner = FakeRunner(_pipeline_handler({}, states=states, boxes=installed))
     lab = Lab(
         root,
@@ -2185,19 +2176,19 @@ def test_release_orders_start_publish_box_and_create(tmp_path, monkeypatch):
         tailnet=RecordingTailnet(),
         http=lambda _url: 200,
     )
-    assert Pipeline(lab, stamp=STAMP).release("uat-macbook") == 0
+    assert Pipeline(lab, stamp=STAMP).release("uat") == 0
     calls = runner.calls
-    admin = _call_at(calls, lambda call: _is_up(call, "admin-macbook"))
-    registry = _call_at(calls, lambda call: _is_up(call, "registry-macbook"))
-    stratum = _call_at(calls, lambda call: _is_build(call, "stratum-package"))
+    admin = _call_at(calls, lambda call: _is_up(call, "admin"))
+    registry = _call_at(calls, lambda call: _is_up(call, "registry"))
+    stratum = _call_at(calls, lambda call: _is_build(call, "app-package"))
     vmboot = _call_at(calls, lambda call: _is_build(call, "vmboot-package"))
     vmboot_image = _call_at(calls, lambda call: _image_context(call, "vmboot-package"))
-    hello = _call_at(calls, lambda call: _image_context(call, "web/hello"))
+    hello = _call_at(calls, lambda call: _image_context(call, "web/app"))
     mirror = _call_at(calls, lambda call: call["args"][:3] == ["vagrant", "box", "repackage"])
     base = _call_at(calls, lambda call: _layer(call, "base"))
     packaged = _call_at(calls, lambda call: _layer(call, "vm"))
     update = _call_at(calls, lambda call: call["args"][:3] == ["vagrant", "box", "update"])
-    create = _call_at(calls, lambda call: _is_up(call, "uat-macbook"))
+    create = _call_at(calls, lambda call: _is_up(call, "uat"))
     assert admin < registry < stratum < vmboot < vmboot_image < hello
     assert hello < mirror < base < packaged < update < create
     assert calls[update]["args"] == [
@@ -2205,12 +2196,12 @@ def test_release_orders_start_publish_box_and_create(tmp_path, monkeypatch):
         "box",
         "update",
         "--box",
-        "stratum/agent",
+        "lab/agent",
         "--provider",
         "libvirt",
     ]
-    assert Path(calls[update]["cwd"]) == root / "vm" / "machines" / "uat-macbook"
-    catalog = f"{REGISTRY_URL}/boxes/stratum/agent/catalog.json"
+    assert Path(calls[update]["cwd"]) == root / "vm" / "machines" / "uat"
+    catalog = f"{REGISTRY_URL}/boxes/lab/agent/catalog.json"
     assert (box_dir / "metadata_url").read_text() == catalog
     version = f"0.1.{STAMP}"
     outputs = [
@@ -2218,8 +2209,8 @@ def test_release_orders_start_publish_box_and_create(tmp_path, monkeypatch):
         for call in calls
         if call["args"][:2] == ["vagrant", "package"]
     ]
-    assert str(root / "build" / "boxes" / f"stratum-base-{version}.box") in outputs
-    assert str(root / "build" / "boxes" / f"stratum-agent-{version}.box") in outputs
+    assert str(root / "build" / "boxes" / f"lab-base-{version}.box") in outputs
+    assert str(root / "build" / "boxes" / f"lab-agent-{version}.box") in outputs
     vmboot_args = calls[vmboot_image]["args"]
     assert calls[vmboot_image]["args"][-1] == str(root / "vmboot-package")
     assert f"PACKAGE_VERSION={version}" in vmboot_args
@@ -2233,16 +2224,16 @@ def test_release_skips_base_boxes_that_are_already_published(tmp_path):
     root = _lab_root(tmp_path)
     _projects(root)
     catalogs = {
-        "/srv/stratum-boxes/debian/trixie64/catalog.json": json.dumps(
+        "/srv/lab-boxes/debian/trixie64/catalog.json": json.dumps(
             {"name": "debian/trixie64", "versions": [{"version": "13.20260519.1"}]}
         ),
-        "/srv/stratum-boxes/stratum/base/catalog.json": json.dumps(
-            {"name": "stratum/base", "versions": [{"version": "0.1.20260101000000"}]}
+        "/srv/lab-boxes/lab/base/catalog.json": json.dumps(
+            {"name": "lab/base", "versions": [{"version": "0.1.20260101000000"}]}
         ),
     }
     states = {
-        "admin-macbook": "running",
-        "registry-macbook": "running",
+        "admin": "running",
+        "registry": "running",
     }
     runner = FakeRunner(_pipeline_handler(catalogs, states=states))
     lab = Lab(
@@ -2252,14 +2243,14 @@ def test_release_skips_base_boxes_that_are_already_published(tmp_path):
         tailnet=RecordingTailnet(),
         http=lambda _url: 200,
     )
-    assert Pipeline(lab, stamp=STAMP).release("uat-macbook") == 0
+    assert Pipeline(lab, stamp=STAMP).release("uat") == 0
     calls = runner.calls
     assert not any(call["args"][:3] == ["vagrant", "box", "repackage"] for call in calls)
     assert not any(_layer(call, "base") for call in calls)
-    stratum = _call_at(calls, lambda call: _is_build(call, "stratum-package"))
-    hello = _call_at(calls, lambda call: _image_context(call, "web/hello"))
+    stratum = _call_at(calls, lambda call: _is_build(call, "app-package"))
+    hello = _call_at(calls, lambda call: _image_context(call, "web/app"))
     packaged = _call_at(calls, lambda call: _layer(call, "vm"))
-    create = _call_at(calls, lambda call: _is_up(call, "uat-macbook"))
+    create = _call_at(calls, lambda call: _is_up(call, "uat"))
     assert stratum < hello < packaged < create
     assert not any(call["args"][:3] == ["vagrant", "box", "update"] for call in calls)
 
@@ -2268,9 +2259,9 @@ def test_refresh_orders_start_publish_and_redeploy(tmp_path):
     root = _lab_root(tmp_path)
     _projects(root)
     states = {
-        "admin-macbook": "poweroff",
-        "registry-macbook": "poweroff",
-        "uat-macbook": "running",
+        "admin": "poweroff",
+        "registry": "poweroff",
+        "uat": "running",
     }
     runner = FakeRunner(_pipeline_handler({}, states=states))
     lab = Lab(
@@ -2280,12 +2271,12 @@ def test_refresh_orders_start_publish_and_redeploy(tmp_path):
         tailnet=RecordingTailnet(),
         http=lambda _url: 200,
     )
-    assert Pipeline(lab, stamp=STAMP).refresh("uat-macbook") == 0
+    assert Pipeline(lab, stamp=STAMP).refresh("uat") == 0
     calls = runner.calls
-    admin = _call_at(calls, lambda call: _is_up(call, "admin-macbook"))
-    registry = _call_at(calls, lambda call: _is_up(call, "registry-macbook"))
-    wheel = _call_at(calls, lambda call: _is_build(call, "stratum-package"))
-    hello = _call_at(calls, lambda call: _image_context(call, "web/hello"))
+    admin = _call_at(calls, lambda call: _is_up(call, "admin"))
+    registry = _call_at(calls, lambda call: _is_up(call, "registry"))
+    wheel = _call_at(calls, lambda call: _is_build(call, "app-package"))
+    hello = _call_at(calls, lambda call: _image_context(call, "web/app"))
     redeploy = _call_at(
         calls,
         lambda call: (
@@ -2296,7 +2287,7 @@ def test_refresh_orders_start_publish_and_redeploy(tmp_path):
     assert not any(_is_build(call, "vmboot-package") for call in calls)
     assert not any(_is_up(call, "builder") for call in calls)
     assert calls[redeploy]["args"][3] == (
-        "sudo vmboot guest sync-stacks --server stratum-uat-macbook --redeploy"
+        "sudo vmboot guest sync-stacks --server lab-uat --redeploy"
     )
 
 
@@ -2305,22 +2296,22 @@ def test_release_and_refresh_skip_publish_in_ghcr_mode(tmp_path, monkeypatch):
     _projects(root)
     _switch_to_ghcr(root)
     vagrant_home = tmp_path / "vagrant-home"
-    box_dir = vagrant_home / "boxes" / "stratum-VAGRANTSLASH-agent"
+    box_dir = vagrant_home / "boxes" / "lab-VAGRANTSLASH-agent"
     box_dir.mkdir(parents=True)
-    (box_dir / "metadata_url").write_text(f"{REGISTRY_URL}/stratum/agent/catalog.json")
+    (box_dir / "metadata_url").write_text(f"{REGISTRY_URL}/lab/agent/catalog.json")
     monkeypatch.setenv("VAGRANT_HOME", str(vagrant_home))
     catalogs = {
-        "/srv/stratum-boxes/debian/trixie64/catalog.json": json.dumps(
+        "/srv/lab-boxes/debian/trixie64/catalog.json": json.dumps(
             {"name": "debian/trixie64", "versions": [{"version": "13.20260519.1"}]}
         ),
-        "/srv/stratum-boxes/stratum/base/catalog.json": json.dumps(
-            {"name": "stratum/base", "versions": [{"version": "0.1.20260101000000"}]}
+        "/srv/lab-boxes/lab/base/catalog.json": json.dumps(
+            {"name": "lab/base", "versions": [{"version": "0.1.20260101000000"}]}
         ),
     }
     states = {
-        "admin-macbook": "running",
-        "registry-macbook": "running",
-        "uat-macbook": "running",
+        "admin": "running",
+        "registry": "running",
+        "uat": "running",
     }
     runner = FakeRunner(_pipeline_handler(catalogs, states=states))
     lab = Lab(
@@ -2330,15 +2321,15 @@ def test_release_and_refresh_skip_publish_in_ghcr_mode(tmp_path, monkeypatch):
         tailnet=RecordingTailnet(),
         http=lambda _url: 200,
     )
-    assert Pipeline(lab, stamp=STAMP).release("uat-macbook") == 0
+    assert Pipeline(lab, stamp=STAMP).release("uat") == 0
     calls = runner.calls
     assert not any(call["args"][:2] == ["uv", "build"] for call in calls)
     assert not any(call["args"][:2] == ["docker", "build"] for call in calls)
     packaged = _call_at(calls, lambda call: _layer(call, "vm"))
-    create = _call_at(calls, lambda call: _is_up(call, "uat-macbook"))
+    create = _call_at(calls, lambda call: _is_up(call, "uat"))
     assert packaged < create
     runner.calls.clear()
-    assert Pipeline(lab, stamp=STAMP).refresh("uat-macbook") == 0
+    assert Pipeline(lab, stamp=STAMP).refresh("uat") == 0
     assert not any(call["args"][:2] == ["uv", "build"] for call in runner.calls)
     assert not any(call["args"][:2] == ["docker", "build"] for call in runner.calls)
     redeploy = [
@@ -2351,18 +2342,18 @@ def test_release_and_refresh_skip_publish_in_ghcr_mode(tmp_path, monkeypatch):
 
 def test_refresh_refuses_a_missing_vm(tmp_path):
     copy_tree(tmp_path)
-    states = {"admin-macbook": "running", "registry-macbook": "running"}
+    states = {"admin": "running", "registry": "running"}
     runner = FakeRunner(_pipeline_handler({}, states=states))
     lab = Lab(tmp_path, runner=runner, platform="darwin", http=lambda _url: 200)
     with pytest.raises(VmbootError, match="does not exist"):
-        Pipeline(lab, stamp=STAMP).refresh("uat-macbook")
+        Pipeline(lab, stamp=STAMP).refresh("uat")
     assert not any(call["args"][:2] == ["uv", "build"] for call in runner.calls)
 
 
 def _registry_lines(*, exited=False, missing=()):
     lines = []
     for service in ("tailscale", "routes", "boxes", "pypi", "images", "catalog"):
-        name = f"stratum-vps-{service}-1"
+        name = f"lab-{service}-1"
         if name in missing:
             continue
         state = "Exited (0) 1 minute ago" if exited else "Up 3 seconds"
@@ -2392,9 +2383,9 @@ def test_registry_start_starts_exited_containers_then_waits(tmp_path):
     slept = []
     runner = FakeRunner(handler)
     lab = Lab(tmp_path, runner=runner, platform="darwin", sleep=slept.append, http=http)
-    assert lab.start("registry-macbook") == 0
-    assert started and "stratum-vps-boxes-1" in started[0]
-    assert "stratum-vps-images-1" in started[0]
+    assert lab.start("registry") == 0
+    assert started and "lab-boxes-1" in started[0]
+    assert "lab-images-1" in started[0]
     assert slept == [2]
     assert not any(call["args"][:2] == ["vagrant", "up"] for call in runner.calls)
 
@@ -2406,12 +2397,12 @@ def test_registry_start_fails_when_a_container_is_missing(tmp_path):
         if args[:3] == ["vagrant", "status", "--machine-readable"]:
             return status("running")
         if args[:3] == ["vagrant", "ssh", "-c"] and "docker ps -a" in args[3]:
-            return Result(0, _registry_lines(missing={"stratum-vps-pypi-1"}), "")
+            return Result(0, _registry_lines(missing={"lab-pypi-1"}), "")
         return Result(0, "", "")
 
     lab = Lab(tmp_path, runner=FakeRunner(handler), platform="darwin", http=lambda _url: 200)
-    with pytest.raises(VmbootError, match="Run vmboot-update-and-wait-registry-macbook"):
-        lab.start("registry-macbook")
+    with pytest.raises(VmbootError, match="Run vmboot-update-and-wait-registry"):
+        lab.start("registry")
 
 
 def test_box_status_prints_this_hosts_vms(tmp_path, capsys):
@@ -2420,7 +2411,7 @@ def test_box_status_prints_this_hosts_vms(tmp_path, capsys):
         tmp_path
         / "vm"
         / "machines"
-        / "uat-macbook"
+        / "uat"
         / ".vagrant"
         / "machines"
         / "default"
@@ -2428,13 +2419,11 @@ def test_box_status_prints_this_hosts_vms(tmp_path, capsys):
         / "box_meta"
     )
     meta.parent.mkdir(parents=True)
-    meta.write_text(
-        '{"name":"stratum/agent","version":"0.1.20261129214510","provider":"libvirt"}\n'
-    )
+    meta.write_text('{"name":"lab/agent","version":"0.1.20261129214510","provider":"libvirt"}\n')
 
     def handler(args, _input, cwd):
         if args[:3] == ["vagrant", "status", "--machine-readable"]:
-            state = "poweroff" if Path(cwd).name == "dev-macbook" else "running"
+            state = "poweroff" if Path(cwd).name == "dev" else "running"
             return status(state)
         return Result(0, "", "")
 
@@ -2442,12 +2431,12 @@ def test_box_status_prints_this_hosts_vms(tmp_path, capsys):
     assert lab.box_status() == 0
     payload = json.loads(capsys.readouterr().out)
     by_name = {row["name"]: row for row in payload["vms"]}
-    assert "uat-desktop" not in by_name
-    assert by_name["uat-macbook"]["box"] == "stratum/agent"
-    assert by_name["uat-macbook"]["version"] == "0.1.20261129214510"
-    assert by_name["uat-macbook"]["state"] == "running"
-    assert by_name["dev-macbook"]["state"] == "poweroff"
-    assert by_name["dev-macbook"]["version"] == ""
+    assert "uat-linux" not in by_name
+    assert by_name["uat"]["box"] == "lab/agent"
+    assert by_name["uat"]["version"] == "0.1.20261129214510"
+    assert by_name["uat"]["state"] == "running"
+    assert by_name["dev"]["state"] == "poweroff"
+    assert by_name["dev"]["version"] == ""
 
 
 def test_host_artifacts_starts_the_registry_then_asks_admin(tmp_path, capsys):
@@ -2464,15 +2453,15 @@ def test_host_artifacts_starts_the_registry_then_asks_admin(tmp_path, capsys):
 
     runner = FakeRunner(handler)
     lab = Lab(tmp_path, runner=runner, platform="darwin", http=lambda _url: 200)
-    assert lab.artifacts("uat-macbook") == 0
+    assert lab.artifacts("uat") == 0
     ssh = [call["args"][3] for call in runner.calls if call["args"][:3] == ["vagrant", "ssh", "-c"]]
-    assert "sudo vmboot guest artifacts --vm uat-macbook" in ssh
+    assert "sudo vmboot guest artifacts --vm uat" in ssh
     assert "VM  KIND" in capsys.readouterr().out
 
 
 def test_cleanup_without_a_client_secret_does_not_call_the_api(tmp_path):
     copy_tree(tmp_path)
     called = []
-    vm = load_inventory(tmp_path / "vm" / "inventory.toml").vm("uat-macbook")
+    vm = load_inventory(tmp_path / "vm" / "inventory.toml").vm("uat")
     Tailnet(opener=lambda request: called.append(request)).cleanup(tmp_path, vm, TAILNET)
     assert called == []

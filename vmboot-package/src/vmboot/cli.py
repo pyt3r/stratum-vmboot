@@ -20,6 +20,7 @@ from vmboot.host.hook import install_tools, session_start
 from vmboot.host.ops import Lab
 from vmboot.host.pipeline import Pipeline
 from vmboot.host.publish import Publisher, stage_package, utc_stamp
+from vmboot.host.tailnet_client import provision_client
 from vmboot.host.tasks import write_tasks
 from vmboot.inventory import find_root, load_inventory
 from vmboot.profile import init_lab, render_lab
@@ -91,6 +92,17 @@ def _build_parser():
     host_commands.add_parser("install-tools")
     host_commands.add_parser("render")
     host_commands.add_parser("init")
+    tailscale = host_commands.add_parser("tailscale-client")
+    tailscale.add_argument("name")
+    tailscale.add_argument("--tag")
+    tailscale.add_argument("--provision-tag", default="")
+    tailscale.add_argument("--scopes", default="")
+    tailscale.add_argument("--like")
+    tailscale.add_argument("--description")
+    tailscale.add_argument("--provision-env")
+    tailscale.add_argument("--out")
+    tailscale.add_argument("--force", action="store_true")
+    tailscale.add_argument("--dry-run", action="store_true")
     for name in ("release", "refresh"):
         sub = host_commands.add_parser(name)
         sub.add_argument("name")
@@ -218,6 +230,20 @@ def _dispatch(args):
         return install_tools(lab.runner)
     if command == "render":
         return render_lab(lab.root, lab.inventory)
+    if command == "tailscale-client":
+        return provision_client(
+            args.name,
+            tag=args.tag or "",
+            provision_tag=args.provision_tag,
+            scopes=args.scopes,
+            like=args.like or "",
+            description=args.description or "",
+            provision_env=args.provision_env,
+            out=args.out,
+            force=args.force,
+            dry_run=args.dry_run,
+            root=lab.root,
+        )
     if command == "sync-stacks":
         return lab.sync_stacks(server=args.server, redeploy=args.redeploy)
     if command == "release":

@@ -158,7 +158,7 @@ def _box_rows(inventory, registry, vm, guest):
     if not current and not current_box:
         return []
     floating = (
-        expected.startswith("stratum/") and not vm.box_version and expected != inventory.lab.box
+        inventory.lab.owns_box(expected) and not vm.box_version and expected != inventory.lab.box
     )
     pinned = vm.box_version or (inventory.lab.box_version if expected == inventory.lab.box else "")
     catalogs = (registry.get("boxes") or {}).get(expected) or []
@@ -280,15 +280,22 @@ def _refresh_rows(inventory, registry, vm_name):
         return []
     if vm_name not in release_names(inventory):
         return []
-    return [
-        _wheel_row(
-            registry,
-            vm_name,
-            "hello",
-            "stratum-package",
-            _wait_procedure(inventory, "refresh", vm_name),
+    rows = []
+    seen = set()
+    for image in inventory.refresh_images():
+        if image.package in seen:
+            continue
+        seen.add(image.package)
+        rows.append(
+            _wheel_row(
+                registry,
+                vm_name,
+                image.name,
+                image.package,
+                _wait_procedure(inventory, "refresh", vm_name),
+            )
         )
-    ]
+    return rows
 
 
 def _publish_rows(inventory, registry):
@@ -366,19 +373,20 @@ def _load_registry(inventory, fetch):
         wheels[package.name] = list(stamped_versions(_stamped_in(body))) if status == 200 else []
     images = {}
     for image in inventory.images:
-        images[image.name] = _load_image(fetch, image.name, image.package)
+        images[image.name] = _load_image(fetch, inventory, image.name, image.package)
     return {"boxes": boxes, "wheels": wheels, "images": images}
 
 
-def _load_image(fetch, name, package):
-    status, _headers, body = fetch(f"/v2/stratum-platform/{name}/tags/list")
+def _load_image(fetch, inventory, name, package):
+    repo = inventory.lab.image_repo(name)
+    status, _headers, body = fetch(f"/v2/{repo}/tags/list")
     tags = _tag_list(body) if status == 200 else []
     digests = {}
     labels = {}
     for tag in tags:
         if tag != "latest" and not STAMPED_TAG.fullmatch(tag):
             continue
-        found, tag_labels = _manifest(fetch, name, tag)
+        found, tag_labels = _manifest(fetch, inventory, name, tag)
         if tag == "latest":
             labels = tag_labels
         version = tag if STAMPED_TAG.fullmatch(tag) else ""
@@ -404,9 +412,10 @@ def _load_image(fetch, name, package):
     }
 
 
-def _manifest(fetch, name, tag):
+def _manifest(fetch, inventory, name, tag):
+    repo = inventory.lab.image_repo(name)
     status, headers, body = fetch(
-        f"/v2/stratum-platform/{name}/manifests/{tag}",
+        f"/v2/{repo}/manifests/{tag}",
         {"Accept": _MANIFEST_ACCEPT},
     )
     if status != 200:
@@ -419,7 +428,7 @@ def _manifest(fetch, name, tag):
     config, child = _manifest_target(payload)
     if child:
         status, headers, body = fetch(
-            f"/v2/stratum-platform/{name}/manifests/{child}",
+            f"/v2/{repo}/manifests/{child}",
             {"Accept": _MANIFEST_ACCEPT},
         )
         if status != 200:
@@ -429,13 +438,14 @@ def _manifest(fetch, name, tag):
         if child_digest and child_digest not in digests:
             digests.append(child_digest)
         config, _nested = _manifest_target(payload)
-    return digests, _blob_labels(fetch, name, config)
+    return digests, _blob_labels(fetch, inventory, name, config)
 
 
-def _blob_labels(fetch, name, digest):
+def _blob_labels(fetch, inventory, name, digest):
     if not digest:
         return {}
-    status, _headers, body = fetch(f"/v2/stratum-platform/{name}/blobs/{digest}")
+    repo = inventory.lab.image_repo(name)
+    status, _headers, body = fetch(f"/v2/{repo}/blobs/{digest}")
     if status != 200:
         return {}
     payload = _json_object(body) or {}
@@ -722,7 +732,7 @@ def _vm_state(raw):
 def _image_name(reference, inventory):
     key = _ref_key(reference)
     for image in inventory.images:
-        markers = [f"stratum-platform/{image.name}"]
+        markers = [f"{inventory.lab.image_namespace}/{image.name}"]
         if image.ghcr:
             markers.append(_ref_key(image.ghcr))
         if key == image.name or key.startswith(image.name + ":"):

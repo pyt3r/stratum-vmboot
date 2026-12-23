@@ -8,7 +8,14 @@ from vmboot.errors import VmbootError
 
 SYNCS = {"copy", "mount"}
 IMAGE_SOURCES = {"ghcr", "registry"}
-DEFAULT_PREFIX = "stratum"
+DEFAULT_PREFIX = "vmboot"
+DEFAULT_TITLE = "vmboot"
+DEFAULT_BOX_NAMESPACE = "vmboot"
+DEFAULT_IMAGE_NAMESPACE = "vmboot"
+DEFAULT_GUEST_SLUG = "vmboot"
+DEFAULT_WORK_DIR = "/work/vmboot"
+DEFAULT_COMPOSE_PROJECT = "vmboot"
+DEFAULT_PROVISION_TAG = "tag:cli-provisioned"
 DEFAULT_GHCR_TOKEN = "secrets/ghcr-token"
 DEFAULT_CPUS = 2
 DEFAULT_MEMORY = 2048
@@ -20,6 +27,51 @@ def resolve_path(root, value):
     if raw.is_absolute():
         return raw
     return Path(root) / raw
+
+
+@dataclass(frozen=True)
+class GuestLayout:
+    slug: str = DEFAULT_GUEST_SLUG
+    work_dir: str = DEFAULT_WORK_DIR
+    compose_project: str = DEFAULT_COMPOSE_PROJECT
+
+    @property
+    def generated(self):
+        return f"/opt/{self.slug}-generated"
+
+    @property
+    def secrets(self):
+        return f"/opt/{self.slug}-secrets"
+
+    @property
+    def ghcr_token(self):
+        return f"/opt/{self.slug}-ghcr-token"
+
+    @property
+    def overlay(self):
+        return f"/opt/{self.slug}-overlay"
+
+    @property
+    def boxes(self):
+        return f"/srv/{self.slug}-boxes"
+
+    @property
+    def packages(self):
+        return f"/srv/{self.slug}-packages"
+
+    @property
+    def images(self):
+        return f"/srv/{self.slug}-images"
+
+    @property
+    def stores(self):
+        return (self.boxes, self.packages, self.images)
+
+    def container(self, service):
+        return f"{self.compose_project}-{service}-1"
+
+    def volume_key(self):
+        return f"/var/lib/docker/volumes/{self.compose_project}_komodo-keys/_data/periphery.key"
 
 
 @dataclass(frozen=True)
@@ -37,6 +89,11 @@ class LabInfo:
     registry_vm: str
     name_prefix: str = DEFAULT_PREFIX
     ghcr_token: str = DEFAULT_GHCR_TOKEN
+    title: str = DEFAULT_TITLE
+    box_namespace: str = DEFAULT_BOX_NAMESPACE
+    image_namespace: str = DEFAULT_IMAGE_NAMESPACE
+    guest: GuestLayout = GuestLayout()
+    provision_tag: str = DEFAULT_PROVISION_TAG
 
     @property
     def registry_host(self):
@@ -79,10 +136,19 @@ class LabInfo:
             return f"{image}:latest"
         if not self.registry_host:
             raise VmbootError("image_source is registry, so registry_vm is required.")
-        return f"{self.registry_host}/stratum-platform/{spec.name}:latest"
+        return f"{self.registry_host}/{self.image_namespace}/{spec.name}:latest"
 
     def token_path(self, root):
         return resolve_path(root, self.ghcr_token)
+
+    def box_name(self, role):
+        return f"{self.box_namespace}/{role}"
+
+    def owns_box(self, name):
+        return str(name).startswith(self.box_namespace + "/")
+
+    def image_repo(self, name):
+        return f"{self.image_namespace}/{name}"
 
 
 @dataclass(frozen=True)
@@ -95,11 +161,11 @@ class Host:
     hostname: str = ""
 
 
-def _clone_sibling(relative):
+def _clone_sibling(relative, lab_name):
     for part in Path(relative).parts:
         if part not in {".", ".."}:
-            return f"Clone {part} next to stratum-platform."
-    return "Clone the missing sibling next to stratum-platform."
+            return f"Clone {part} next to {lab_name}."
+    return f"Clone the missing sibling next to {lab_name}."
 
 
 @dataclass(frozen=True)
@@ -115,6 +181,7 @@ class ImageBuild:
     package: str
     dockerfile: str = ""
     ghcr: str = ""
+    refresh: bool = False
 
 
 @dataclass(frozen=True)
@@ -214,6 +281,15 @@ class Inventory:
             names.append("managed")
         return names
 
+    def refresh_images(self):
+        return tuple(item for item in self.images if item.refresh)
+
+    def vmboot_src(self, root):
+        for item in self.python:
+            if item.name == "vmboot-package":
+                return resolve_path(root, item.path)
+        return Path(root).parent / "vmboot" / "vmboot-package"
+
 
 def _same_host(left, right):
     def short(value):
@@ -229,7 +305,14 @@ def load_inventory(path):
     with path.open("rb") as handle:
         data = tomllib.load(handle)
     raw_lab = data.get("lab") or {}
+    raw_guest = data.get("guest") or {}
+    raw_tailscale = data.get("tailscale") or {}
     try:
+        guest = GuestLayout(
+            slug=raw_guest.get("slug") or DEFAULT_GUEST_SLUG,
+            work_dir=raw_guest.get("work_dir") or DEFAULT_WORK_DIR,
+            compose_project=raw_guest.get("compose_project") or DEFAULT_COMPOSE_PROJECT,
+        )
         lab = LabInfo(
             tailnet=raw_lab["tailnet"],
             vmboot_image=raw_lab["vmboot_image"],
@@ -244,6 +327,11 @@ def load_inventory(path):
             registry_vm=raw_lab.get("registry_vm") or "",
             name_prefix=raw_lab.get("name_prefix") or DEFAULT_PREFIX,
             ghcr_token=raw_lab.get("ghcr_token") or DEFAULT_GHCR_TOKEN,
+            title=raw_lab.get("title") or DEFAULT_TITLE,
+            box_namespace=raw_lab.get("box_namespace") or DEFAULT_BOX_NAMESPACE,
+            image_namespace=raw_lab.get("image_namespace") or DEFAULT_IMAGE_NAMESPACE,
+            guest=guest,
+            provision_tag=raw_tailscale.get("provision_tag") or DEFAULT_PROVISION_TAG,
         )
     except KeyError as exc:
         raise VmbootError(f"inventory lab is missing {exc.args[0]}.") from exc
@@ -253,6 +341,12 @@ def load_inventory(path):
         raise VmbootError("vmboot_registry_image is required when vmboot_source is registry.")
     if lab.image_source not in IMAGE_SOURCES:
         raise VmbootError("image_source must be ghcr or registry.")
+    if not lab.guest.slug or "/" in lab.guest.slug:
+        raise VmbootError("guest slug must be a single path segment.")
+    if not lab.guest.work_dir.startswith("/"):
+        raise VmbootError("guest work_dir must be an absolute path.")
+    if not lab.guest.compose_project:
+        raise VmbootError("guest compose_project is empty.")
     hosts = {}
     for name, raw in (data.get("hosts") or {}).items():
         ssh = raw.get("ssh", "")
@@ -331,7 +425,7 @@ def _require_registry_setup(lab, vms):
     needs_registry = (
         lab.image_source == "registry"
         or lab.vmboot_source == "registry"
-        or any(box.startswith("stratum/") for box in boxes)
+        or any(lab.owns_box(box) for box in boxes)
         or any(vm.release for vm in vms)
     )
     if needs_registry and not lab.registry_vm:
@@ -384,7 +478,7 @@ def _require_tree(root, relative, *, package):
     if exists:
         return path
     if outside:
-        raise VmbootError(_clone_sibling(relative))
+        raise VmbootError(_clone_sibling(relative, Path(root).name))
     missing = path / "pyproject.toml" if package else path
     raise VmbootError(f"Missing {missing}.")
 
@@ -406,6 +500,7 @@ def _load_images(data):
                 package=package,
                 dockerfile=raw.get("dockerfile") or "",
                 ghcr=raw.get("ghcr") or "",
+                refresh=bool(raw.get("refresh")),
             )
         )
     images = tuple(rows)

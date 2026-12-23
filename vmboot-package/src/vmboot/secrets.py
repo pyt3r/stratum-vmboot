@@ -3,6 +3,7 @@
 import secrets
 from pathlib import Path
 
+from vmboot.assets import secrets_template
 from vmboot.envfile import load, upsert
 
 KOMODO_PASSWORDS = ("KOMODO_DATABASE_PASSWORD", "KOMODO_INIT_ADMIN_PASSWORD")
@@ -13,7 +14,10 @@ def secrets_dir(root):
 
 
 def template_dir(root):
-    return Path(root) / "vm" / "secrets-template"
+    lab = Path(root) / "vm" / "secrets-template"
+    if lab.is_dir():
+        return lab
+    return secrets_template()
 
 
 def chmod_tree(path):
@@ -48,6 +52,9 @@ def _legacy_example(root, relative):
     example = template_dir(root) / relative
     if example.is_file():
         return example
+    packaged = secrets_template() / relative
+    if packaged.is_file():
+        return packaged
     return None
 
 
@@ -57,11 +64,15 @@ def seed(root, inventory):
     templates = template_dir(root)
     token = inventory.lab.token_path(root)
     token_example = templates / "ghcr-token.example"
+    if not token_example.is_file():
+        token_example = secrets_template() / "ghcr-token.example"
     _copy_if_missing(token_example, token, created)
     core = inventory.lab.core_vm
     for vm in inventory.vms:
         dest_dir = vm.secret_dir(root)
         tail_example = templates / "tailscale.env.example"
+        if not tail_example.is_file():
+            tail_example = secrets_template() / "tailscale.env.example"
         if not tail_example.is_file():
             tail_example = _legacy_example(root, Path("vms") / vm.name / "tailscale.env.example")
         if tail_example:
@@ -69,6 +80,8 @@ def seed(root, inventory):
         if vm.name != core:
             continue
         komodo_example = templates / "komodo.env.example"
+        if not komodo_example.is_file():
+            komodo_example = secrets_template() / "komodo.env.example"
         if not komodo_example.is_file():
             komodo_example = _legacy_example(root, Path("vms") / vm.name / "komodo.env.example")
         if komodo_example:

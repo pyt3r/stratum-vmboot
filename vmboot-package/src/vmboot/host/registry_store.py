@@ -7,31 +7,38 @@ from pathlib import Path
 
 from vmboot.errors import VmbootError
 
-STORES = (
-    ("boxes", "/srv/stratum-boxes"),
-    ("packages", "/srv/stratum-packages"),
-    ("images", "/srv/stratum-images"),
-)
-IMAGES_CONTAINER = "stratum-vps-images-1"
+
+def store_paths(lab):
+    guest = lab.inventory.lab.guest
+    return (
+        ("boxes", guest.boxes),
+        ("packages", guest.packages),
+        ("images", guest.images),
+    )
+
+
+def images_container(lab):
+    return lab.inventory.lab.guest.container("images")
 
 
 def snapshot(lab, vm, vg, status):
-    """Copy /srv/stratum-* into build/registry/, then leave the VM ready to destroy.
+    """Copy the registry stores into build/registry/, then leave the VM ready to destroy.
 
     A failed copy deletes build/registry.tmp and leaves the previous snapshot in place.
     """
     started = status != "running"
+    container = images_container(lab)
     if started:
         print(f"Starting {vm.name} to snapshot the registry.")
         vg.up(provision=False)
     try:
-        stopped = vg.ssh(f"sudo docker stop {IMAGES_CONTAINER}", check=False)
+        stopped = vg.ssh(f"sudo docker stop {container}", check=False)
         if stopped.code != 0:
             raise VmbootError(stopped.detail("Could not stop the image registry."))
         _replace_with_copy(lab, vg)
     except Exception:
         _discard_partial(lab)
-        vg.ssh(f"sudo docker start {IMAGES_CONTAINER}", check=False)
+        vg.ssh(f"sudo docker start {container}", check=False)
         if started:
             vg.halt()
         raise
@@ -41,7 +48,8 @@ def snapshot(lab, vm, vg, status):
 def restore(lab, vm, vg):
     """Copy build/registry/ back onto the guest. Missing snapshot starts empty."""
     source = Path(lab.root) / "build" / "registry"
-    present = [(name, remote) for name, remote in STORES if (source / name).is_dir()]
+    stores = store_paths(lab)
+    present = [(name, remote) for name, remote in stores if (source / name).is_dir()]
     if not present:
         print("No registry snapshot; stores start empty.")
         return
@@ -67,7 +75,7 @@ def _replace_with_copy(lab, vg):
     partial.mkdir(parents=True)
 
     def copy(host, ssh_file):
-        for name, remote in STORES:
+        for name, remote in store_paths(lab):
             target = partial / name
             target.mkdir()
             _rsync(lab, ssh_file, f"{host}:{remote}/", f"{target}/")

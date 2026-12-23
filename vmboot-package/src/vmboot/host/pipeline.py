@@ -1,4 +1,4 @@
-"""Publish a lab build, then create a VM or redeploy hello."""
+"""Publish a lab build, then create a VM or redeploy the refresh images."""
 
 import os
 from pathlib import Path
@@ -32,7 +32,7 @@ class Pipeline:
         lab = self.lab.inventory.lab
         if not self.boxes.published(lab.box):
             self.boxes.mirror_base()
-        if not self.boxes.published("stratum/base"):
+        if not self.boxes.published(lab.box_name("base")):
             self.boxes.package("base", stamp)
         if role:
             self.boxes.package(role, stamp)
@@ -46,12 +46,19 @@ class Pipeline:
             raise VmbootError(f"{vm.name} does not have release = true.")
         self._ensure_foundations()
         self._require_exists(vm)
+        refresh = self.lab.inventory.refresh_images()
         if _ghcr_mode(self.lab.inventory.lab):
-            print("The GHCR hello image comes from stratum-apps CI.")
+            names = ", ".join(item.name for item in refresh) or "refresh"
+            print(f"The GHCR {names} image comes from CI.")
         else:
             stamp = self.stamp or utc_stamp()
-            self.publisher.python("stratum-package", stamp)
-            for entry in self.publisher.dependents("stratum-package"):
+            packages = []
+            for entry in refresh:
+                if entry.package not in packages:
+                    packages.append(entry.package)
+            for package in packages:
+                self.publisher.python(package, stamp)
+            for entry in refresh:
                 self.publisher.image(entry.name, stamp)
         return self.lab.sync_stacks(server=vm.hostname, redeploy=True)
 
@@ -68,7 +75,7 @@ class Pipeline:
             raise VmbootError(f"{vm.name} does not exist. Run Create VM {vm.name}.")
 
     def _update_local_box(self, vm, role):
-        update_local_box(self.lab, vm, f"stratum/{role}")
+        update_local_box(self.lab, vm, self.lab.inventory.lab.box_name(role))
 
 
 def _ghcr_mode(lab):
