@@ -3,7 +3,8 @@
 
 Usage: gh api --paginate --slurp repos/OWNER/REPO/releases | python3 scripts/box_catalog.py OUT
 
-Writes OUT/boxes/stratum/base.json and OUT/boxes/stratum/agent.json.
+Writes OUT/boxes/stratum/base.json, OUT/boxes/stratum/agent.json, and
+OUT/boxes/debian/trixie64.json.
 """
 
 import json
@@ -16,37 +17,57 @@ ROLES = {
     "base": "Debian 13 with Docker and vmboot.",
     "agent": "stratum/base with the vmboot guest images already pulled.",
 }
-TAG = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
+TAG = re.compile(r"^v(\d{14})$")
+STAMPED = re.compile(rf"^{NAMESPACE}-(base|agent)-(\d{{14}})\.box$")
+PARENT_TAG = "debian-trixie64-13.20260519.1"
+PARENT_BOX = "debian-trixie64-13.20260519.1-libvirt-amd64.box"
+PARENT_SHA256 = "69ece6e82bed2511b053c305d256cba6772abecbd424de59675630d44bc8b022"
 
 
 def asset_name(role, version):
     return f"{NAMESPACE}-{role}-{version}.box"
 
 
+def _provider(asset, checksum):
+    return {
+        "name": "libvirt",
+        "url": asset["browser_download_url"],
+        "checksum_type": "sha256",
+        "checksum": checksum,
+        "architecture": "amd64",
+        "default_architecture": True,
+    }
+
+
+def _digest(asset):
+    kind, _, checksum = (asset.get("digest") or "").partition(":")
+    if kind != "sha256" or not checksum:
+        raise ValueError(f"{asset['name']} has no SHA-256 digest.")
+    return checksum
+
+
 def catalog(role, releases):
     versions = []
     for release in releases:
-        match = TAG.match(release["tag_name"])
-        if not match or release["draft"] or release["prerelease"]:
+        if not TAG.match(release["tag_name"]) or release["draft"] or release["prerelease"]:
             continue
-        version = release["tag_name"][1:]
-        wanted = asset_name(role, version)
-        asset = next((item for item in release["assets"] if item["name"] == wanted), None)
-        if asset is None:
-            raise ValueError(f"Release {release['tag_name']} has no {wanted}.")
-        kind, _, checksum = (asset.get("digest") or "").partition(":")
-        if kind != "sha256" or not checksum:
-            raise ValueError(f"{wanted} has no SHA-256 digest.")
-        provider = {
-            "name": "libvirt",
-            "url": asset["browser_download_url"],
-            "checksum_type": "sha256",
-            "checksum": checksum,
-            "architecture": "amd64",
-            "default_architecture": True,
-        }
-        key = tuple(int(part) for part in match.groups())
-        versions.append((key, {"version": version, "providers": [provider]}))
+        found = []
+        for asset in release["assets"]:
+            match = STAMPED.match(asset["name"])
+            if match and match.group(1) == role:
+                found.append((match.group(2), asset))
+        if len(found) != 1:
+            raise ValueError(
+                f"Release {release['tag_name']} needs exactly one {NAMESPACE}/{role} box."
+            )
+        version, asset = found[0]
+        if version != release["tag_name"][1:]:
+            raise ValueError(
+                f"Release {release['tag_name']} box version {version} does not match the tag."
+            )
+        versions.append(
+            (int(version), {"version": version, "providers": [_provider(asset, _digest(asset))]})
+        )
     if not versions:
         raise ValueError(f"No release has a {NAMESPACE}/{role} box.")
     versions.sort(key=lambda item: item[0], reverse=True)
@@ -57,21 +78,43 @@ def catalog(role, releases):
     }
 
 
+def parent_catalog(releases):
+    release = next((item for item in releases if item["tag_name"] == PARENT_TAG), None)
+    if release is None or release["draft"]:
+        raise ValueError(f"Missing release {PARENT_TAG}.")
+    asset = next((item for item in release["assets"] if item["name"] == PARENT_BOX), None)
+    if asset is None:
+        raise ValueError(f"Release {PARENT_TAG} has no {PARENT_BOX}.")
+    checksum = _digest(asset)
+    if checksum != PARENT_SHA256:
+        raise ValueError(f"{PARENT_BOX} checksum {checksum} does not match {PARENT_SHA256}.")
+    return {
+        "name": "debian/trixie64",
+        "description": "Debian 13 parent box, mirrored from the closed Vagrant registry.",
+        "versions": [
+            {
+                "version": "13.20260519.1",
+                "providers": [_provider(asset, checksum)],
+            }
+        ],
+    }
+
+
 def main(argv=None):
     args = sys.argv[1:] if argv is None else argv
     if len(args) != 1:
         print(__doc__, file=sys.stderr)
         return 2
     releases = [item for page in json.load(sys.stdin) for item in page]
-    dest = Path(args[0]) / "boxes" / NAMESPACE
+    dest = Path(args[0]) / "boxes"
     try:
-        built = {role: catalog(role, releases) for role in ROLES}
+        built = {dest / NAMESPACE / f"{role}.json": catalog(role, releases) for role in ROLES}
+        built[dest / "debian" / "trixie64.json"] = parent_catalog(releases)
     except ValueError as exc:
         print(exc, file=sys.stderr)
         return 1
-    dest.mkdir(parents=True, exist_ok=True)
-    for role, data in built.items():
-        path = dest / f"{role}.json"
+    for path, data in built.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(data, indent=2) + "\n")
         print(path)
     return 0
