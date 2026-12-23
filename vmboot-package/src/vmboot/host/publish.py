@@ -29,11 +29,13 @@ def utc_stamp(moment=None):
 
 
 def release_version(base, stamp):
-    del base
     stamp = str(stamp)
     if not re.fullmatch(r"\d{14}", stamp):
         raise VmbootError(f"Invalid version stamp {stamp}.")
-    return stamp
+    match = re.match(r"^(\d+)\.(\d+)(?:\.|$)", str(base))
+    if not match:
+        raise VmbootError(f"Invalid version base {base}.")
+    return f"{match.group(1)}.{match.group(2)}.{stamp}"
 
 
 def read_version(path):
@@ -108,7 +110,7 @@ def newest_dist_version(names):
 def stale_tags(tags, keep=KEEP_IMAGE_TAGS):
     """Stamped image tags past the newest `keep`.
 
-    `latest` and any tag that is not a UTC stamp stay.
+    `latest` and any tag that is not `X.Y.<14 digits>` stay.
     """
     stamped = []
     seen = set()

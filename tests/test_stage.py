@@ -40,9 +40,9 @@ def test_stage_stamps_a_copy_and_leaves_the_checkout(tmp_path):
     root = workspace(tmp_path)
     result = run_stage(root, "demo-package", STAMP)
     assert result.returncode == 0
-    assert result.stdout == f"{STAMP}\n"
+    assert result.stdout == f"0.1.{STAMP}\n"
     staged = (root / "build" / "stage" / "demo-package" / "pyproject.toml").read_text()
-    assert f'version = "{STAMP}"' in staged
+    assert f'version = "0.1.{STAMP}"' in staged
     source = (root / "demo-package" / "pyproject.toml").read_text()
     assert 'version = "0.1.0"' in source
     assert (root / "build" / "stage" / "demo-package" / "mod.py").is_file()

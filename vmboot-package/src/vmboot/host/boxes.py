@@ -14,7 +14,7 @@ from vmboot.host.publish import read_version, release_version, utc_stamp
 from vmboot.host.vagrant import Vagrant
 
 _PART = re.compile(r"^[A-Za-z0-9_.-]+$")
-_STAMPED_VERSION = re.compile(r"^(?:\d+\.\d+\.)?\d{14}$")
+_STAMPED_VERSION = re.compile(r"^\d+\.\d+\.\d{14}$")
 # QEMU and libvirt both consume this box format.
 BOX_FORMAT = "libvirt"
 # A GitHub release asset has to be smaller than this.

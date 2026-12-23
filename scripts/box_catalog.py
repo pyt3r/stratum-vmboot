@@ -17,8 +17,8 @@ ROLES = {
     "base": "Debian 13 with Docker and vmboot.",
     "agent": "stratum/base with the vmboot guest images already pulled.",
 }
-TAG = re.compile(r"^v(\d{14})$")
-STAMPED = re.compile(rf"^{NAMESPACE}-(base|agent)-(\d{{14}})\.box$")
+TAG = re.compile(r"^v(\d+)\.(\d+)\.(\d{14})$")
+STAMPED = re.compile(rf"^{NAMESPACE}-(base|agent)-(\d+\.\d+\.\d{{14}})\.box$")
 PARENT_TAG = "debian-trixie64-13.20260519.1"
 PARENT_BOX = "debian-trixie64-13.20260519.1-libvirt-amd64.box"
 PARENT_SHA256 = "69ece6e82bed2511b053c305d256cba6772abecbd424de59675630d44bc8b022"
@@ -65,8 +65,9 @@ def catalog(role, releases):
             raise ValueError(
                 f"Release {release['tag_name']} box version {version} does not match the tag."
             )
+        key = tuple(int(part) for part in version.split("."))
         versions.append(
-            (int(version), {"version": version, "providers": [_provider(asset, _digest(asset))]})
+            (key, {"version": version, "providers": [_provider(asset, _digest(asset))]})
         )
     if not versions:
         raise ValueError(f"No release has a {NAMESPACE}/{role} box.")

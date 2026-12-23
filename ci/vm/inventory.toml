@@ -1,5 +1,5 @@
 # Inventory for building the public boxes. It has no VMs and no registry.
-# Run from ci/: vmboot host box build <base|agent> --version STAMP --output FILE
+# Run from ci/: vmboot host box build <base|agent> --version MAJOR.MINOR.STAMP --output FILE
 
 [lab]
 title = "vmboot"
