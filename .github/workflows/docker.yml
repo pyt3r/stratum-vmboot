@@ -1,5 +1,5 @@
 # Development image. Runs on every push to master, after CI passes.
-# GHCR gets MAJOR.MINOR.<UTC stamp> and :latest. The lab pulls that :latest.
+# GHCR gets the UTC stamp and :latest. The lab pulls that :latest.
 # Docker Hub gets the same image as :main once the repository variable
 # PUBLIC_RELEASE is 'true'. Docker Hub :latest comes from release.yml.
 

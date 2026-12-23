@@ -30,11 +30,12 @@ STARTER = """# Lab inventory. vmboot host renders vm/machines/<name>/ from this 
 [lab]
 title = "{title}"
 tailnet = "replace-with-tailnet"
-vmboot_image = "ghcr.io/pyt3r/stratum-vmboot/vmboot:latest"
+vmboot_image = "pyt3r/vmboot:latest"
 vmboot_source = "ghcr"
 image_source = "ghcr"
 box = "debian/trixie64"
 box_version = "13.20260519.1"
+box_url = "https://pyt3r.github.io/stratum-vmboot/boxes/debian/trixie64.json"
 box_namespace = "{prefix}"
 image_namespace = "{prefix}"
 ghcr_domain = "ghcr.io"
@@ -83,6 +84,8 @@ def _box_settings(inventory, vm):
     url = ""
     if inventory.lab.registry_vm and vm.name != inventory.lab.registry_vm:
         url = f"{inventory.lab.boxes_url}/{box}/catalog.json"
+    elif box == inventory.lab.box and inventory.lab.box_url:
+        url = inventory.lab.box_url
     return box, version, check, url
 
 

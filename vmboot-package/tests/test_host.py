@@ -569,7 +569,7 @@ def test_package_base_stamps_the_catalog_and_drops_old_versions(tmp_path):
     }
     runner = FakeRunner(_box_handler(catalogs))
     lab = Lab(tmp_path, runner=runner, platform="darwin")
-    version = f"0.1.{STAMP}"
+    version = STAMP
     assert Boxes(lab).package("base", STAMP) == 0
     packaged = [
         call["args"][call["args"].index("--output") + 1]
@@ -625,7 +625,7 @@ def test_package_agent_uses_the_newest_base(tmp_path):
     }
     runner = FakeRunner(_box_handler(catalogs))
     lab = Lab(tmp_path, runner=runner, platform="darwin")
-    version = f"0.1.{STAMP}"
+    version = STAMP
     assert Boxes(lab).package("agent", STAMP) == 0
     builder = _builder_calls(runner, tmp_path)
     assert [call["args"][1] for call in builder] == ["destroy", "up", "package", "destroy"]
@@ -1592,9 +1592,9 @@ def test_sync_stacks_parsers_accept_a_server():
     assert plain.redeploy is False
 
 
-def test_release_version_keeps_major_minor_and_the_stamp():
-    assert release_version("0.1.0", STAMP) == f"0.1.{STAMP}"
-    assert release_version("0.1.6", STAMP) == f"0.1.{STAMP}"
+def test_release_version_is_the_stamp():
+    assert release_version("0.1.0", STAMP) == STAMP
+    assert release_version("0.2.0", STAMP) == STAMP
 
 
 def test_release_version_rejects_a_bad_stamp():
@@ -1602,13 +1602,6 @@ def test_release_version_rejects_a_bad_stamp():
         release_version("0.1.0", "20261128")
     with pytest.raises(VmbootError, match="stamp"):
         release_version("0.1.0", "20261128130512dev")
-
-
-def test_release_version_rejects_a_base_without_major_minor():
-    with pytest.raises(VmbootError, match="base"):
-        release_version("1", STAMP)
-    with pytest.raises(VmbootError, match="base"):
-        release_version("0.beta.1", STAMP)
 
 
 def test_stage_parser_accepts_a_package_and_a_stamp():
@@ -1869,7 +1862,7 @@ def test_stale_tags_sorts_a_higher_minor_first():
 def _publish_python(tmp_path, versions):
     copy_tree(tmp_path)
     _write_project(tmp_path, "vmboot-package", "0.1.3")
-    version = f"0.1.{STAMP}"
+    version = STAMP
     listing = _listing("vmboot", versions)
 
     def handler(args, _input, cwd):
@@ -1953,7 +1946,7 @@ def test_publish_image_asks_for_orbstack(tmp_path):
 def test_publish_vmboot_installs_the_newest_published_wheel(tmp_path, capsys):
     copy_tree(tmp_path)
     _write_project(tmp_path, "vmboot-package", "0.1.3")
-    version = f"0.1.{STAMP}"
+    version = STAMP
     wheel = "0.1.20260101000000"
     listing = "\n".join(
         [
@@ -1999,7 +1992,7 @@ def test_publish_hello_installs_the_newest_published_wheel(tmp_path, capsys):
     root = _lab_root(tmp_path)
     _apps_package(root, "app-package", "0.1.6")
     _apps_hello(root)
-    version = f"0.1.{STAMP}"
+    version = STAMP
     wheel = "0.1.20260101000000"
     listing = "\n".join(
         [
@@ -2186,7 +2179,7 @@ def _pipeline_handler(catalogs, *, states, boxes=""):
             and args[3].startswith("ls -1 ")
             and "/srv/lab-packages/" in args[3]
         ):
-            dist = f"pkg-0.1.{STAMP}"
+            dist = f"pkg-{STAMP}"
             return Result(0, f"{dist}-py3-none-any.whl\n{dist}.tar.gz\n", "")
         return box_handler(args, input, cwd)
 
@@ -2266,7 +2259,7 @@ def test_release_orders_start_publish_box_and_create(tmp_path, monkeypatch):
     assert Path(calls[update]["cwd"]) == root / "vm" / "machines" / "uat"
     catalog = f"{REGISTRY_URL}/boxes/lab/agent/catalog.json"
     assert (box_dir / "metadata_url").read_text() == catalog
-    version = f"0.1.{STAMP}"
+    version = STAMP
     outputs = [
         call["args"][call["args"].index("--output") + 1]
         for call in calls

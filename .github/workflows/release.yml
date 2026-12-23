@@ -1,10 +1,11 @@
-# Stable release. A vX.Y.Z tag publishes PyPI, the images, both boxes, and the
-# Vagrant catalog, in that order.
+# Stable release. A manual run on master publishes PyPI, the images, both boxes,
+# and the Vagrant catalog, in that order. Every artifact uses the same UTC stamp,
+# YYYYMMDDHHMMSS. The workflow creates the matching v<stamp> tag.
 #
-# Nothing is published unless the run is for a tag and the repository variable
-# PUBLIC_RELEASE is 'true'. Every other run, including a manual one, builds and
-# boot-tests everything and then stops. Those boxes contain the current GHCR
-# :latest image instead of the release image.
+# Nothing is published unless the run is on master and the repository variable
+# PUBLIC_RELEASE is 'true'. Every other run builds and boot-tests everything and
+# then stops. Those boxes contain the current GHCR :latest image instead of the
+# release image.
 #
 # Environments:
 #   pypi               PyPI trusted publishing. No secret.
@@ -14,8 +15,6 @@
 name: Release
 
 on:
-  push:
-    tags: ["v*"]
   workflow_dispatch:
 
 concurrency:
@@ -47,16 +46,12 @@ jobs:
         env:
           PUBLIC_RELEASE: ${{ vars.PUBLIC_RELEASE }}
         run: |
-          version="$(python3 -c 'import tomllib; print(tomllib.load(open("vmboot-package/pyproject.toml", "rb"))["project"]["version"])')"
+          version="$(date -u +%Y%m%d%H%M%S)"
           image="ghcr.io/${GITHUB_REPOSITORY,,}/vmboot"
           publish=false
-          if [ "$GITHUB_REF_TYPE" = tag ]; then
-            if [ "$GITHUB_REF_NAME" != "v$version" ]; then
-              echo "Tag $GITHUB_REF_NAME does not match version $version in pyproject.toml."
-              exit 1
-            fi
+          if [ "$GITHUB_REF" = refs/heads/master ]; then
             if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/master; then
-              echo "Tag $GITHUB_REF_NAME is not on master."
+              echo "This commit is not on master."
               exit 1
             fi
             if [ "$PUBLIC_RELEASE" = true ]; then
@@ -78,7 +73,8 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
-      - run: uv build --package vmboot --out-dir dist
+      - run: python3 scripts/stage.py vmboot-package "${{ needs.plan.outputs.version }}"
+      - run: uv build --out-dir dist build/stage/vmboot-package
       - name: Install the wheel in a clean environment
         run: |
           uv venv --python 3.12 "$RUNNER_TEMP/clean"
@@ -124,6 +120,7 @@ jobs:
       VERSION: ${{ needs.plan.outputs.version }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - run: python3 scripts/stage.py vmboot-package "$VERSION"
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           registry: ghcr.io
@@ -135,7 +132,7 @@ jobs:
           password: ${{ secrets.DOCKERHUB_TOKEN }}
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
-          context: vmboot-package
+          context: build/stage/vmboot-package
           load: true
           tags: |
             ${{ env.GHCR_IMAGE }}:${{ env.VERSION }}
@@ -228,9 +225,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           # Assets upload to a draft, so the release never appears without its boxes.
-          gh release create "v$VERSION" --draft --verify-tag --generate-notes --title "v$VERSION"
-          gh release upload "v$VERSION" boxes/stratum-base-"$VERSION".box boxes/stratum-agent-"$VERSION".box
-          gh release edit "v$VERSION" --draft=false --latest
+          tag="v$VERSION"
+          gh release create "$tag" --draft --target "$GITHUB_SHA" --generate-notes --title "$tag"
+          gh release upload "$tag" boxes/stratum-base-"$VERSION".box boxes/stratum-agent-"$VERSION".box
+          gh release edit "$tag" --draft=false --latest
 
   pages:
     needs: [plan, boxes]
