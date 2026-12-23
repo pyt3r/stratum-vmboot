@@ -59,6 +59,14 @@ def render_actions(inventory):
         for verb in CONTAINER_VERBS:
             rows.append(_run_row(f"vmboot-{verb}-{vm.name}", vm.hostname, f"vmboot guest {verb}"))
     if inventory.lab.registry_vm:
+        registry = inventory.require_registry()
+        rows.append(
+            _run_row(
+                "vmboot-registry-backup",
+                admin.hostname,
+                f"vmboot guest relay {registry.host} registry backup",
+            )
+        )
         for vm in inventory.vms:
             rows.append(
                 _run_row(
@@ -238,6 +246,16 @@ def render_procedures(inventory):
                     _stage("wait", [wait]),
                     _stage("update", procedures=["vmboot-update-containers-all"]),
                     _stage("report", reports),
+                ],
+            }
+        )
+        rows.append(
+            {
+                "name": "vmboot-backup-registry",
+                "stages": [
+                    _stage("registry", [start]),
+                    _stage("wait", [wait]),
+                    _stage("backup", ["vmboot-registry-backup"]),
                 ],
             }
         )

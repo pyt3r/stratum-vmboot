@@ -7,6 +7,7 @@ from vmboot.errors import VmbootError
 from vmboot.host.boxes import BOX_FORMAT, Boxes, box_role
 from vmboot.host.publish import Publisher, utc_stamp
 from vmboot.inventory import machine_dir
+from vmboot.profile import public_catalog_up, resolved_catalog_url
 
 
 class Pipeline:
@@ -30,13 +31,17 @@ class Pipeline:
             self.publisher.python("", stamp)
             self.publisher.image("", stamp)
         lab = self.lab.inventory.lab
-        if not self.boxes.published(lab.box):
-            self.boxes.mirror_base()
-        if not self.boxes.published(lab.box_name("base")):
-            self.boxes.package("base", stamp)
-        if role:
-            self.boxes.package(role, stamp)
-            self._update_local_box(vm, role)
+        box = lab.box_name(role) if role else (vm.box or lab.box)
+        if public_catalog_up(self.lab.inventory, box, self.lab.http):
+            print(f"The public {box} catalog is up.")
+        else:
+            if not self.boxes.published(lab.box):
+                self.boxes.mirror_base()
+            if role and not self.boxes.published(lab.box_name("base")):
+                self.boxes.package("base", stamp)
+            if role:
+                self.boxes.package(role, stamp)
+                self._update_local_box(vm, role)
         return self.lab.create(vm.name)
 
     def refresh(self, name):
@@ -88,7 +93,9 @@ def update_local_box(lab, vm, box):
         return
     if not _box_installed(lab, box):
         return
-    catalog = f"{lab.inventory.lab.boxes_url}/{box}/catalog.json"
+    catalog = resolved_catalog_url(lab.inventory, vm, lab.http)
+    if not catalog:
+        catalog = f"{lab.inventory.lab.boxes_url}/{box}/catalog.json"
     _point_box_at_catalog(box, catalog)
     lab.runner.run(
         [

@@ -11,12 +11,14 @@ from urllib.parse import parse_qs
 import pytest
 from vmboot.cli import _build_parser
 from vmboot.errors import VmbootError
+from vmboot.host.backup import _stale_public_wheels
 from vmboot.host.boxes import Boxes, box_role, recompress_box, stale_box_versions
 from vmboot.host.hook import install_tools, session_start, tool_report
 from vmboot.host.ops import Lab, accepted_gate, ordered
 from vmboot.host.pipeline import Pipeline
 from vmboot.host.publish import (
     Publisher,
+    lab_version,
     newest_dist_version,
     release_version,
     stale_files,
@@ -253,6 +255,7 @@ def test_gate_allows_inventory_targets_and_rejects_the_rest():
     ]
     assert accepted_gate("box-status", inventory, "macbook") == ["box-status"]
     assert accepted_gate("box-status", inventory, "desktop") == ["box-status"]
+    assert accepted_gate("registry backup", inventory, "macbook") == ["registry", "backup"]
     for command in (
         "update admin",
         "delete admin",
@@ -283,6 +286,8 @@ def test_gate_allows_inventory_targets_and_rejects_the_rest():
             host = "macbook"
         with pytest.raises(VmbootError):
             accepted_gate(command, inventory, host)
+    with pytest.raises(VmbootError):
+        accepted_gate("registry backup", inventory, "desktop")
 
 
 def test_gate_invokes_the_host_command(tmp_path):
@@ -498,6 +503,13 @@ def _box_handler(catalogs):
     def handler(args, input, cwd):
         if args[:3] == ["vagrant", "status", "--machine-readable"]:
             return status("running")
+        if args[:1] == ["curl"]:
+            if "-o" in args:
+                dest = Path(args[args.index("-o") + 1])
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(b"parent")
+                return Result(0, "", "")
+            return Result(0, "{}", "")
         if args[:3] == ["vagrant", "box", "repackage"]:
             (Path(cwd) / "package.box").write_bytes(b"mirrored")
             return Result(0, "", "")
@@ -569,7 +581,7 @@ def test_package_base_stamps_the_catalog_and_drops_old_versions(tmp_path):
     }
     runner = FakeRunner(_box_handler(catalogs))
     lab = Lab(tmp_path, runner=runner, platform="darwin")
-    version = f"0.1.{STAMP}"
+    version = f"0.1.{STAMP}.dev"
     assert Boxes(lab).package("base", STAMP) == 0
     packaged = [
         call["args"][call["args"].index("--output") + 1]
@@ -588,7 +600,7 @@ def test_package_base_stamps_the_catalog_and_drops_old_versions(tmp_path):
     up = next(call for call in builder if call["args"][:2] == ["vagrant", "up"])
     assert up["env"]["STRATUM_BUILD_LAYER"] == "base"
     assert "STRATUM_BUILD_HUB" not in up["env"]
-    assert "/boxes/debian/trixie64/catalog.json" in up["env"]["STRATUM_BUILD_PARENT_URL"]
+    assert up["env"]["STRATUM_BUILD_PARENT_URL"].startswith("file:")
     written = json.loads(catalogs["written"])
     assert [item["version"] for item in written["versions"]] == [version]
     provider = written["versions"][-1]["providers"][0]
@@ -625,7 +637,7 @@ def test_package_agent_uses_the_newest_base(tmp_path):
     }
     runner = FakeRunner(_box_handler(catalogs))
     lab = Lab(tmp_path, runner=runner, platform="darwin")
-    version = f"0.1.{STAMP}"
+    version = f"0.1.{STAMP}.dev"
     assert Boxes(lab).package("agent", STAMP) == 0
     builder = _builder_calls(runner, tmp_path)
     assert [call["args"][1] for call in builder] == ["destroy", "up", "package", "destroy"]
@@ -1597,6 +1609,21 @@ def test_release_version_keeps_major_minor_and_the_stamp():
     assert release_version("0.1.6", STAMP) == f"0.1.{STAMP}"
 
 
+def test_lab_version_adds_the_dev_suffix():
+    assert lab_version("0.1.0", STAMP) == f"0.1.{STAMP}.dev"
+
+
+def test_backup_prune_keeps_dev_wheels_and_the_newest_public_releases():
+    names = [
+        "vmboot-0.0.20260101000000-py3-none-any.whl",
+        "vmboot-0.0.20260102000000-py3-none-any.whl",
+        "vmboot-0.0.20260103000000-py3-none-any.whl",
+        "vmboot-0.0.20260104000000-py3-none-any.whl",
+        "vmboot-0.1.20260105000000.dev-py3-none-any.whl",
+    ]
+    assert _stale_public_wheels(names, 3) == ["vmboot-0.0.20260101000000-py3-none-any.whl"]
+
+
 def test_release_version_rejects_a_bad_stamp():
     with pytest.raises(VmbootError, match="stamp"):
         release_version("0.1.0", "20261128")
@@ -1853,6 +1880,21 @@ def test_stale_box_versions_leaves_a_mirror_alone():
     assert stale_box_versions("debian/trixie64", ["13.20260519.1", "12.0.0"]) == []
 
 
+def test_stale_box_versions_keeps_public_and_dev_separately():
+    versions = [
+        "0.1.20260105000000",
+        "0.1.20260104000000",
+        "0.1.20260103000000",
+        "0.1.20260102000000",
+        "0.1.20260105000000.dev",
+        "0.1.20260104000000.dev",
+        "0.1.20260103000000.dev",
+        "0.1.20260102000000.dev",
+    ]
+    stale = stale_box_versions("lab/base", versions)
+    assert stale == ["0.1.20260102000000.dev", "0.1.20260102000000"]
+
+
 def test_stale_tags_keeps_latest_and_the_newest_stamped():
     tags = ["latest", "dev", *[f"0.1.{index:014d}" for index in range(1, 13)]]
     assert stale_tags(tags) == ["0.1.00000000000002", "0.1.00000000000001"]
@@ -1869,7 +1911,7 @@ def test_stale_tags_sorts_a_higher_minor_first():
 def _publish_python(tmp_path, versions):
     copy_tree(tmp_path)
     _write_project(tmp_path, "vmboot-package", "0.1.3")
-    version = f"0.1.{STAMP}"
+    version = f"0.1.{STAMP}.dev"
     listing = _listing("vmboot", versions)
 
     def handler(args, _input, cwd):
@@ -1953,7 +1995,7 @@ def test_publish_image_asks_for_orbstack(tmp_path):
 def test_publish_vmboot_installs_the_newest_published_wheel(tmp_path, capsys):
     copy_tree(tmp_path)
     _write_project(tmp_path, "vmboot-package", "0.1.3")
-    version = f"0.1.{STAMP}"
+    version = f"0.1.{STAMP}.dev"
     wheel = "0.1.20260101000000"
     listing = "\n".join(
         [
@@ -1999,7 +2041,7 @@ def test_publish_hello_installs_the_newest_published_wheel(tmp_path, capsys):
     root = _lab_root(tmp_path)
     _apps_package(root, "app-package", "0.1.6")
     _apps_hello(root)
-    version = f"0.1.{STAMP}"
+    version = f"0.1.{STAMP}.dev"
     wheel = "0.1.20260101000000"
     listing = "\n".join(
         [
@@ -2186,7 +2228,7 @@ def _pipeline_handler(catalogs, *, states, boxes=""):
             and args[3].startswith("ls -1 ")
             and "/srv/lab-packages/" in args[3]
         ):
-            dist = f"pkg-0.1.{STAMP}"
+            dist = f"pkg-0.1.{STAMP}.dev"
             return Result(0, f"{dist}-py3-none-any.whl\n{dist}.tar.gz\n", "")
         return box_handler(args, input, cwd)
 
@@ -2266,7 +2308,7 @@ def test_release_orders_start_publish_box_and_create(tmp_path, monkeypatch):
     assert Path(calls[update]["cwd"]) == root / "vm" / "machines" / "uat"
     catalog = f"{REGISTRY_URL}/boxes/lab/agent/catalog.json"
     assert (box_dir / "metadata_url").read_text() == catalog
-    version = f"0.1.{STAMP}"
+    version = f"0.1.{STAMP}.dev"
     outputs = [
         call["args"][call["args"].index("--output") + 1]
         for call in calls
@@ -2401,6 +2443,40 @@ def test_release_and_refresh_skip_publish_in_ghcr_mode(tmp_path, monkeypatch):
         if call["args"][:3] == ["vagrant", "ssh", "-c"] and "--redeploy" in call["args"][3]
     ]
     assert redeploy
+
+
+def test_release_uses_the_public_box_when_the_catalog_is_up(tmp_path, monkeypatch):
+    root = _lab_root(tmp_path)
+    _projects(root)
+    _switch_to_ghcr(root)
+    inventory = root / "vm" / "inventory.toml"
+    inventory.write_text(
+        inventory.read_text().replace(
+            'box = "debian/trixie64"\n',
+            'box = "debian/trixie64"\npublic_boxes = "https://example.test/boxes"\n',
+        )
+    )
+    vagrant_home = tmp_path / "vagrant-home"
+    box_dir = vagrant_home / "boxes" / "lab-VAGRANTSLASH-agent"
+    box_dir.mkdir(parents=True)
+    (box_dir / "metadata_url").write_text("https://example.invalid/old.json")
+    monkeypatch.setenv("VAGRANT_HOME", str(vagrant_home))
+    states = {"admin": "running", "registry": "running"}
+    installed = "lab/agent (libvirt, 0.1.20260101000000)\n"
+    runner = FakeRunner(_pipeline_handler({}, states=states, boxes=installed))
+    lab = Lab(
+        root,
+        runner=runner,
+        platform="darwin",
+        tailnet=RecordingTailnet(),
+        http=lambda _url: 200,
+    )
+    lab.inventory = load_inventory(inventory)
+    assert Pipeline(lab, stamp=STAMP).release("uat") == 0
+    calls = runner.calls
+    assert not any(_layer(call, "vm") for call in calls)
+    assert not any(call["args"][:3] == ["vagrant", "box", "repackage"] for call in calls)
+    assert (box_dir / "metadata_url").read_text() == "https://example.test/boxes/lab/agent.json"
 
 
 def test_refresh_refuses_a_missing_vm(tmp_path):

@@ -7,7 +7,7 @@ from vmboot.guest.roles import GuestPaths, update_guest
 from vmboot.host.actions import actions_text
 from vmboot.host.tasks import render_tasks, tasks_text
 from vmboot.inventory import load_inventory
-from vmboot.profile import init_lab, machine_profile, render_lab
+from vmboot.profile import init_lab, machine_profile, render_lab, resolved_catalog_url
 from vmboot.render import render_vm_env
 from vmboot.run import Result
 from vmboot.secrets import prepare
@@ -95,6 +95,16 @@ sync = "copy"
     assert "Create VM solo" not in labels
     assert "vmboot-check-solo" not in actions_text(inventory)
     assert "vmboot-apply-solo" in actions_text(inventory)
+
+
+def test_backup_procedure_relays_to_the_registry_host():
+    fixture = load_inventory(ROOT / "inventory.toml")
+    payload = json.loads(actions_text(fixture))
+    names = {row["name"] for row in payload["procedures"]}
+    assert "vmboot-backup-registry" in names
+    backup = next(row for row in payload["actions"] if row["name"] == "vmboot-registry-backup")
+    assert backup["arguments"]["command"] == "vmboot guest relay macbook registry backup"
+    assert "Backup Registry" in [item["label"] for item in render_tasks(fixture)["tasks"]]
 
 
 def test_registry_without_admin(tmp_path):
@@ -280,6 +290,36 @@ def test_plain_guest_starts_listed_stacks(tmp_path):
         and str(call["cwd"]).endswith("app")
     ]
     assert started
+
+
+def test_public_catalog_is_preferred_and_registry_is_the_fallback(tmp_path):
+    text = (ROOT / "inventory.toml").read_text()
+    text = text.replace(
+        'box = "debian/trixie64"\n',
+        'box = "debian/trixie64"\npublic_boxes = "https://example.test/boxes"\n',
+    )
+    inventory = _write(tmp_path, text)
+    dev = inventory.vm("dev")
+    profile = machine_profile(tmp_path, inventory, dev)
+    assert profile["box_url"] == "https://example.test/boxes/lab/agent.json"
+    registry = machine_profile(tmp_path, inventory, inventory.vm("registry"))
+    assert registry["box_url"] == "https://example.test/boxes/debian/trixie64.json"
+    assert resolved_catalog_url(inventory, dev, probe=lambda _url: 200) == (
+        "https://example.test/boxes/lab/agent.json"
+    )
+    assert resolved_catalog_url(inventory, dev, probe=lambda _url: 0) == (
+        f"{inventory.lab.boxes_url}/lab/agent/catalog.json"
+    )
+    fallback = machine_profile(tmp_path, inventory, dev, probe=lambda _url: 0)
+    assert fallback["box_url"] == f"{inventory.lab.boxes_url}/lab/agent/catalog.json"
+    source, image = inventory.lab.vmboot_for(dev)
+    assert source == "registry"
+    assert inventory.lab.vmboot_fallback(dev) == ""
+    ghcr = _write(
+        tmp_path,
+        text.replace('vmboot_source = "registry"', 'vmboot_source = "ghcr"'),
+    )
+    assert ghcr.lab.vmboot_fallback(ghcr.vm("dev")) == ghcr.lab.vmboot_registry_image
 
 
 def test_init_refuses_to_overwrite(tmp_path):

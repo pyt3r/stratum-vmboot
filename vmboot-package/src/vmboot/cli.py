@@ -15,6 +15,7 @@ from vmboot.guest.roles import (
     update_containers,
     update_guest,
 )
+from vmboot.host.backup import Backup
 from vmboot.host.boxes import Boxes
 from vmboot.host.hook import install_tools, session_start
 from vmboot.host.ops import Lab
@@ -119,6 +120,9 @@ def _build_parser():
     for name in ("python", "image"):
         sub = publish_commands.add_parser(name)
         sub.add_argument("name", nargs="?")
+    registry = host_commands.add_parser("registry")
+    registry_commands = registry.add_subparsers(dest="registry_command", required=True)
+    registry_commands.add_parser("backup")
     box = host_commands.add_parser("box")
     box_commands = box.add_subparsers(dest="box_command", required=True)
     box_commands.add_parser("mirror-base")
@@ -266,6 +270,10 @@ def _dispatch(args):
         root = find_root()
         write_tasks(root, load_inventory(root / "vm" / "inventory.toml"), check=args.check)
         return 0
+    if command == "registry":
+        if args.registry_command == "backup":
+            return Backup(lab).run()
+        raise VmbootError(f"Unknown registry command {args.registry_command}.")
     if command == "publish":
         publisher = Publisher(lab)
         if args.publish_command == "python":

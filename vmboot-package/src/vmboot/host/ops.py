@@ -62,7 +62,12 @@ def image_script(inventory):
         f"tr -d '[:space:]' < {guest.ghcr_token} | "
         'docker login "$GHCR_DOMAIN" -u "$GHCR_USER" --password-stdin >/dev/null; '
         "fi; "
-        'docker pull "$VMBOOT_IMAGE"; '
+        'if ! docker pull "$VMBOOT_IMAGE"; then '
+        'if [ -z "${VMBOOT_FALLBACK_IMAGE:-}" ]; then exit 1; fi; '
+        'echo "Falling back to $VMBOOT_FALLBACK_IMAGE."; '
+        'docker pull "$VMBOOT_FALLBACK_IMAGE"; '
+        'docker tag "$VMBOOT_FALLBACK_IMAGE" "$VMBOOT_IMAGE"; '
+        "fi; "
         "fi"
     )
 
@@ -80,6 +85,7 @@ fi
 run() {{
   exec docker run --rm -i \\
     -e VMBOOT_IMAGE \\
+    -e VMBOOT_FALLBACK_IMAGE \\
     -e VMBOOT_SOURCE \\
     -e GHCR_DOMAIN \\
     -e GHCR_USER \\
@@ -153,7 +159,7 @@ class Lab:
         return current is not None and vm.host == current.name
 
     def vagrant_for(self, vm):
-        write_machine(self.root, self.inventory, vm)
+        write_machine(self.root, self.inventory, vm, self.http)
         return Vagrant(self.runner, machine_dir(self.root, vm.name))
 
     def registry(self):
@@ -167,7 +173,7 @@ class Lab:
 
     def prepare(self, vm):
         prepare(self.root, self.inventory)
-        write_machine(self.root, self.inventory, vm)
+        write_machine(self.root, self.inventory, vm, self.http)
         write_builder(self.root, self.inventory)
 
     def create(self, name, *, onboarding_key="", sync=True):
@@ -914,6 +920,11 @@ def accepted_gate(command, inventory, host_name):
         key_stdin = True
         parts = parts[:-1]
     if parts == ["box-status"] and not key_stdin:
+        return parts
+    if parts == ["registry", "backup"] and not key_stdin:
+        registry = inventory.lab.registry_vm
+        if not registry or inventory.vm(registry).host != host_name:
+            raise VmbootError(f"Refused relay command {command!r}.")
         return parts
     if len(parts) != 2 or parts[0] not in GATE_ACTIONS:
         raise VmbootError(f"Refused relay command {command!r}.")

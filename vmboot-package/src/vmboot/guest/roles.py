@@ -575,9 +575,20 @@ def _pull_listed(runner, images):
         before = _label_version(runner, image)
         before_text = _shown_version(image, before, present=before is not None)
         print(f"Pulling {image}.")
-        result = runner.run(["docker", "pull", image])
+        result = runner.run(["docker", "pull", image], check=False)
         if result.code != 0:
-            raise VmbootError(result.detail(f"Could not pull {image}."))
+            fallback = os.environ.get("VMBOOT_FALLBACK_IMAGE", "")
+            vmboot_image = os.environ.get("VMBOOT_IMAGE", "")
+            if image == vmboot_image and fallback:
+                print(f"Falling back to {fallback}.")
+                pulled = runner.run(["docker", "pull", fallback], check=False)
+                if pulled.code != 0:
+                    raise VmbootError(pulled.detail(f"Could not pull {fallback}."))
+                tagged = runner.run(["docker", "tag", fallback, image], check=False)
+                if tagged.code != 0:
+                    raise VmbootError(tagged.detail(f"Could not tag {image}."))
+            else:
+                raise VmbootError(result.detail(f"Could not pull {image}."))
         after = _label_version(runner, image)
         after_text = _shown_version(image, after, present=True)
         print(f"Pulled {image}. {before_text} -> {after_text}")

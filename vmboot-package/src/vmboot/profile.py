@@ -2,6 +2,8 @@
 
 import json
 import sys
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 from vmboot.assets import assemble_guest, bootstrap_sh, common_rb
@@ -36,6 +38,7 @@ image_source = "ghcr"
 box = "debian/trixie64"
 box_version = "13.20260519.1"
 box_url = "https://pyt3r.github.io/stratum-vmboot/boxes/debian/trixie64.json"
+public_boxes = "https://pyt3r.github.io/stratum-vmboot/boxes"
 box_namespace = "{prefix}"
 image_namespace = "{prefix}"
 ghcr_domain = "ghcr.io"
@@ -69,7 +72,56 @@ path = "../vmboot/vmboot-package"
 """
 
 
-def _box_settings(inventory, vm):
+def catalog_reachable(url, probe=None):
+    if not url:
+        return False
+    if probe is not None:
+        try:
+            return int(probe(url) or 0) == 200
+        except (TypeError, ValueError, OSError):
+            return False
+    try:
+        with urllib.request.urlopen(url, timeout=5) as response:
+            return response.status == 200
+    except (urllib.error.URLError, OSError, ValueError):
+        return False
+
+
+def _registry_fallback_url(inventory, vm):
+    box = vm.box or inventory.lab.box
+    if inventory.lab.registry_vm and vm.name != inventory.lab.registry_vm:
+        return inventory.lab.registry_catalog_url(box)
+    if box == inventory.lab.box and inventory.lab.box_url:
+        return inventory.lab.box_url
+    return ""
+
+
+def preferred_catalog_url(inventory, vm):
+    box = vm.box or inventory.lab.box
+    public = inventory.lab.public_catalog_url(box)
+    if public:
+        return public
+    return _registry_fallback_url(inventory, vm)
+
+
+def resolved_catalog_url(inventory, vm, probe=None):
+    """Public catalog when it answers, otherwise the registry catalog."""
+    box = vm.box or inventory.lab.box
+    public = inventory.lab.public_catalog_url(box)
+    if public and catalog_reachable(public, probe):
+        return public
+    fallback = _registry_fallback_url(inventory, vm)
+    if fallback:
+        return fallback
+    return preferred_catalog_url(inventory, vm)
+
+
+def public_catalog_up(inventory, box, probe=None):
+    url = inventory.lab.public_catalog_url(box)
+    return bool(url) and catalog_reachable(url, probe)
+
+
+def _box_settings(inventory, vm, probe=None):
     box = vm.box or inventory.lab.box
     pinned = vm.box_version
     if pinned:
@@ -81,10 +133,11 @@ def _box_settings(inventory, vm):
     else:
         version = ""
         check = True
-    url = ""
-    if inventory.lab.registry_vm and vm.name != inventory.lab.registry_vm:
-        url = f"{inventory.lab.boxes_url}/{box}/catalog.json"
-    elif box == inventory.lab.box and inventory.lab.box_url:
+    if probe is None:
+        url = preferred_catalog_url(inventory, vm)
+    else:
+        url = resolved_catalog_url(inventory, vm, probe)
+    if not url and box == inventory.lab.box and inventory.lab.box_url:
         url = inventory.lab.box_url
     return box, version, check, url
 
@@ -112,6 +165,7 @@ def _bootstrap_values(inventory, vm):
     return {
         "VMBOOT_SOURCE": source,
         "VMBOOT_IMAGE": image,
+        "VMBOOT_FALLBACK_IMAGE": inventory.lab.vmboot_fallback(vm),
         "GHCR_DOMAIN": inventory.lab.ghcr_domain,
         "GHCR_USER": inventory.lab.ghcr_user,
         "VMBOOT_WORK": guest.work_dir,
@@ -124,9 +178,9 @@ def _bootstrap_values(inventory, vm):
     }
 
 
-def machine_profile(root, inventory, vm):
+def machine_profile(root, inventory, vm, probe=None):
     root = Path(root)
-    box, version, check, url = _box_settings(inventory, vm)
+    box, version, check, url = _box_settings(inventory, vm, probe)
     generated = machine_dir(root, vm.name) / ".generated"
     overlay = machine_dir(root, vm.name) / "overlay"
     guest_dir = assemble_guest(root)
@@ -164,7 +218,7 @@ def builder_profile(root, inventory):
         "common_rb": str(common_rb().resolve()),
         "ghcr_token": str(inventory.lab.token_path(root).resolve()),
         "vmboot_src": str(inventory.vmboot_src(root).resolve()),
-        "box_url_prefix": inventory.lab.boxes_url,
+        "box_url_prefix": inventory.lab.public_boxes or inventory.lab.boxes_url,
         "parent_url": "",
         "name_prefix": inventory.lab.name_prefix,
         "guest": _guest_profile(inventory),
@@ -188,11 +242,11 @@ def _vagrantfile(template):
     return template.format(common=common)
 
 
-def write_machine(root, inventory, vm):
+def write_machine(root, inventory, vm, probe=None):
     dest = machine_dir(root, vm.name)
     dest.mkdir(parents=True, exist_ok=True)
     write_generated(root, inventory, vm)
-    _write_json(dest / "profile.json", machine_profile(root, inventory, vm))
+    _write_json(dest / "profile.json", machine_profile(root, inventory, vm, probe))
     vagrantfile = dest / "Vagrantfile"
     text = _vagrantfile(VAGRANTFILE)
     if not vagrantfile.is_file() or vagrantfile.read_text() != text:
@@ -211,12 +265,12 @@ def write_builder(root, inventory):
     return dest
 
 
-def render_lab(root, inventory=None):
+def render_lab(root, inventory=None, probe=None):
     root = Path(root)
     inventory = inventory or load_inventory(root / "vm" / "inventory.toml")
     assemble_guest(root)
     for vm in inventory.vms:
-        write_machine(root, inventory, vm)
+        write_machine(root, inventory, vm, probe)
     write_builder(root, inventory)
     from vmboot.host.tasks import write_tasks
 

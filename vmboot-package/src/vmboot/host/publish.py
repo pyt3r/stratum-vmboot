@@ -7,12 +7,12 @@ import tomllib
 from datetime import UTC, datetime
 from pathlib import Path
 
-from vmboot.artifacts import STAMPED_TAG
+from vmboot.artifacts import STAMPED_TAG, split_channels, version_key
 from vmboot.errors import VmbootError
 from vmboot.host.registry_store import images_container
 
 _VERSION_LINE = re.compile(r'^(version\s*=\s*)"[^"]*"', re.MULTILINE)
-_DIST_VERSION = re.compile(r"^[^-]+-(\d+(?:\.\d+)*)(?:-.*\.whl|\.tar\.gz)$")
+_DIST_VERSION = re.compile(r"^[^-]+-(\d+(?:\.\d+)*(?:\.dev)?)(?:-.*\.whl|\.tar\.gz)$")
 _STAGE_IGNORE = shutil.ignore_patterns(
     "__pycache__", "*.pyc", ".pytest_cache", ".ruff_cache", "dist", ".venv"
 )
@@ -36,6 +36,11 @@ def release_version(base, stamp):
     if not match:
         raise VmbootError(f"Invalid version base {base}.")
     return f"{match.group(1)}.{match.group(2)}.{stamp}"
+
+
+def lab_version(base, stamp):
+    """Local registry artifacts. Public catalogs keep MAJOR.MINOR.<stamp>."""
+    return release_version(base, stamp) + ".dev"
 
 
 def read_version(path):
@@ -70,7 +75,7 @@ def stage_package(root, package, source, stamp):
         shutil.rmtree(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
     shutil.copytree(source, dest, ignore=_STAGE_IGNORE)
-    version = release_version(read_version(dest / "pyproject.toml"), stamp)
+    version = lab_version(read_version(dest / "pyproject.toml"), stamp)
     rewrite_version(dest / "pyproject.toml", version)
     return dest, version
 
@@ -85,12 +90,11 @@ def stale_files(names, keep=KEEP_VERSIONS):
         match = _DIST_VERSION.match(name)
         if match:
             versions.setdefault(match.group(1), []).append(name)
-    ordered = sorted(
-        versions,
-        key=lambda version: tuple(int(part) for part in version.split(".")),
-        reverse=True,
-    )
-    return [name for version in ordered[keep:] for name in sorted(versions[version])]
+    public, dev = split_channels(versions)
+    stale = set(sorted(public, key=version_key, reverse=True)[keep:])
+    stale.update(sorted(dev, key=version_key, reverse=True)[keep:])
+    ordered = sorted(stale, key=version_key, reverse=True)
+    return [name for version in ordered for name in sorted(versions[version])]
 
 
 def newest_dist_version(names):
@@ -104,13 +108,14 @@ def newest_dist_version(names):
         found.append(match.group(1))
     if not found:
         return ""
-    return max(found, key=lambda version: tuple(int(part) for part in version.split(".")))
+    return max(found, key=version_key)
 
 
 def stale_tags(tags, keep=KEEP_IMAGE_TAGS):
-    """Stamped image tags past the newest `keep`.
+    """Stamped image tags past the newest `keep` in each channel.
 
-    `latest` and any tag that is not `X.Y.<14 digits>` stay.
+    `latest` and any tag that is not `X.Y.<14 digits>` or that stamp plus `.dev` stay.
+    Public tags and `.dev` tags are kept separately.
     """
     stamped = []
     seen = set()
@@ -120,12 +125,10 @@ def stale_tags(tags, keep=KEEP_IMAGE_TAGS):
             continue
         seen.add(tag)
         stamped.append(tag)
-    ordered = sorted(
-        stamped,
-        key=lambda tag: tuple(int(part) for part in tag.split(".")),
-        reverse=True,
-    )
-    return ordered[keep:]
+    public, dev = split_channels(stamped)
+    stale = sorted(public, key=version_key, reverse=True)[keep:]
+    stale.extend(sorted(dev, key=version_key, reverse=True)[keep:])
+    return stale
 
 
 class Publisher:
@@ -204,7 +207,7 @@ class Publisher:
         source = self.lab.inventory.package_dir(self.lab.root, spec.package)
         context = self.lab.inventory.context_dir(self.lab.root, spec.context)
         base = read_version(source / "pyproject.toml")
-        version = release_version(base, stamp)
+        version = lab_version(base, stamp)
         package_version = self._published_version(spec.package)
         index = self.lab.inventory.lab.pypi_url
         build_args = [

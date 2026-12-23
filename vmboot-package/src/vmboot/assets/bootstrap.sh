@@ -157,7 +157,15 @@ else
     tr -d '[:space:]' < "${VMBOOT_GHCR_TOKEN}" \
       | docker login "${GHCR_DOMAIN}" -u "${GHCR_USER}" --password-stdin >/dev/null
   fi
-  docker pull "${VMBOOT_IMAGE}"
+  if ! docker pull "${VMBOOT_IMAGE}"; then
+    if [[ -z "${VMBOOT_FALLBACK_IMAGE:-}" ]]; then
+      echo "Could not pull ${VMBOOT_IMAGE}." >&2
+      exit 1
+    fi
+    echo "Falling back to ${VMBOOT_FALLBACK_IMAGE}."
+    docker pull "${VMBOOT_FALLBACK_IMAGE}"
+    docker tag "${VMBOOT_FALLBACK_IMAGE}" "${VMBOOT_IMAGE}"
+  fi
 fi
 
 install_wrapper() {
@@ -173,6 +181,7 @@ fi
 run() {
   exec docker run --rm -i \\
     -e VMBOOT_IMAGE \\
+    -e VMBOOT_FALLBACK_IMAGE \\
     -e VMBOOT_SOURCE \\
     -e GHCR_DOMAIN \\
     -e GHCR_USER \\

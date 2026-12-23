@@ -165,7 +165,7 @@ jobs:
       packages: read
     env:
       VERSION: ${{ needs.plan.outputs.version }}
-      IMAGE: ${{ needs.plan.outputs.image }}:${{ needs.plan.outputs.publish == 'true' && needs.plan.outputs.version || 'latest' }}
+      IMAGE: ${{ needs.plan.outputs.publish == 'true' && format('pyt3r/vmboot:{0}', needs.plan.outputs.version) || format('{0}:latest', needs.plan.outputs.image) }}
       VAGRANT_DEFAULT_PROVIDER: libvirt
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -196,25 +196,13 @@ jobs:
       - name: Download the parent box
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          mkdir -p boxes
-          gh release download "$PARENT_TAG" --pattern "$PARENT_BOX" --dir boxes
-          echo "$PARENT_SHA256  boxes/$PARENT_BOX" | sha256sum -c -
+        run: scripts/download_parent.sh boxes
       - name: Build both boxes
         env:
           GHCR_TOKEN: ${{ github.token }}
         run: |
-          install -d -m 700 ci/secrets
-          (umask 077 && printf '%s' "$GHCR_TOKEN" > ci/secrets/ghcr-token)
-          cd ci
           # sg gives this step the libvirt group without a new login.
-          sg libvirt -c "../.venv/bin/vmboot host box build base --version $VERSION \
-            --parent ../boxes/$PARENT_BOX --image $IMAGE \
-            --output ../boxes/stratum-base-$VERSION.box"
-          sg libvirt -c "../.venv/bin/vmboot host box build agent --version $VERSION \
-            --parent ../boxes/stratum-base-$VERSION.box --image $IMAGE \
-            --output ../boxes/stratum-agent-$VERSION.box"
-          rm -rf secrets
+          sg libvirt -c "scripts/build_boxes.sh $VERSION $IMAGE boxes/$PARENT_BOX boxes"
       - name: Boot each box twice
         run: |
           for role in base agent; do
@@ -253,8 +241,8 @@ jobs:
         run: |
           gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases" \
             | python3 scripts/box_catalog.py site
-      - uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b # v4
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
           path: site
       - id: deploy
-        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

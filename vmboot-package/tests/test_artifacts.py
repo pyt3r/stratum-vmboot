@@ -25,7 +25,11 @@ PIN = "13.20260519.1"
 
 
 def test_stamped_versions_ignore_latest_and_count_what_is_newer():
-    assert stamped_versions(["latest", NEW, "nope", OLD, NEW]) == (OLD, NEW)
+    assert stamped_versions(["latest", NEW, "nope", OLD, NEW, NEW + ".dev"]) == (
+        OLD,
+        NEW,
+        NEW + ".dev",
+    )
     assert behind_text(OLD, ["latest", OLD, NEW]) == ("1", NEW)
     assert behind_text(NEW, [OLD, NEW]) == ("0", NEW)
     assert behind_text("0.1.20200101000000", [OLD, NEW]) == (">2 (pruned)", NEW)

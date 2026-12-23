@@ -7,8 +7,10 @@ from dataclasses import dataclass
 from vmboot.guest.stack import HELD_BACK
 from vmboot.host.actions import release_names
 
-STAMPED_TAG = re.compile(r"^\d+\.\d+\.\d{14}$")
-_STAMPED_IN_TEXT = re.compile(r"\d+\.\d+\.\d{14}")
+STAMPED_TAG = re.compile(r"^\d+\.\d+\.\d{14}(?:\.dev)?$")
+PUBLIC_TAG = re.compile(r"^\d+\.\d+\.\d{14}$")
+DEV_TAG = re.compile(r"^\d+\.\d+\.\d{14}\.dev$")
+_STAMPED_IN_TEXT = re.compile(r"\d+\.\d+\.\d{14}(?:\.dev)?")
 VERSION_LABEL = "org.opencontainers.image.version"
 PACKAGE_NAME_LABEL = "io.stratum.package.name"
 PACKAGE_VERSION_LABEL = "io.stratum.package.version"
@@ -39,8 +41,39 @@ class ReportRow:
         return {column: getattr(self, column) for column in _COLUMNS}
 
 
+def is_dev_version(version):
+    return str(version).endswith(".dev")
+
+
 def version_key(version):
-    return tuple(int(part) for part in str(version).split("."))
+    text = str(version)
+    dev = 0
+    if text.endswith(".dev"):
+        text = text[: -len(".dev")]
+        dev = 1
+    parts = []
+    for part in text.split("."):
+        if part.isdigit():
+            parts.append(int(part))
+        else:
+            parts.append(0)
+    return (*parts, dev)
+
+
+def split_channels(versions):
+    public = []
+    dev = []
+    seen = set()
+    for version in versions:
+        version = str(version)
+        if not version or version in seen:
+            continue
+        seen.add(version)
+        if is_dev_version(version):
+            dev.append(version)
+        else:
+            public.append(version)
+    return public, dev
 
 
 def stamped_versions(values):

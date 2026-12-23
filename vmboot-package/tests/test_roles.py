@@ -475,6 +475,30 @@ def test_pull_images_adds_vmboot_and_logs_in_to_ghcr(tmp_path, monkeypatch):
     assert not any("up" in args for args in runner.calls)
 
 
+def test_pull_images_falls_back_to_the_registry_copy(tmp_path, monkeypatch):
+    monkeypatch.setenv("VMBOOT_SOURCE", "ghcr")
+    monkeypatch.setenv("VMBOOT_IMAGE", "pyt3r/vmboot:latest")
+    monkeypatch.setenv("VMBOOT_FALLBACK_IMAGE", "registry.example/lab/vmboot:latest")
+    paths = _image_guest(tmp_path)
+    runner = ImageRunner()
+    original = runner.run
+
+    def run(args, **kwargs):
+        if args[:2] == ["docker", "pull"] and args[-1] == "pyt3r/vmboot:latest":
+            runner.calls.append(list(args))
+            return Result(1, "", "missing")
+        return original(args, **kwargs)
+
+    runner.run = run
+    assert pull_images(paths, runner) == 0
+    pulls = [args[-1] for args in runner.calls if args[:2] == ["docker", "pull"]]
+    assert "pyt3r/vmboot:latest" in pulls
+    assert "registry.example/lab/vmboot:latest" in pulls
+    assert ["docker", "tag", "registry.example/lab/vmboot:latest", "pyt3r/vmboot:latest"] in [
+        list(args) for args in runner.calls
+    ]
+
+
 def test_pull_images_skips_vmboot_when_the_source_is_a_mount(tmp_path, monkeypatch):
     monkeypatch.setenv("VMBOOT_SOURCE", "mount")
     monkeypatch.setenv("VMBOOT_IMAGE", "vmboot:local")

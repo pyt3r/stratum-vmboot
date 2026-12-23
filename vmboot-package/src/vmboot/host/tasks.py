@@ -106,6 +106,7 @@ def render_tasks(inventory):
                     ["host", "publish", "image"],
                     _presentation(),
                 ),
+                _task("Backup Registry", ["host", "registry", "backup"], _presentation()),
                 _sequence(
                     "Package & Push Python then Images (all)",
                     ["Package & Push Python (all)", "Package & Push Images (all)"],

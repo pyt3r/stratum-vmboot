@@ -19,11 +19,9 @@ Open a pull request against `master`. CI runs ruff, pytest, and a build of the g
 A box build needs Vagrant and either provider, but no registry VM. The parent box is attached to the `debian-trixie64-13.20260519.1` release.
 
 ```bash
-cd ci
-../.venv/bin/vmboot host box build base --version 0.0.20261223120000 --parent PARENT.box --output base.box
-../.venv/bin/vmboot host box build agent --version 0.0.20261223120000 --parent base.box --output agent.box
-cd ..
-.venv/bin/python scripts/boot_test.py agent 0.0.20261223120000 ci/agent.box
+scripts/download_parent.sh boxes
+scripts/build_boxes.sh 0.0.20261223120000 pyt3r/vmboot:0.0.20261223120000 boxes/debian-trixie64-13.20260519.1-libvirt-amd64.box boxes
+.venv/bin/python scripts/boot_test.py agent 0.0.20261223120000 boxes/stratum-agent-0.0.20261223120000.box
 ```
 
 Vagrant keeps an installed box, so rebuild under a new version, or run `vagrant box remove stratum/base --box-version 0.0.20261223120000` first.

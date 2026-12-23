@@ -57,6 +57,7 @@ def render_bootstrap_env(inventory, vm):
         {
             "VMBOOT_SOURCE": source,
             "VMBOOT_IMAGE": image,
+            "VMBOOT_FALLBACK_IMAGE": inventory.lab.vmboot_fallback(vm),
             "GHCR_DOMAIN": inventory.lab.ghcr_domain,
             "GHCR_USER": inventory.lab.ghcr_user,
             "VMBOOT_WORK": guest.work_dir,

@@ -9,12 +9,13 @@ import tempfile
 from dataclasses import replace
 from pathlib import Path
 
+from vmboot.artifacts import STAMPED_TAG, split_channels
 from vmboot.errors import VmbootError
-from vmboot.host.publish import read_version, release_version, utc_stamp
+from vmboot.host.publish import lab_version, read_version, utc_stamp
 from vmboot.host.vagrant import Vagrant
 
 _PART = re.compile(r"^[A-Za-z0-9_.-]+$")
-_STAMPED_VERSION = re.compile(r"^\d+\.\d+\.\d{14}$")
+_STAMPED_VERSION = STAMPED_TAG
 # QEMU and libvirt both consume this box format.
 BOX_FORMAT = "libvirt"
 # A GitHub release asset has to be smaller than this.
@@ -73,8 +74,11 @@ def stale_box_versions(name, versions, keep=KEEP_BOX_VERSIONS, pinned=(), namesp
             continue
         seen.add(version)
         unique.append(version)
+    public, dev = split_channels(unique)
+    kept = set(sorted(public, key=_version_key, reverse=True)[:keep])
+    kept.update(sorted(dev, key=_version_key, reverse=True)[:keep])
+    kept.update(held & seen)
     ordered = sorted(unique, key=_version_key, reverse=True)
-    kept = set(ordered[:keep]) | (held & seen)
     return [version for version in ordered if version not in kept]
 
 
@@ -187,6 +191,17 @@ def recompress_box(path, runner):
             packed.unlink(missing_ok=True)
 
 
+def _provider_url(catalog, version):
+    for item in catalog.get("versions") or []:
+        if str(item.get("version")) != str(version):
+            continue
+        for provider in item.get("providers") or []:
+            url = str(provider.get("url") or "")
+            if url:
+                return url
+    return ""
+
+
 def file_catalog(name, version, path):
     """Vagrant catalog for one box file on this machine."""
     path = Path(path).resolve()
@@ -248,7 +263,7 @@ class Boxes:
         _require_name(found[0])
         return found
 
-    def build(self, role, version, output, *, parent_file="", image=""):
+    def build(self, role, version, output, *, parent_file="", image="", parent_version=""):
         """Build one box file without a registry VM.
 
         `parent_file` is the parent .box on disk. The agent needs the base box of
@@ -262,7 +277,8 @@ class Boxes:
         if parent_file and not Path(parent_file).is_file():
             raise VmbootError(f"Missing {parent_file}.")
         inventory = self.lab.inventory
-        parent_version = version if role == "agent" else inventory.lab.box_version
+        if not parent_version:
+            parent_version = version if role == "agent" else inventory.lab.box_version
         if image:
             lab = replace(inventory.lab, vmboot_image=image, vmboot_source="ghcr")
             inventory = replace(inventory, lab=lab)
@@ -291,26 +307,88 @@ class Boxes:
         return 0
 
     def package(self, role, stamp=""):
-        lab = self.lab.inventory.lab
         name, parent, build_layer = self._role(role)
         self.lab.inventory.require_registry()
         registry = self.lab.registry()
         parent_version = self._parent_version(build_layer, self._read_catalog(registry, parent))
-        version = release_version(
+        version = lab_version(
             read_version(self.lab.root / "pyproject.toml"),
             stamp or utc_stamp(),
         )
         print(f"Packaging {name} {version}.")
-        env = {
-            "STRATUM_BUILD_PARENT": parent,
-            "STRATUM_BUILD_PARENT_URL": f"{lab.boxes_url}/{parent}/catalog.json",
-            "STRATUM_BUILD_PARENT_VERSION": parent_version,
-            "STRATUM_BUILD_LAYER": build_layer,
-        }
+        parent_file = self._parent_file(parent, parent_version)
         dest = self.lab.root / "build" / "boxes" / f"{name.replace('/', '-')}-{version}.box"
-        self._build(env, dest)
+        self.build(
+            role,
+            version,
+            dest,
+            parent_file=str(parent_file),
+            parent_version=parent_version,
+        )
         self.push(name, version, dest, f"{parent} {parent_version}")
         return 0
+
+    def box_path(self, name, version):
+        return self.lab.root / "build" / "boxes" / f"{name.replace('/', '-')}-{version}.box"
+
+    def _parent_file(self, name, version):
+        path = self.box_path(name, version)
+        if path.is_file():
+            return path
+        url = self._box_download_url(name, version)
+        if url:
+            self._download(url, path)
+            return path
+        if name == self.lab.inventory.lab.box:
+            self._repackage_parent(path)
+            return path
+        raise VmbootError(f"Missing {path}. Download {name} {version} first.")
+
+    def _box_download_url(self, name, version):
+        lab = self.lab.inventory.lab
+        public = lab.public_catalog_url(name)
+        if public:
+            found = _provider_url(self._fetch_json(public), version)
+            if found:
+                return found
+        if lab.boxes_url:
+            found = _provider_url(self._read_catalog(self.lab.registry(), name), version)
+            if found:
+                return found
+            return f"{lab.boxes_url}/{name}/{version}/{BOX_FORMAT}.box"
+        return ""
+
+    def _fetch_json(self, url):
+        fetched = self.lab.runner.run(["curl", "-fsSL", url], check=False)
+        if fetched.code != 0 or not fetched.out.strip():
+            return {}
+        try:
+            data = json.loads(fetched.out)
+        except json.JSONDecodeError:
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    def _download(self, url, dest):
+        dest = Path(dest)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        fetched = self.lab.runner.run(["curl", "-fsSL", "-o", str(dest), url], check=False)
+        if fetched.code != 0 or not dest.is_file():
+            raise VmbootError(fetched.detail(f"Could not download {url}."))
+
+    def _repackage_parent(self, dest):
+        lab = self.lab.inventory.lab
+        out_dir = dest.parent
+        out_dir.mkdir(parents=True, exist_ok=True)
+        packaged = out_dir / "package.box"
+        packaged.unlink(missing_ok=True)
+        self.lab.runner.run(
+            ["vagrant", "box", "repackage", lab.box, BOX_FORMAT, lab.box_version],
+            cwd=out_dir,
+            check=True,
+        )
+        if not packaged.is_file():
+            raise VmbootError("vagrant box repackage did not write package.box.")
+        packaged.replace(dest)
 
     def published(self, name):
         _require_name(name)

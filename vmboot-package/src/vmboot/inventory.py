@@ -95,6 +95,7 @@ class LabInfo:
     guest: GuestLayout = GuestLayout()
     provision_tag: str = DEFAULT_PROVISION_TAG
     box_url: str = ""
+    public_boxes: str = ""
 
     @property
     def registry_host(self):
@@ -126,6 +127,24 @@ class LabInfo:
         if self.vmboot_source == "registry":
             return "registry", self.vmboot_registry_image
         return self.vmboot_source, self.vmboot_image
+
+    def vmboot_fallback(self, vm):
+        source, image = self.vmboot_for(vm)
+        if source != "ghcr" or not self.vmboot_registry_image:
+            return ""
+        if self.vmboot_registry_image == image:
+            return ""
+        return self.vmboot_registry_image
+
+    def public_catalog_url(self, box):
+        if not self.public_boxes or not box:
+            return ""
+        return f"{self.public_boxes.rstrip('/')}/{box}.json"
+
+    def registry_catalog_url(self, box):
+        if not self.boxes_url or not box:
+            return ""
+        return f"{self.boxes_url}/{box}/catalog.json"
 
     def image_ref(self, spec):
         if self.image_source == "ghcr":
@@ -323,6 +342,7 @@ def load_inventory(path):
             box=raw_lab["box"],
             box_version=raw_lab["box_version"],
             box_url=raw_lab.get("box_url") or "",
+            public_boxes=raw_lab.get("public_boxes") or "",
             ghcr_domain=raw_lab["ghcr_domain"],
             ghcr_user=raw_lab["ghcr_user"],
             core_vm=raw_lab.get("core_vm") or "",
