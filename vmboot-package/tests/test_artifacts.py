@@ -72,7 +72,7 @@ def test_action_rules_for_boxes_images_containers_and_wheels():
     assert refresh.current == MID
     assert refresh.latest == WHEEL
     assert refresh.action == "vmboot-refresh-and-wait-uat"
-    publish = rows[("-", "package", "vmboot-package")]
+    publish = rows[("-", "package", "vmboot")]
     assert publish.action == "Package & Push Images (all)"
     scoped = report_rows(inventory, _registry(), _guests(), vm="dev")
     assert all(row.vm == "dev" for row in scoped)
@@ -115,7 +115,7 @@ def test_ghcr_mode_skips_wheel_rows_and_does_not_compare_images(tmp_path):
     assert rows[("dev", "package", "vmboot")].current == "ghcr, not compared"
     assert rows[("uat", "image", "app:latest")].current == "ghcr, not compared"
     assert ("uat", "package", "app-package") not in rows
-    assert ("-", "package", "vmboot-package") not in rows
+    assert ("-", "package", "vmboot") not in rows
     container = rows[("uat", "container", "app-app-1")]
     assert container.current == "ghcr, not compared"
     assert container.action == "vmboot-update-containers-uat"
@@ -145,13 +145,13 @@ def _registry():
         "boxes": {"lab/agent": [OLD, NEW], "debian/trixie64": [PIN]},
         "wheels": {
             "app-package": [MID, WHEEL],
-            "vmboot-package": [MID, NEW],
+            "vmboot": [MID, NEW],
         },
         "images": {
             "vmboot": {
                 "tags": [OLD, NEW, "latest"],
                 "version": NEW,
-                "packages": {"vmboot-package": MID},
+                "packages": {"vmboot": MID},
                 "digests": {f"sha256:{OLD}": OLD, f"sha256:{NEW}": NEW},
             },
             "app": {
@@ -243,8 +243,8 @@ def _fetch(path, headers=None):
         return 200, {}, json.dumps({"versions": [{"version": OLD}, {"version": NEW}]})
     if path == "/boxes/debian/trixie64/catalog.json":
         return 200, {}, json.dumps({"versions": [{"version": PIN}]})
-    if path == "/pypi/simple/vmboot-package/":
-        return 200, {}, f'<a href="vmboot_package-{MID}-py3-none-any.whl">x</a>'
+    if path == "/pypi/simple/vmboot/":
+        return 200, {}, f'<a href="vmboot-{MID}-py3-none-any.whl">x</a>'
     if path == "/pypi/simple/app-package/":
         return 200, {}, f'<a href="app_package-{WHEEL}-py3-none-any.whl">x</a>'
     if path == "/v2/lab/vmboot/tags/list":

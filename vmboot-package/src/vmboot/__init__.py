@@ -2,4 +2,4 @@
 
 import importlib.metadata
 
-__version__ = importlib.metadata.version("vmboot-package")
+__version__ = importlib.metadata.version("vmboot")

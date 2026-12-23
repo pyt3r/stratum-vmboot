@@ -1,52 +1,53 @@
-# stratum-vmboot
+# vmboot
 
-Lab CLI repo for Stratum. Python packages share two virtual environments at the repo root: `.venv` for tests and code, and `.venv-ide` for notebooks.
+vmboot boots and updates a small lab of Vagrant VMs from one inventory file. It runs Debian guests on QEMU (macOS) or libvirt (Linux), installs Docker in each one, joins it to your Tailscale tailnet, and keeps its containers current. An admin VM with [Komodo](https://komo.do) and a private registry VM are optional.
 
-The lab checkout is the sibling repo `../stratum-platform`. It installs `vmboot-package` from this tree and builds the lab `vmboot` image from `vmboot-package/`.
+The guests are amd64. They run at full speed on an Intel or AMD host, and slowly under emulation elsewhere.
 
-## Setup
-
-Requires [uv](https://docs.astral.sh/uv/). From the repo root:
-
-```bash
-make sync
-```
-
-That creates `.venv` and installs every workspace package in editable mode, plus the shared `dev` tools (pytest, ruff). It also creates `.venv-ide`, which is that environment plus Jupyter. Cursor uses `.venv/bin/python` for code and tests. Notebooks use `.venv-ide`. Do not set `PYTHONPATH`.
-
-Each environment imports workspace packages through an editable install. A `.pth` file in `site-packages` points at the package source, so `import vmboot` reads the source tree and edits show up on the next import. `make build` writes an sdist and wheel under `dist/` and is not how either environment imports the package.
-
-## Everyday commands
-
-```bash
-make test                          # all packages
-make test PKG=vmboot-package       # one package
-make lint
-make fmt
-make build                         # sdist and wheel for every member
-make build PKG=vmboot-package
-```
-
-Inside `vmboot-package/`, `make test`, `make lint`, and `make build` do the same job for that package.
-
-## Layout
-
-| Path | Role |
+| Published as | Where |
 | --- | --- |
-| `pyproject.toml` | Workspace root and shared dependencies |
-| `uv.lock` | Locked resolution for the whole workspace |
-| `.venv/` | Environment for tests and code (not committed) |
-| `.venv-ide/` | `.venv` plus Jupyter, for notebooks (not committed) |
-| `vmboot-package/` | Lab CLI. Distribution `vmboot-package`, import `vmboot`, command `vmboot` |
-| `scripts/stage.py` | Stamp a package version onto `build/stage/<package>` for release |
-| `.github/workflows/` | CI, and release of the wheel to Azure Artifacts and `vmboot` to GHCR |
+| Command line tool | `vmboot` on PyPI |
+| Guest image | `pyt3r/vmboot` on Docker Hub. `latest` is the newest release and `main` is the development build |
+| Vagrant boxes | `stratum/base` and `stratum/agent`, from this repository's GitHub releases |
 
-Add a library by giving it a `pyproject.toml` and listing it under `[tool.uv.workspace] members`. Put package-specific dependencies in that file. Put dependencies every package should have in the root `[project].dependencies`, then run `make lock` and `make sync`. List it in the release workflow's package matrix.
+## Quick start
 
-A package that needs a conflicting dependency or its own interpreter does not belong in this workspace.
+You need [Vagrant](https://developer.hashicorp.com/vagrant/install), Python 3.12 or newer, and a Tailscale account.
 
-## Release
+- macOS: `brew install qemu` and `vagrant plugin install vagrant-qemu --plugin-version 0.8.0`
+- Linux: QEMU, libvirt, and `vagrant plugin install vagrant-libvirt --plugin-version 0.12.2`
 
-People set MAJOR.MINOR in each package's `pyproject.toml` with patch `0`. `scripts/stage.py` replaces that patch on a staged copy. GitHub Actions publishes that stamp on every push to `master`, after CI passes. The wheel goes to Azure Artifacts. The vmboot image is `ghcr.io/pyt3r/stratum-vmboot/vmboot` at that version and at `:latest`. The image installs the wheel that was just published.
+```bash
+pip install vmboot
+mkdir my-lab && cd my-lab
+vmboot host init
+```
 
-`../stratum-platform` publishes the same wheel and image to the lab registry. The registry host and the desktop host both need this checkout beside the platform repo.
+`vmboot host init` writes `vm/inventory.toml` with one VM named `dev`. Set `tailnet` in that file. In the Tailscale admin console, create an OAuth client that can write auth keys for `tag:vmboot-dev`, and put its secret in `secrets/vms/dev/tailscale.env` as `TS_AUTHKEY=tskey-client-...`. Then create the VM:
+
+```bash
+vmboot host create dev
+```
+
+A GitHub token in `secrets/ghcr-token` is only needed when the inventory names a private GHCR image. See [vmboot-package/README.md](vmboot-package/README.md) for the inventory.
+
+## Use the boxes on their own
+
+`stratum/base` is Debian 13 with Docker and vmboot. `stratum/agent` adds the guest images, already pulled.
+
+```ruby
+Vagrant.configure("2") do |config|
+  config.vm.box = "stratum/agent"
+  config.vm.box_url = "https://pyt3r.github.io/stratum-vmboot/boxes/stratum/agent.json"
+end
+```
+
+The boxes carry Vagrant's standard insecure key, which Vagrant replaces on first boot. Each VM creates its own SSH host keys and machine ID.
+
+## Development
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). Report security problems as described in [SECURITY.md](SECURITY.md).
+
+## License
+
+[MIT](LICENSE)

@@ -302,7 +302,7 @@ def _publish_rows(inventory, registry):
     if inventory.lab.image_source == "ghcr":
         return []
     return [
-        _wheel_row(registry, "-", "vmboot", "vmboot-package", "Package & Push Images (all)"),
+        _wheel_row(registry, "-", "vmboot", "vmboot", "Package & Push Images (all)"),
     ]
 
 

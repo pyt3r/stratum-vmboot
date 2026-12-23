@@ -124,6 +124,12 @@ def _build_parser():
     box_commands.add_parser("mirror-base")
     package = box_commands.add_parser("package")
     package.add_argument("layer")
+    build = box_commands.add_parser("build", help="Build a box file without a registry VM.")
+    build.add_argument("layer", choices=("base", "agent"))
+    build.add_argument("--version", required=True)
+    build.add_argument("--output", required=True)
+    build.add_argument("--parent", default="", help="Parent .box file. The agent requires it.")
+    build.add_argument("--image", default="", help="vmboot image to pull into the box.")
 
     guest = commands.add_parser("guest")
     guest_commands = guest.add_subparsers(dest="guest_command", required=True)
@@ -275,6 +281,14 @@ def _dispatch(args):
             if args.layer not in {"base", "agent"}:
                 raise VmbootError("Package base or agent.")
             return boxes.package(args.layer)
+        if args.box_command == "build":
+            return boxes.build(
+                args.layer,
+                args.version,
+                args.output,
+                parent_file=args.parent,
+                image=args.image,
+            )
         raise VmbootError(f"Unknown box command {args.box_command}.")
     raise VmbootError(f"Unknown command {command}.")
 

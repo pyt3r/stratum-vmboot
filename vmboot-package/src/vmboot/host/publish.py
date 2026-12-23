@@ -213,7 +213,7 @@ class Publisher:
             "--build-arg",
             f"IMAGE_VERSION={version}",
             "--build-arg",
-            f"AZURE_INDEX_URL={index}",
+            f"PACKAGE_INDEX_URL={index}",
         ]
         file_args = ["-f", str(context / spec.dockerfile)] if spec.dockerfile else []
         host = self.lab.inventory.lab.registry_host

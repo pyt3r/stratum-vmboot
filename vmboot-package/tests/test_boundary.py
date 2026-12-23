@@ -1,10 +1,11 @@
+import re
 import zipfile
 from pathlib import Path
 
 from vmboot.assets import assemble_guest, bootstrap_sh, common_rb
 from vmboot.guest.roles import GuestPaths, discover_guest_paths
 from vmboot.inventory import load_inventory
-from vmboot.profile import init_lab, render_lab
+from vmboot.profile import builder_profile, init_lab, render_lab
 from vmboot.render import render_vm_env
 
 ROOT = Path(__file__).resolve().parent / "fixtures"
@@ -15,11 +16,40 @@ FORBIDDEN = (
     "dev-macbook",
     "uat-macbook",
     "uat-desktop",
-    "tail5f6047",
     "stratum/",
     "stratum-platform",
     "stratum-vps",
 )
+
+
+# Tailscale's generated tailnet names, such as tail followed by hex digits.
+TAILNET = re.compile(r"\btail[0-9a-f]{4,}\b")
+
+
+def test_package_names_no_real_tailnet():
+    hits = []
+    for folder in (SRC, Path(__file__).resolve().parent):
+        for path in folder.rglob("*"):
+            if path.is_file() and path.suffix != ".pyc":
+                hits.extend(
+                    f"{path}: {m}" for m in TAILNET.findall(path.read_text("utf-8", "ignore"))
+                )
+    assert hits == []
+
+
+def test_builder_ships_no_shared_identity():
+    builder = common_rb().read_text().split("def self.builder", 1)[1]
+    builder = builder.split("def self.providers", 1)[0]
+    assert "config.ssh.insert_key = false" in builder
+    assert "rm -f /etc/ssh/ssh_host_*" in builder
+    assert "truncate -s 0 /etc/machine-id" in builder
+    assert "ExecStart=/usr/bin/ssh-keygen -A" in builder
+
+
+def test_builder_pulls_only_the_managed_profile(tmp_path):
+    init_lab(tmp_path, platform="linux")
+    inventory = load_inventory(tmp_path / "vm" / "inventory.toml")
+    assert builder_profile(tmp_path, inventory)["compose_profiles"] == ["managed"]
 
 
 def test_src_has_no_lab_literals():

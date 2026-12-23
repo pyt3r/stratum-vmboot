@@ -1,0 +1,14 @@
+# Inventory for building the public boxes. It has no VMs and no registry.
+# Run from ci/: vmboot host box build <base|agent> --version X.Y.Z --output FILE
+
+[lab]
+title = "vmboot"
+tailnet = "unused"
+vmboot_image = "ghcr.io/pyt3r/stratum-vmboot/vmboot:latest"
+vmboot_source = "ghcr"
+image_source = "ghcr"
+box = "debian/trixie64"
+box_version = "13.20260519.1"
+box_namespace = "stratum"
+ghcr_domain = "ghcr.io"
+ghcr_user = "pyt3r"
