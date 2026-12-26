@@ -1,25 +1,103 @@
 # vmboot
 
-vmboot boots and updates a small lab of Vagrant VMs from one inventory file. On the machine that owns a VM it wraps Vagrant. Inside a guest it runs Docker Compose. It has no Python dependencies.
+vmboot turns one inventory file into a small lab of Vagrant VMs. On the machine that owns a VM it wraps Vagrant. Inside a guest it runs Docker Compose. It has no Python dependencies.
+
+This page is the package reference. The [project README](https://github.com/pyt3r/stratum-vmboot#quick-start) has the host install steps.
+
+## Quick start
+
+You also need Vagrant, with `vagrant-qemu` on macOS or `vagrant-libvirt` on Linux, and a Tailscale account.
 
 ```bash
 pip install vmboot
+mkdir my-lab && cd my-lab
 vmboot host init
 ```
 
-You also need Vagrant, with `vagrant-qemu` on macOS or `vagrant-libvirt` on Linux, and a Tailscale account. The [project README](https://github.com/pyt3r/stratum-vmboot#quick-start) has the full steps.
+`vmboot host init` writes `vm/inventory.toml` with one VM named `dev`. Set `tailnet` in that file. `ghcr_user` is only used when the guest logs in to GHCR with `secrets/ghcr-token`. Create a Tailscale OAuth client that can write auth keys for `tag:vmboot-dev`, and put its secret in `secrets/vms/dev/tailscale.env` as `TS_AUTHKEY=tskey-client-...`. Then:
+
+```bash
+vmboot host create dev
+vmboot host open dev
+```
 
 The guest image is `pyt3r/vmboot` on Docker Hub. `vmboot host init` points a new lab at `pyt3r/vmboot:latest`. The development build is `ghcr.io/pyt3r/stratum-vmboot/vmboot:latest`.
 
+## How a lab is laid out
+
+vmboot looks for `vm/inventory.toml` in the current directory or a parent. Hostnames, secret files, and generated Vagrant files live in that same tree.
+
+| Path | Role |
+| --- | --- |
+| `vm/inventory.toml` | Hosts, VMs, and lab settings |
+| `vm/machines/<name>/` | Generated `profile.json` and `Vagrantfile` |
+| `vm/guest/` | Optional overlay assembled into `build/guest/` and synced into each VM |
+| `secrets/vms/<vm>/tailscale.env` | That guest's Tailscale OAuth client secret |
+| `secrets/ghcr-token` | Optional GitHub token for private GHCR images |
+
+`vmboot host render` writes every profile and assembles `build/guest/` from the package assets plus the lab overlay. `vmboot host init` refuses to overwrite an existing inventory. It does not ship a tailnet name or a registry URL. The starter sets `box_url` to the mirrored Debian parent catalog, so a new lab does not need the closed Vagrant registry.
+
 ## Inventory
 
-Lab inventory, hostnames, and secret files live in the lab checkout. This package reads `vm/inventory.toml` from that tree and writes `profile.json` for Vagrant. `core_vm` and `registry_vm` are optional. `vmboot host render` writes every profile and assembles `build/guest/` from the package assets plus the lab's `vm/guest/` overlay. `vmboot host init` writes a one-VM starter inventory and refuses to overwrite. It does not ship a tailnet name or a registry URL. The starter sets `box_url` to the mirrored Debian parent catalog, so a new lab does not need the closed Vagrant registry.
+A one-VM lab needs `[lab]`, one `[hosts.<name>]`, and one `[[vms]]` block. `core_vm` and `registry_vm` are optional. Add them when you want an admin guest with Komodo or a private registry.
 
-Neutral defaults apply when the inventory omits them: prefix, box namespace, image namespace, and guest slug `vmboot`, work directory `/work/vmboot`, and compose project `vmboot`. A lab that needs today's names pins `title`, `box_namespace`, `image_namespace`, `[guest]`, `[tailscale]`, and `refresh = true` on the images that `host refresh` rebuilds.
+```toml
+[lab]
+title = "vmboot"
+tailnet = "your-tailnet"
+vmboot_image = "pyt3r/vmboot:latest"
+vmboot_source = "ghcr"
+image_source = "ghcr"
+box = "debian/trixie64"
+box_version = "13.20260519.1"
+box_url = "https://pyt3r.github.io/stratum-vmboot/boxes/debian/trixie64.json"
+public_boxes = "https://pyt3r.github.io/stratum-vmboot/boxes"
+ghcr_domain = "ghcr.io"
+ghcr_user = "replace-with-github-user"   # used only with secrets/ghcr-token
+name_prefix = "vmboot"
 
-`vmboot host tailscale-client <vm>` adds the guest tag to the tailnet policy and writes that guest's OAuth client secret. `--dry-run` prints the policy diff and stops.
+[hosts.local]
+platform = "darwin"   # or "linux"
+
+[[vms]]
+name = "dev"
+role = "dev"
+host = "local"
+order = 10
+sync = "copy"         # "mount" shares the lab tree with the guest
+cpus = 2
+memory = 2048
+```
+
+Tailscale hostnames are `{name_prefix}-{vm}`. Tags are `{name_prefix}-{role}`, one tag per role. A VM with no `box_version` floats to the latest catalog version.
+
+Neutral defaults apply when the inventory omits them: prefix, box namespace, image namespace, and guest slug `vmboot`, work directory `/work/vmboot`, and compose project `vmboot`. A lab that needs other names pins `title`, `box_namespace`, `image_namespace`, `[guest]`, `[tailscale]`, and `refresh = true` on the images that `host refresh` rebuilds.
+
+`[[python]]` and `[[images]]` name the packages and images that `host publish`, `release`, and `refresh` build. The starter inventory sets `image_source` and `vmboot_source` to `ghcr`, so a new lab pulls public images. Set both to `registry` to publish wheels and images on the lab registry VM.
+
+## Secrets
+
+Each guest needs `secrets/vms/<vm>/tailscale.env` with `TS_AUTHKEY=tskey-client-...`. That client can write auth keys for that guest's tag only.
+
+`vmboot host tailscale-client <vm>` adds the guest tag to the tailnet policy and writes that secret. It reads a provisioning client from `secrets/tailscale.env` (`TS_APIKEY`, or `TS_CLIENTID` and `TS_AUTHKEY`). `--dry-run` prints the policy diff and stops.
 
 `secrets/ghcr-token` is optional. Without it, guests pull public images and skip the GHCR login.
+
+## Commands
+
+Run host commands from the lab checkout. Guest commands run inside a VM, usually through `vmboot host update` or the matching host wrapper.
+
+| Command | What it does |
+| --- | --- |
+| `vmboot host init` | Write a one-VM starter inventory |
+| `vmboot host create\|update\|start\|stop\|restart\|delete <vm>` | Lifecycle for one VM. `--group <host>` runs the same verb on that host's VMs |
+| `vmboot host open <vm>` | SSH into the guest |
+| `vmboot host view` | Show Vagrant state on this machine |
+| `vmboot host render` | Rewrite profiles and assemble the guest tree |
+| `vmboot host pull-images <vm>` | Pull images in a running guest |
+| `vmboot host update-containers <vm>` | Pull, then recreate containers whose image id changed |
+| `vmboot host tailscale-client <vm>` | Provision that guest's Tailscale OAuth client |
+| `vmboot guest update --vm <vm>` | Bring the guest stack up: Tailscale, then the role's Compose services |
 
 ## Boxes
 

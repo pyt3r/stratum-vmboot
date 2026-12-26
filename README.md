@@ -1,21 +1,20 @@
 # vmboot
 
-vmboot boots and updates a small lab of Vagrant VMs from one inventory file. It runs Debian guests on QEMU (macOS) or libvirt (Linux), installs Docker in each one, joins it to your Tailscale tailnet, and keeps its containers current. An admin VM with [Komodo](https://komo.do) and a private registry VM are optional.
+vmboot turns one inventory file into a small lab of Vagrant VMs. Each guest is Debian with Docker. vmboot joins it to your Tailscale tailnet and keeps its containers current.
+
+On the machine that owns a VM, `vmboot host` wraps Vagrant. Inside the guest, `vmboot guest` runs Docker Compose. An admin VM with [Komodo](https://komo.do) and a private registry VM are optional.
 
 The guests are amd64. They run at full speed on an Intel or AMD host, and slowly under emulation elsewhere.
 
-| Published as | Where |
-| --- | --- |
-| Command line tool | `vmboot` on PyPI |
-| Guest image | `pyt3r/vmboot` on Docker Hub. `latest` is the newest release and `main` is the development build |
-| Vagrant boxes | `stratum/base` and `stratum/agent`, versioned `MAJOR.MINOR.<UTC stamp>`, from this repository's GitHub releases. Catalogs live at `https://pyt3r.github.io/stratum-vmboot/boxes` |
+## Requirements
+
+- [Vagrant](https://developer.hashicorp.com/vagrant/install)
+- Python 3.12 or newer
+- A Tailscale account
+- macOS: `brew install qemu` and `vagrant plugin install vagrant-qemu --plugin-version 0.8.0`
+- Linux: `sudo apt-get install -y qemu-system-x86 libvirt-daemon-system libvirt-clients`, membership in the `libvirt` group, and `vagrant plugin install vagrant-libvirt --plugin-version 0.12.2`
 
 ## Quick start
-
-You need [Vagrant](https://developer.hashicorp.com/vagrant/install), Python 3.12 or newer, and a Tailscale account.
-
-- macOS: `brew install qemu` and `vagrant plugin install vagrant-qemu --plugin-version 0.8.0`
-- Linux: QEMU, libvirt, and `vagrant plugin install vagrant-libvirt --plugin-version 0.12.2`
 
 ```bash
 pip install vmboot
@@ -23,13 +22,47 @@ mkdir my-lab && cd my-lab
 vmboot host init
 ```
 
-`vmboot host init` writes `vm/inventory.toml` with one VM named `dev`. That starter pulls `pyt3r/vmboot:latest` from Docker Hub and the Debian parent box from this repository's catalog. Set `tailnet` in that file. In the Tailscale admin console, create an OAuth client that can write auth keys for `tag:vmboot-dev`, and put its secret in `secrets/vms/dev/tailscale.env` as `TS_AUTHKEY=tskey-client-...`. Then create the VM:
+`vmboot host init` writes `vm/inventory.toml` with one VM named `dev`. Set `tailnet` in that file to your Tailscale tailnet name. `ghcr_user` is the GitHub username for a GHCR login. The starter pulls public images, so that placeholder can stay until you add `secrets/ghcr-token` for a private image.
+
+The starter guest joins the tailnet as `vmboot-dev` and uses the tag `tag:vmboot-dev`. In the Tailscale admin console, create an OAuth client that can write auth keys for that tag. Put the client secret in `secrets/vms/dev/tailscale.env`:
+
+```bash
+mkdir -p secrets/vms/dev
+printf 'TS_AUTHKEY=tskey-client-...\n' > secrets/vms/dev/tailscale.env
+```
+
+Then create the VM:
 
 ```bash
 vmboot host create dev
 ```
 
-A GitHub token in `secrets/ghcr-token` is only needed when the inventory names a private GHCR image. See [vmboot-package/README.md](vmboot-package/README.md) for the inventory.
+Open a shell in the guest with `vmboot host open dev`. The guest is also on the tailnet as `vmboot-dev`.
+
+A GitHub token in `secrets/ghcr-token` is only needed when the inventory names a private GHCR image. Public images, including `pyt3r/vmboot:latest`, pull without that file.
+
+The inventory, secret layout, and command list are in [vmboot-package/README.md](vmboot-package/README.md).
+
+Worked labs live in [stratum-examples](https://github.com/pyt3r/stratum-examples). The first one boots a cold-chain control tower on one VM.
+
+## Everyday commands
+
+| Command | What it does |
+| --- | --- |
+| `vmboot host create <vm>` | Create the VM, install Docker, and join the tailnet |
+| `vmboot host update <vm>` | Sync files and bring the guest stack up to date |
+| `vmboot host start <vm>` / `stop` / `restart` | Power the VM |
+| `vmboot host delete <vm>` | Destroy the VM |
+| `vmboot host open <vm>` | SSH into the guest |
+| `vmboot host view` | Show Vagrant state for VMs on this machine |
+
+## Published artifacts
+
+| Published as | Where |
+| --- | --- |
+| Command line tool | `vmboot` on PyPI |
+| Guest image | `pyt3r/vmboot` on Docker Hub. `latest` is the newest release and `main` is the development build |
+| Vagrant boxes | `stratum/base` and `stratum/agent`, versioned `MAJOR.MINOR.<UTC stamp>`, from this repository's GitHub releases. Catalogs live at `https://pyt3r.github.io/stratum-vmboot/boxes` |
 
 ## Use the boxes on their own
 
