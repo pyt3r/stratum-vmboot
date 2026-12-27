@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 from vmboot.errors import VmbootError
-from vmboot.host.actions import actions_text
+from vmboot.host.actions import actions_text, merge_lab_actions
 
 
 def _presentation(reveal="always", focus=False, close=False, panel="dedicated"):
@@ -140,11 +140,26 @@ def tasks_text(inventory):
     return json.dumps(render_tasks(inventory), indent=2, ensure_ascii=False) + "\n"
 
 
+def lab_actions_text(root, inventory):
+    text = actions_text(inventory)
+    path = Path(root) / "vm" / "komodo" / "actions.json"
+    if not path.is_file():
+        return text
+    try:
+        extra = json.loads(path.read_text())
+    except json.JSONDecodeError as exc:
+        raise VmbootError(f"Could not read {path}. {exc}") from exc
+    merged = merge_lab_actions(json.loads(text), extra, path)
+    return json.dumps(merged, indent=2, ensure_ascii=False) + "\n"
+
+
 def write_tasks(root, inventory, *, check=False):
     root = Path(root)
     files = [(root / ".vscode" / "tasks.json", tasks_text(inventory))]
     if inventory.lab.core_vm:
-        files.append((root / "vm" / "guest" / "komodo" / "actions.json", actions_text(inventory)))
+        files.append(
+            (root / "vm" / "guest" / "komodo" / "actions.json", lab_actions_text(root, inventory))
+        )
     files = tuple(files)
     if check:
         for path, text in files:

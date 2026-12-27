@@ -30,6 +30,8 @@ def render_vm_env(inventory, vm):
     if inventory.is_core(vm):
         others = [item for item in inventory.vms if not inventory.is_core(item)]
         stack_servers = [item for item in others if not inventory.is_registry(item)]
+        if not stack_servers:
+            stack_servers = [vm]
         values["PERIPHERY_CORE_ADDRESS"] = "ws://127.0.0.1:9120"
         values["KOMODO_DATABASE_USERNAME"] = "admin"
         values["KOMODO_INIT_ADMIN_USERNAME"] = "admin"

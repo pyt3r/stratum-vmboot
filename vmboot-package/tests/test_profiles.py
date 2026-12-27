@@ -90,6 +90,7 @@ sync = "copy"
     guest = render_vm_env(inventory, inventory.vm("solo"))
     assert "STRATUM_PROFILES=managed" in guest
     assert "PERIPHERY_CORE_ADDRESS=ws://lab-admin.labnet-01.ts.net:9120" in guest
+    assert "KOMODO_STACK_SERVERS=lab-solo" in admin
     labels = [item["label"] for item in render_tasks(inventory)["tasks"]]
     assert "Create VM admin" in labels
     assert "Create VM solo" not in labels
@@ -357,3 +358,52 @@ def test_render_writes_profiles_and_vagrantfiles(tmp_path):
     assert builder["guest"]["images"] == "/srv/lab-images"
     assert builder["guest"]["title"] == "Lab"
     assert (tmp_path / ".vscode" / "tasks.json").read_text() == tasks_text(inventory)
+    admin = (vm / "machines" / "admin" / ".generated" / "vm.env").read_text()
+    assert "KOMODO_STACK_SERVERS=lab-dev,lab-uat,lab-uat-linux" in admin
+
+
+def test_one_core_vm_is_its_own_stack_server(tmp_path):
+    text = PLAIN.replace('name_prefix = "lab"\n', 'name_prefix = "lab"\ncore_vm = "solo"\n')
+    inventory = _write(tmp_path, text)
+    env = render_vm_env(inventory, inventory.vm("solo"))
+    assert "STRATUM_PROFILES=hub,managed" in env
+    assert "KOMODO_STACK_SERVERS=lab-solo" in env
+
+
+def test_core_and_registry_still_use_the_core_as_the_stack_server(tmp_path):
+    inventory = _write(
+        tmp_path,
+        """
+[lab]
+tailnet = "labnet-01"
+vmboot_image = "ghcr.io/example/vmboot:latest"
+vmboot_source = "ghcr"
+image_source = "ghcr"
+box = "debian/trixie64"
+box_version = "13.20260519.1"
+ghcr_domain = "ghcr.io"
+ghcr_user = "example"
+name_prefix = "lab"
+core_vm = "admin"
+registry_vm = "registry"
+
+[hosts.macbook]
+platform = "darwin"
+
+[[vms]]
+name = "admin"
+role = "hub"
+host = "macbook"
+order = 5
+sync = "copy"
+
+[[vms]]
+name = "registry"
+role = "store"
+host = "macbook"
+order = 6
+sync = "copy"
+""",
+    )
+    env = render_vm_env(inventory, inventory.vm("admin"))
+    assert "KOMODO_STACK_SERVERS=lab-admin" in env

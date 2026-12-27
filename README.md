@@ -43,7 +43,7 @@ A GitHub token in `secrets/ghcr-token` is only needed when the inventory names a
 
 The inventory, secret layout, and command list are in [vmboot-package/README.md](vmboot-package/README.md).
 
-Worked labs live in [stratum-examples](https://github.com/pyt3r/stratum-examples). The first one boots a cold-chain control tower on one VM.
+Worked labs live in [stratum-examples](https://github.com/pyt3r/stratum-examples). The first one boots a home operations dashboard on one VM.
 
 ## Everyday commands
 

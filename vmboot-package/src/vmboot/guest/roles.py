@@ -299,6 +299,22 @@ def _guests(vm_env):
     ]
 
 
+def _ghcr_account(paths):
+    path = Path(paths.ghcr_token)
+    if not path.is_file():
+        return False
+    token = "".join(path.read_text().split())
+    return bool(token) and token != "replace-with-github-token"
+
+
+def _core_stack_servers(vm_env):
+    core = vm_env.get("TS_HOSTNAME", "")
+    guests = _guests(vm_env)
+    local = [item for item in guests if item == core]
+    remote = [item for item in guests if item != core]
+    return local, remote
+
+
 def _start_listed_stacks(runner, paths):
     for name, _relative in listed_stacks(paths.work):
         run_dir = paths.komodo / "stacks" / name
@@ -336,8 +352,11 @@ def _admin_hub(paths, runner, vm_env, names, stack, transport, sleep, attempts):
     if paths.ghcr_token.is_file():
         token = "".join(paths.ghcr_token.read_text().split())
     client.ensure_registry(jwt, token)
-    client.ensure_stacks(jwt, names, _guests(vm_env), "/etc/komodo/stacks")
+    _local, remote = _core_stack_servers(vm_env)
+    if remote:
+        client.ensure_stacks(jwt, names, remote, "/etc/komodo/stacks", account=_ghcr_account(paths))
     _ensure_actions(client, jwt, paths)
+    return client, jwt
 
 
 def update_guest(paths, runner, *, expect_vm="", transport=None, sleep=None, attempts=30):
@@ -359,13 +378,22 @@ def update_guest(paths, runner, *, expect_vm="", transport=None, sleep=None, att
     stack = _compose(runner, paths, extra, vm_env)
     stack.run(["up", "-d"])
     stack.run(["up", "-d", "--force-recreate", "--no-deps", "routes", "dozzle-agent"])
+    hub_client = None
     if hub:
-        _admin_hub(paths, runner, vm_env, names, stack, transport, sleep, attempts)
+        hub_client = _admin_hub(paths, runner, vm_env, names, stack, transport, sleep, attempts)
     elif managed:
         staged = _onboarding_for_periphery(paths, runner, image, vm_env)
         stack.extra["PERIPHERY_ONBOARDING_KEY"] = staged
     if managed:
         stack.run(["up", "-d", "--force-recreate", "--no-deps", "periphery"])
+    if hub_client:
+        local, _remote = _core_stack_servers(vm_env)
+        if local:
+            client, jwt = hub_client
+            client.wait_for_ok(jwt, local)
+            client.ensure_stacks(
+                jwt, names, local, "/etc/komodo/stacks", account=_ghcr_account(paths)
+            )
     if not stack.tailscale_up():
         tag = vm_env.get("TS_TAG", "")
         raise VmbootError(
@@ -420,11 +448,22 @@ def sync_guest_stacks(
             _ensure_actions(client, jwt, paths)
             return 0
     client.wait_for_servers(jwt, guests)
+    core = vm_env.get("TS_HOSTNAME", "")
+    local = [item for item in guests if item == core]
+    if local:
+        client.wait_for_ok(jwt, local)
     names = []
     for name, _relative in listed_stacks(paths.work):
         if name not in names:
             names.append(name)
-    client.ensure_stacks(jwt, names, guests, "/etc/komodo/stacks", redeploy=redeploy)
+    client.ensure_stacks(
+        jwt,
+        names,
+        guests,
+        "/etc/komodo/stacks",
+        redeploy=redeploy,
+        account=_ghcr_account(paths),
+    )
     _ensure_actions(client, jwt, paths)
     return 0
 

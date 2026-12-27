@@ -341,3 +341,35 @@ def test_ensure_stacks_redeploy_calls_deploy_stack():
         redeploy=True,
     )
     assert _deploy_urls(transport) == ["http://127.0.0.1:9120/execute/DeployStack"]
+
+
+def test_stack_body_leaves_the_registry_empty_without_an_account():
+    created = stack_body("app-hub", "", "server", "/etc/komodo/stacks/app", "app", "", "")
+    assert created["config"]["registry_provider"] == ""
+    assert created["config"]["registry_account"] == ""
+
+
+def test_ensure_stacks_omits_the_registry_account_when_asked():
+    transport = Scripted(
+        [
+            ("/read/ListServers", '[{"name":"lab-hub","id":"s1"}]'),
+            ("/read/ListStacks", "[]"),
+            ("/write/CreateStack", '{"name":"app-hub"}'),
+            ("/execute/DeployStackIfChanged", '{"success":true}'),
+        ]
+    )
+    client = KomodoClient(transport, "ghcr.io", "pyt3r", attempts=1)
+    client.prefix = "lab"
+    client.ensure_stacks("jwt", ["app"], ["lab-hub"], "/etc/komodo/stacks", account=False)
+    created = next(body for url, body in transport.calls if url.endswith("/write/CreateStack"))
+    assert created["config"]["registry_provider"] == ""
+    assert created["config"]["registry_account"] == ""
+
+
+def test_wait_for_ok_reads_server_state():
+    transport = Scripted([("/read/GetServerState", '{"status":"Ok"}')])
+    client = KomodoClient(transport, "ghcr.io", "pyt3r", attempts=1)
+    assert client.wait_for_ok("jwt", ["lab-hub"]) is True
+    waiting = Scripted([("/read/GetServerState", '{"status":"NotOk"}')])
+    client = KomodoClient(waiting, "ghcr.io", "pyt3r", attempts=1)
+    assert client.wait_for_ok("jwt", ["lab-hub"]) is False
