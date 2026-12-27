@@ -2,6 +2,10 @@
 
 import json
 
+from vmboot.errors import VmbootError
+
+RESERVED_SCRIPTS = frozenset({"run", "wait", "running"})
+
 # Each verb, and whether a procedure waits until the guest reports Ok.
 VM_VERBS = (
     ("create", True),
@@ -84,6 +88,62 @@ def render_actions(inventory):
 
 def actions_text(inventory):
     return json.dumps(render_actions(inventory), indent=2, ensure_ascii=False) + "\n"
+
+
+def merge_lab_actions(base, extra, path="vm/komodo/actions.json"):
+    if not isinstance(extra, dict):
+        raise VmbootError(
+            f"{path} must contain a scripts map, an actions list, and a procedures list."
+        )
+    scripts = extra.get("scripts") or {}
+    rows = extra.get("actions") or []
+    procedures = extra.get("procedures") or []
+    if (
+        not isinstance(scripts, dict)
+        or not isinstance(rows, list)
+        or not isinstance(procedures, list)
+    ):
+        raise VmbootError(
+            f"{path} must contain a scripts map, an actions list, and a procedures list."
+        )
+    merged_scripts = dict(base.get("scripts") or {})
+    for name, body in scripts.items():
+        if name in RESERVED_SCRIPTS:
+            raise VmbootError(f"{path} cannot replace the generated {name} script.")
+        if not isinstance(name, str) or not name or not isinstance(body, str) or not body:
+            raise VmbootError(f"{path} scripts must be non-empty names and bodies.")
+        merged_scripts[name] = body
+    action_names = {row.get("name") for row in base.get("actions") or [] if row.get("name")}
+    procedure_names = {row.get("name") for row in base.get("procedures") or [] if row.get("name")}
+    merged_actions = list(base.get("actions") or [])
+    for row in rows:
+        name = _lab_name(row, path, "action")
+        if name in action_names:
+            raise VmbootError(f"{path} repeats the action name {name}.")
+        script = row.get("script")
+        if script not in merged_scripts:
+            raise VmbootError(f"{path} action {name} names an unknown script.")
+        action_names.add(name)
+        merged_actions.append(row)
+    merged_procedures = list(base.get("procedures") or [])
+    for row in procedures:
+        name = _lab_name(row, path, "procedure")
+        if name in procedure_names:
+            raise VmbootError(f"{path} repeats the procedure name {name}.")
+        procedure_names.add(name)
+        merged_procedures.append(row)
+    return {"scripts": merged_scripts, "actions": merged_actions, "procedures": merged_procedures}
+
+
+def _lab_name(row, path, kind):
+    if not isinstance(row, dict):
+        raise VmbootError(f"{path} {kind} entries must be objects.")
+    name = row.get("name") or ""
+    if not isinstance(name, str) or not name:
+        raise VmbootError(f"{path} has a {kind} with no name.")
+    if name.startswith("vmboot-"):
+        raise VmbootError(f"{path} cannot use the reserved name {name}.")
+    return name
 
 
 def render_scripts():

@@ -11,6 +11,7 @@ from urllib.parse import parse_qs
 import pytest
 from vmboot.cli import _build_parser
 from vmboot.errors import VmbootError
+from vmboot.host.actions import actions_text
 from vmboot.host.backup import _stale_public_wheels
 from vmboot.host.boxes import Boxes, box_role, recompress_box, stale_box_versions
 from vmboot.host.hook import install_tools, session_start, tool_report
@@ -26,7 +27,7 @@ from vmboot.host.publish import (
 )
 from vmboot.host.remote import remote_args
 from vmboot.host.tailnet import Tailnet, client_id_from
-from vmboot.host.tasks import write_tasks
+from vmboot.host.tasks import lab_actions_text, write_tasks
 from vmboot.inventory import load_inventory
 from vmboot.render import render_vm_env
 from vmboot.run import Result
@@ -489,6 +490,114 @@ def test_tasks_check_covers_both_files(tmp_path):
     actions.write_text("{}\n")
     with pytest.raises(VmbootError, match="actions.json"):
         write_tasks(tmp_path, inventory, check=True)
+
+
+def test_lab_actions_merge_and_keep_generated_bytes(tmp_path):
+    copy_tree(tmp_path)
+    inventory = load_inventory(tmp_path / "vm" / "inventory.toml")
+    write_tasks(tmp_path, inventory)
+    generated = tmp_path / "vm" / "guest" / "komodo" / "actions.json"
+    assert generated.read_text() == actions_text(inventory)
+    lab = tmp_path / "vm" / "komodo"
+    lab.mkdir()
+    (lab / "actions.json").write_text(
+        json.dumps(
+            {
+                "actions": [
+                    {
+                        "name": "home-status",
+                        "script": "run",
+                        "arguments": {"server": "lab-admin", "command": "true"},
+                    }
+                ],
+                "procedures": [
+                    {
+                        "name": "home-status",
+                        "stages": [
+                            {
+                                "name": "run",
+                                "enabled": True,
+                                "executions": [
+                                    {
+                                        "enabled": True,
+                                        "execution": {
+                                            "type": "RunAction",
+                                            "params": {"action": "home-status"},
+                                        },
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ],
+            }
+        )
+        + "\n"
+    )
+    write_tasks(tmp_path, inventory)
+    payload = json.loads(generated.read_text())
+    names = {row["name"] for row in payload["actions"]}
+    assert "home-status" in names
+    assert "vmboot-pull-images-admin" in names
+    assert payload["scripts"]["run"]
+    assert generated.read_text() == lab_actions_text(tmp_path, inventory)
+
+
+def test_lab_actions_reject_reserved_and_duplicate_names(tmp_path):
+    copy_tree(tmp_path)
+    inventory = load_inventory(tmp_path / "vm" / "inventory.toml")
+    lab = tmp_path / "vm" / "komodo"
+    lab.mkdir()
+    (lab / "actions.json").write_text(
+        json.dumps(
+            {
+                "actions": [
+                    {
+                        "name": "vmboot-custom",
+                        "script": "run",
+                        "arguments": {"server": "lab-admin", "command": "true"},
+                    }
+                ]
+            }
+        )
+    )
+    with pytest.raises(VmbootError, match="reserved"):
+        write_tasks(tmp_path, inventory)
+    (lab / "actions.json").write_text(
+        json.dumps(
+            {
+                "actions": [
+                    {
+                        "name": "vmboot-pull-images-admin",
+                        "script": "run",
+                        "arguments": {"server": "lab-admin", "command": "true"},
+                    }
+                ]
+            }
+        )
+    )
+    with pytest.raises(VmbootError, match="reserved"):
+        write_tasks(tmp_path, inventory)
+    (lab / "actions.json").write_text(
+        json.dumps(
+            {
+                "actions": [
+                    {
+                        "name": "home-status",
+                        "script": "run",
+                        "arguments": {"server": "lab-admin", "command": "true"},
+                    },
+                    {
+                        "name": "home-status",
+                        "script": "run",
+                        "arguments": {"server": "lab-admin", "command": "true"},
+                    },
+                ]
+            }
+        )
+    )
+    with pytest.raises(VmbootError, match="repeats"):
+        write_tasks(tmp_path, inventory)
 
 
 def test_admin_has_no_role_box():

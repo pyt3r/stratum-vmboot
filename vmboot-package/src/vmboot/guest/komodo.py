@@ -183,8 +183,8 @@ def stack_body(stack_name, stack_id, server_id, run_dir, project_name, domain, u
         "run_directory": run_dir,
         "file_paths": ["compose.yaml"],
         "project_name": project_name,
-        "registry_provider": domain,
-        "registry_account": user,
+        "registry_provider": domain or "",
+        "registry_account": user or "",
     }
     if stack_id:
         return {"id": stack_id, "config": config}
@@ -306,10 +306,28 @@ class KomodoClient:
         print("Timed out waiting for the Komodo servers.")
         return False
 
-    def ensure_stacks(self, jwt, stack_names, guests, root, redeploy=False):
+    def wait_for_ok(self, jwt, guests):
+        for _ in range(self.attempts):
+            ready = True
+            for guest in guests:
+                state = unwrap(
+                    self._request("POST", "/read/GetServerState", {"server": guest}, jwt)
+                )
+                if not isinstance(state, dict) or state.get("status") != "Ok":
+                    ready = False
+                    break
+            if ready:
+                return True
+            self.sleep(2)
+        print("Timed out waiting for the Komodo servers to report Ok.")
+        return False
+
+    def ensure_stacks(self, jwt, stack_names, guests, root, redeploy=False, account=True):
         if not jwt:
             print("Komodo Core did not accept the admin login, so the stacks were not configured.")
             return
+        domain = self.domain if account else ""
+        user = self.user if account else ""
         servers = self.list_named(jwt, "/read/ListServers")
         stacks = self.list_named(jwt, "/read/ListStacks")
         for stack_name, stack_id, server_id, run_dir, project, guest in stack_plan(
@@ -320,9 +338,7 @@ class KomodoClient:
                     f"Komodo does not have {guest} yet, so stack {stack_name} was not configured."
                 )
                 continue
-            body = stack_body(
-                stack_name, stack_id, server_id, run_dir, project, self.domain, self.user
-            )
+            body = stack_body(stack_name, stack_id, server_id, run_dir, project, domain, user)
             if stack_id:
                 print(f"Updating Komodo stack {stack_name}.")
                 path = "/write/UpdateStack"

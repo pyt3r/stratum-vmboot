@@ -701,3 +701,77 @@ def test_wrong_vm_name_is_refused(tmp_path):
     paths = guest_paths(tmp_path, "dev")
     with pytest.raises(VmbootError, match="not admin"):
         update_guest(paths, FakeRunner(), expect_vm="admin", attempts=1)
+
+
+def test_core_vm_stacks_deploy_after_periphery_is_ok(tmp_path):
+    paths = guest_paths(tmp_path, "admin")
+    env = paths.generated.joinpath("vm.env").read_text()
+    env = "\n".join(
+        "KOMODO_STACK_SERVERS=lab-admin" if line.startswith("KOMODO_STACK_SERVERS=") else line
+        for line in env.splitlines()
+    )
+    paths.generated.joinpath("vm.env").write_text(env + "\n")
+    (paths.secrets / "komodo.env").write_text(
+        "KOMODO_DATABASE_PASSWORD=db\nKOMODO_INIT_ADMIN_PASSWORD=pw\n"
+    )
+    stacks = paths.work / "stacks"
+    stacks.mkdir()
+    (stacks / "list").write_text("stacks/app/compose.yaml\n")
+    app = stacks / "app"
+    app.mkdir()
+    (app / "compose.yaml").write_text("name: hello\n")
+
+    class Transport:
+        def __init__(self):
+            self.urls = []
+            self.bodies = []
+            self.order = []
+
+        def request(self, method, url, body, headers):
+            self.urls.append(url)
+            self.bodies.append(body)
+            if url.endswith("/auth/login/LoginLocalUser"):
+                return '{"jwt":"token"}'
+            if url.endswith("/read/ListOnboardingKeys"):
+                return "[]"
+            if url.endswith("/write/CreateOnboardingKey"):
+                return '{"private_key":"priv"}'
+            if url.endswith("/read/ListServers"):
+                return '[{"name":"lab-admin","id":"s1"}]'
+            if url.endswith("/read/GetServerState"):
+                self.order.append("ok")
+                return '{"status":"Ok"}'
+            if url.endswith("/read/ListStacks"):
+                return "[]"
+            if url.endswith("/write/CreateStack"):
+                self.order.append("stack")
+                return '{"name":"app-admin"}'
+            if "DeployStack" in url:
+                return '{"success":true}'
+            if url.endswith("/read/ListActions"):
+                return "[]"
+            if url.endswith("/read/ListProcedures"):
+                return "[]"
+            return "{}"
+
+    class Runner(FakeRunner):
+        def __init__(self, transport):
+            super().__init__()
+            self.transport = transport
+
+        def run(self, args, *, input=None, cwd=None, env=None, check=False, stream=False):
+            if args[-1] == "periphery":
+                self.transport.order.append("periphery")
+            return super().run(args, input=input, cwd=cwd, env=env, check=check, stream=stream)
+
+    transport = Transport()
+    runner = Runner(transport)
+    assert update_guest(paths, runner, transport=transport, attempts=1) == 0
+    assert transport.order[:3] == ["periphery", "ok", "stack"]
+    created = next(
+        json.loads(body)
+        for url, body in zip(transport.urls, transport.bodies, strict=True)
+        if url.endswith("/write/CreateStack")
+    )
+    assert created["config"]["registry_provider"] == ""
+    assert created["config"]["registry_account"] == ""

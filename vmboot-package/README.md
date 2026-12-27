@@ -32,6 +32,7 @@ vmboot looks for `vm/inventory.toml` in the current directory or a parent. Hostn
 | `vm/inventory.toml` | Hosts, VMs, and lab settings |
 | `vm/machines/<name>/` | Generated `profile.json` and `Vagrantfile` |
 | `vm/guest/` | Optional overlay assembled into `build/guest/` and synced into each VM |
+| `vm/komodo/actions.json` | Optional lab Komodo actions, merged into the generated actions |
 | `secrets/vms/<vm>/tailscale.env` | That guest's Tailscale OAuth client secret |
 | `secrets/ghcr-token` | Optional GitHub token for private GHCR images |
 
@@ -40,6 +41,10 @@ vmboot looks for `vm/inventory.toml` in the current directory or a parent. Hostn
 ## Inventory
 
 A one-VM lab needs `[lab]`, one `[hosts.<name>]`, and one `[[vms]]` block. `core_vm` and `registry_vm` are optional. Add them when you want an admin guest with Komodo or a private registry.
+
+When `core_vm` is set and no other VM can take stacks, that core VM is listed in `KOMODO_STACK_SERVERS`. Guest update then deploys the listed stacks onto the core VM after Periphery is recreated and Komodo reports that server as Ok. A lab with other app VMs still deploys stacks only onto those guests. Without `secrets/ghcr-token`, the stack config leaves the GHCR registry account empty.
+
+A lab can add Komodo actions in `vm/komodo/actions.json`. `vmboot host render` merges that file into `vm/guest/komodo/actions.json`. Lab actions can reuse the generated `run`, `wait`, and `running` scripts. Names that start with `vmboot-`, and names that repeat a generated action or procedure, are rejected. With no lab file, the generated actions stay as they are.
 
 ```toml
 [lab]
