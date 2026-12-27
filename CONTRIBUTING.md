@@ -28,4 +28,4 @@ Vagrant keeps an installed box, so rebuild under a new version, or run `vagrant 
 
 ## Releases
 
-Every push to `master` publishes a development image. For a stable release, set MAJOR.MINOR in `vmboot-package/pyproject.toml` with patch `0`, merge it, and run the Release workflow on `master`. It publishes PyPI, the images, and both boxes as `MAJOR.MINOR.<UTC stamp>` and creates the matching tag. A run from another branch builds and boot-tests everything and publishes nothing.
+Every push to `master` publishes a development image and runs the Release workflow. Set MAJOR.MINOR in `vmboot-package/pyproject.toml` with patch `0` before that merge. Release publishes PyPI, the images, and both boxes as `MAJOR.MINOR.<UTC stamp>` and creates the matching tag. A manual run from another branch builds and boot-tests everything and publishes nothing.

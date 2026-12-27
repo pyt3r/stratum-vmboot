@@ -1,7 +1,7 @@
-# Stable release. A manual run on master publishes PyPI, the images, both boxes,
-# and the Vagrant catalog, in that order. Every artifact uses MAJOR.MINOR.<UTC stamp>.
-# People set MAJOR.MINOR in pyproject.toml with patch 0. The workflow creates the
-# matching vMAJOR.MINOR.<stamp> tag.
+# Stable release. A push to master, or a manual run on master, publishes PyPI,
+# the images, both boxes, and the Vagrant catalog, in that order. Every artifact
+# uses MAJOR.MINOR.<UTC stamp>. People set MAJOR.MINOR in pyproject.toml with
+# patch 0. The workflow creates the matching vMAJOR.MINOR.<stamp> tag.
 #
 # Nothing is published unless the run is on master and the repository variable
 # PUBLIC_RELEASE is 'true'. Every other run builds and boot-tests everything and
@@ -16,6 +16,8 @@
 name: Release
 
 on:
+  push:
+    branches: [master]
   workflow_dispatch:
 
 concurrency:
