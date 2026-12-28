@@ -28,6 +28,6 @@ A package that needs a conflicting dependency or its own interpreter stays out o
 
 `.github/workflows/docker.yml` runs on every push to `master`. It publishes `ghcr.io/pyt3r/stratum-vmboot/vmboot` as the stamped version and `:latest`, which is the development build the lab pulls, and copies it to Docker Hub as `pyt3r/vmboot:main`.
 
-`.github/workflows/release.yml` runs on demand. On `master` it publishes `vmboot` to PyPI, the images as `MAJOR.MINOR.<UTC stamp>` plus Docker Hub `:latest`, `stratum/base` and `stratum/agent` as that same version to a GitHub release, and the Vagrant catalogs to GitHub Pages, including the mirrored `debian/trixie64` parent. A run from another branch builds and boot-tests everything and publishes nothing.
+`.github/workflows/release.yml` runs on every push to `master`, and on demand. On `master` it publishes `vmboot` to PyPI, the images as `MAJOR.MINOR.<UTC stamp>` plus Docker Hub `:latest`, `stratum/base` and `stratum/agent` as that same version to a GitHub release, and the Vagrant catalogs to GitHub Pages, including the mirrored `debian/trixie64` parent. A run from another branch builds and boot-tests everything and publishes nothing.
 
 Every public publish needs the repository variable `PUBLIC_RELEASE` to be `true`. `ci/vm/inventory.toml` is the inventory for the public box builds.
