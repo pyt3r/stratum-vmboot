@@ -183,9 +183,10 @@ def _insert_property(text, brace, key, json_value):
         close_indent = _line_indent(text, close)
         return text[: brace + 1] + f"\n{indent}{line}\n{close_indent}" + text[close:]
     last_end = pairs[-1][2]
-    rest = text[last_end:]
-    comma = "" if rest.lstrip().startswith(",") else ","
-    return text[:last_end] + comma + f"\n{indent}{line}" + rest
+    after = _skip_noise(text, last_end)
+    if after < len(text) and text[after] == ",":
+        return text[: after + 1] + f"\n{indent}{line}," + text[after + 1 :]
+    return text[:last_end] + "," + f"\n{indent}{line}" + text[last_end:]
 
 
 def _replace_property_value(text, brace, key, json_value):

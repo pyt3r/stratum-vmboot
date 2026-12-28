@@ -27,6 +27,66 @@ from vmboot.inventory import find_root, load_inventory
 from vmboot.profile import init_lab, render_lab
 from vmboot.run import Runner
 
+LIFECYCLE = (
+    "create",
+    "delete",
+    "start",
+    "stop",
+    "update",
+    "restart",
+    "pull-images",
+    "update-containers",
+)
+PUBLIC_COMMANDS = (
+    "init",
+    "apply",
+    "create",
+    "delete",
+    "start",
+    "stop",
+    "update",
+    "restart",
+    "pull-images",
+    "update-containers",
+    "open",
+    "view",
+    "render",
+    "tailscale-client",
+)
+
+
+class _Help(argparse.HelpFormatter):
+    def _format_action(self, action):
+        if isinstance(action, argparse._SubParsersAction):
+            visible = [item for item in action._choices_actions if item.help != argparse.SUPPRESS]
+            hidden = action._choices_actions
+            action._choices_actions = visible
+            try:
+                return super()._format_action(action)
+            finally:
+                action._choices_actions = hidden
+        if action.help == argparse.SUPPRESS:
+            return ""
+        return super()._format_action(action)
+
+
+PUBLIC_HELP = {
+    "init": "Write a one-VM starter inventory.",
+    "apply": "Render, then create missing local VMs or update running ones.",
+    "create": "Create the VM, join the tailnet, and deploy stacks.",
+    "delete": "Destroy the VM.",
+    "start": "Start the VM.",
+    "stop": "Stop the VM.",
+    "update": "Sync files and bring the guest up to date.",
+    "restart": "Stop the VM, start it, and wait for Periphery.",
+    "pull-images": "Pull images in a running guest.",
+    "update-containers": "Pull, then recreate containers whose image id changed.",
+    "open": "SSH into the guest.",
+    "view": "Show Vagrant state for VMs on this machine.",
+    "render": "Rewrite profiles and assemble the guest tree.",
+    "tailscale-client": "Provision that guest's Tailscale OAuth client.",
+}
+
 
 def _lab():
     return Lab(find_root())
@@ -64,70 +124,122 @@ def _add_target(parser):
     parser.add_argument("--key-stdin", action="store_true")
 
 
-def _build_parser():
-    parser = argparse.ArgumentParser(prog="vmboot")
-    commands = parser.add_subparsers(dest="command", required=True)
+def _ask(prompt, default=""):
+    suffix = f" [{default}]" if default else ""
+    raw = input(f"{prompt}{suffix}: ").strip()
+    return raw or default
 
-    host = commands.add_parser("host")
-    host_commands = host.add_subparsers(dest="host_command", required=True)
-    host_help = {
-        "create": "Create the VM, join the tailnet, and deploy stacks.",
-        "update": "Sync files and bring the guest up to date.",
-    }
-    for name in (
-        "create",
-        "delete",
-        "start",
-        "stop",
-        "update",
-        "restart",
-        "pull-images",
-        "update-containers",
-    ):
-        _add_target(host_commands.add_parser(name, help=host_help.get(name)))
-    host_commands.add_parser("relay-key")
-    host_commands.add_parser("gate")
-    host_commands.add_parser("box-status")
-    artifacts = host_commands.add_parser("artifacts")
+
+def _yes(prompt, default=False):
+    hint = "Y/n" if default else "y/N"
+    raw = input(f"{prompt} [{hint}]: ").strip().lower()
+    if not raw:
+        return default
+    return raw in {"y", "yes"}
+
+
+def _init_from_args(args):
+    interactive = sys.stdin.isatty() and not args.yes
+    tailnet = args.tailnet
+    platform = args.platform
+    vm = args.vm
+    host = args.host
+    core = args.core
+    if interactive:
+        if not tailnet:
+            tailnet = _ask("Tailnet name", "replace-with-tailnet")
+        if not platform:
+            platform = _ask("Host platform", "darwin" if sys.platform == "darwin" else "linux")
+        if not vm:
+            vm = _ask("VM name", "dev")
+        if core is None:
+            core = _yes("Does this lab have a Komodo core?", False)
+    if core is None:
+        core = False
+    path = init_lab(
+        platform=platform or None,
+        host=host or "local",
+        vm=vm or "dev",
+        tailnet=None if not tailnet or tailnet == "replace-with-tailnet" else tailnet,
+        core=bool(core),
+    )
+    print(path)
+    return 0
+
+
+def _add_init_flags(parser):
+    parser.add_argument("--tailnet", default="")
+    parser.add_argument("--platform", default="")
+    parser.add_argument("--vm", default="")
+    parser.add_argument("--host", default="local")
+    core = parser.add_mutually_exclusive_group()
+    core.add_argument("--core", dest="core", action="store_true")
+    core.add_argument("--no-core", dest="core", action="store_false")
+    parser.set_defaults(core=None)
+    parser.add_argument(
+        "--yes",
+        action="store_true",
+        help="Skip prompts and use flags or defaults.",
+    )
+
+
+def _add_tailscale_flags(parser):
+    parser.add_argument("name")
+    parser.add_argument("--tag")
+    parser.add_argument("--provision-tag", default="")
+    parser.add_argument("--scopes", default="")
+    parser.add_argument("--like")
+    parser.add_argument("--description")
+    parser.add_argument("--provision-env")
+    parser.add_argument("--out")
+    parser.add_argument("--force", action="store_true")
+    parser.add_argument("--dry-run", action="store_true")
+
+
+def _add_public_host_commands(commands):
+    init = commands.add_parser("init", help=PUBLIC_HELP["init"])
+    _add_init_flags(init)
+    apply = commands.add_parser("apply", help=PUBLIC_HELP["apply"])
+    apply.add_argument("--group")
+    for name in LIFECYCLE:
+        _add_target(commands.add_parser(name, help=PUBLIC_HELP.get(name)))
+    commands.add_parser("open", help=PUBLIC_HELP["open"]).add_argument("name")
+    commands.add_parser("view", help=PUBLIC_HELP["view"])
+    commands.add_parser("render", help=PUBLIC_HELP["render"])
+    tailscale = commands.add_parser("tailscale-client", help=PUBLIC_HELP["tailscale-client"])
+    _add_tailscale_flags(tailscale)
+
+
+def _add_lab_host_commands(commands):
+    hidden = argparse.SUPPRESS
+    commands.add_parser("relay-key", help=hidden)
+    commands.add_parser("gate", help=hidden)
+    commands.add_parser("box-status", help=hidden)
+    artifacts = commands.add_parser("artifacts", help=hidden)
     artifacts.add_argument("name", nargs="?")
-    host_commands.add_parser("open", help="SSH into the guest.").add_argument("name")
-    open_browser = host_commands.add_parser("open-browser")
+    open_browser = commands.add_parser("open-browser", help=hidden)
     open_browser.add_argument("name")
-    host_commands.add_parser("view", help="Show Vagrant state for VMs on this machine.")
-    host_commands.add_parser("install-tools")
-    host_commands.add_parser("render")
-    host_commands.add_parser("init", help="Write a one-VM starter inventory.")
-    tailscale = host_commands.add_parser("tailscale-client")
-    tailscale.add_argument("name")
-    tailscale.add_argument("--tag")
-    tailscale.add_argument("--provision-tag", default="")
-    tailscale.add_argument("--scopes", default="")
-    tailscale.add_argument("--like")
-    tailscale.add_argument("--description")
-    tailscale.add_argument("--provision-env")
-    tailscale.add_argument("--out")
-    tailscale.add_argument("--force", action="store_true")
-    tailscale.add_argument("--dry-run", action="store_true")
+    commands.add_parser("install-tools", help=hidden)
     for name in ("release", "refresh"):
-        sub = host_commands.add_parser(name)
+        sub = commands.add_parser(name, help=hidden)
         sub.add_argument("name")
-    sync_host = host_commands.add_parser("sync-stacks")
+    sync_host = commands.add_parser("sync-stacks", help=hidden)
     sync_host.add_argument("--server", default="")
     sync_host.add_argument("--redeploy", action="store_true")
-    hook = host_commands.add_parser("hook")
+    hook = commands.add_parser("hook", help=hidden)
     hook.add_argument("hook_name")
-    tasks = host_commands.add_parser("tasks")
+    tasks = commands.add_parser("tasks", help=hidden)
     tasks.add_argument("tasks_command")
     tasks.add_argument("--check", action="store_true")
-    publish = host_commands.add_parser("publish")
+    publish = commands.add_parser("publish", help=hidden)
     publish_commands = publish.add_subparsers(dest="publish_command", required=True)
     for name in ("python", "image"):
         sub = publish_commands.add_parser(name)
         sub.add_argument("name", nargs="?")
-    registry = host_commands.add_parser("registry")
+    registry = commands.add_parser("registry", help=hidden)
     registry_commands = registry.add_subparsers(dest="registry_command", required=True)
     registry_commands.add_parser("backup")
-    box = host_commands.add_parser("box")
+    box = commands.add_parser("box", help=hidden)
     box_commands = box.add_subparsers(dest="box_command", required=True)
     box_commands.add_parser("mirror-base")
     package = box_commands.add_parser("package")
@@ -139,7 +251,31 @@ def _build_parser():
     build.add_argument("--parent", default="", help="Parent .box file. The agent requires it.")
     build.add_argument("--image", default="", help="vmboot image to pull into the box.")
 
-    guest = commands.add_parser("guest")
+
+def _build_parser():
+    parser = argparse.ArgumentParser(
+        prog="vmboot",
+        description="Create and update a small lab of Vagrant VMs from one inventory file.",
+        formatter_class=_Help,
+    )
+    public_metavar = "{" + ",".join((*PUBLIC_COMMANDS, "host", "guest")) + "}"
+    commands = parser.add_subparsers(dest="command", required=True, metavar=public_metavar)
+    _add_public_host_commands(commands)
+
+    host = commands.add_parser(
+        "host",
+        help="Host commands. Public verbs also work without host.",
+        formatter_class=_Help,
+    )
+    host_commands = host.add_subparsers(
+        dest="host_command",
+        required=True,
+        metavar="{" + ",".join(PUBLIC_COMMANDS) + "}",
+    )
+    _add_public_host_commands(host_commands)
+    _add_lab_host_commands(host_commands)
+
+    guest = commands.add_parser("guest", help="Guest commands. These run inside a VM.")
     guest_commands = guest.add_subparsers(dest="guest_command", required=True)
     update = guest_commands.add_parser("update")
     update.add_argument("--vm", required=True)
@@ -154,11 +290,11 @@ def _build_parser():
     sync_guest.add_argument("--server", default="")
     sync_guest.add_argument("--redeploy", action="store_true")
 
-    stage = commands.add_parser("stage")
+    stage = commands.add_parser("stage", help=argparse.SUPPRESS)
     stage.add_argument("package")
     stage.add_argument("--stamp", default="")
 
-    internal = commands.add_parser("internal")
+    internal = commands.add_parser("internal", help=argparse.SUPPRESS)
     internal_commands = internal.add_subparsers(dest="internal_command", required=True)
     internal_commands.add_parser("http")
     ssh = internal_commands.add_parser("ssh")
@@ -179,6 +315,22 @@ def main(argv=None):
     except OSError as exc:
         print(exc, file=sys.stderr)
         return 1
+
+
+def _host_command(args):
+    if args.command == "host":
+        return args.host_command
+    if args.command in {
+        "init",
+        "apply",
+        "open",
+        "view",
+        "render",
+        "tailscale-client",
+        *LIFECYCLE,
+    }:
+        return args.command
+    return ""
 
 
 def _dispatch(args):
@@ -209,23 +361,14 @@ def _dispatch(args):
         _dest, version = stage_package(root, args.package, source, args.stamp or utc_stamp())
         print(version)
         return 0
-    if args.command == "host" and args.host_command == "init":
-        path = init_lab()
-        print(path)
-        return 0
+    command = _host_command(args)
+    if command == "init":
+        return _init_from_args(args)
     lab = _lab()
-    command = args.host_command
-    if command in {
-        "create",
-        "delete",
-        "start",
-        "stop",
-        "update",
-        "restart",
-        "pull-images",
-        "update-containers",
-    }:
+    if command in LIFECYCLE:
         return _target(lab, command, args)
+    if command == "apply":
+        return lab.apply(args.group)
     if command == "relay-key":
         return lab.relay_key()
     if command == "gate":
@@ -302,7 +445,7 @@ def _dispatch(args):
                 image=args.image,
             )
         raise VmbootError(f"Unknown box command {args.box_command}.")
-    raise VmbootError(f"Unknown command {command}.")
+    raise VmbootError(f"Unknown command {command or args.command}.")
 
 
 if __name__ == "__main__":

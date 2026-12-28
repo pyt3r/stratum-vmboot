@@ -2713,3 +2713,32 @@ def test_cleanup_without_a_client_secret_does_not_call_the_api(tmp_path):
     vm = load_inventory(tmp_path / "vm" / "inventory.toml").vm("uat")
     Tailnet(opener=lambda request: called.append(request)).cleanup(tmp_path, vm, TAILNET)
     assert called == []
+
+
+def test_apply_creates_missing_vms_and_updates_running_ones(tmp_path, monkeypatch):
+    copy_tree(tmp_path)
+    created = []
+    updated = []
+    monkeypatch.setattr(Lab, "create", lambda self, name, **_kwargs: created.append(name) or 0)
+    monkeypatch.setattr(Lab, "update", lambda self, name, **_kwargs: updated.append(name) or 0)
+
+    def handler(args, _input, cwd):
+        name = Path(cwd).name if cwd else ""
+        if args[:3] == ["vagrant", "status", "--machine-readable"]:
+            if name == "admin":
+                return status("running")
+            if name == "uat":
+                return status("poweroff")
+            return status("not_created")
+        return Result(0, "", "")
+
+    runner = FakeRunner(handler)
+    lab = Lab(tmp_path, runner=runner, platform="darwin", http=lambda _url: 200)
+    assert lab.apply() == 0
+    assert created == ["registry", "dev"]
+    assert updated == ["admin"]
+    created.clear()
+    updated.clear()
+    assert lab.apply("macbook") == 0
+    assert created == ["registry", "dev"]
+    assert updated == ["admin"]

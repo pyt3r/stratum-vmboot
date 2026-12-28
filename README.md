@@ -19,10 +19,10 @@ The guests are amd64. They run at full speed on an Intel or AMD host, and slowly
 ```bash
 pip install vmboot
 mkdir my-lab && cd my-lab
-vmboot host init
+vmboot init
 ```
 
-`vmboot host init` writes `vm/inventory.toml` with one VM named `dev`. Edit that inventory: set `tailnet` to your Tailscale tailnet name. `ghcr_user` is the GitHub username for a GHCR login. The starter pulls public images, so that placeholder can stay until you add `secrets/ghcr-token` for a private image.
+`vmboot init` asks for the tailnet, host platform, VM name, and whether this lab has a Komodo core. It writes `vm/inventory.toml`. The same fields are flags: `--tailnet`, `--platform`, `--vm`, `--core` or `--no-core`, and `--yes` to skip the prompts. `vmboot host init` is the same command. `ghcr_user` is the GitHub username for a GHCR login. The starter pulls public images, so that placeholder can stay until you add `secrets/ghcr-token` for a private image.
 
 The starter guest joins the tailnet as `vmboot-dev` and uses the tag `tag:vmboot-dev`. In the Tailscale admin console, create an OAuth client that can write auth keys for that tag. Save the client secret in `secrets/vms/dev/tailscale.env`:
 
@@ -34,10 +34,10 @@ printf 'TS_AUTHKEY=tskey-client-...\n' > secrets/vms/dev/tailscale.env
 Then create the VM:
 
 ```bash
-vmboot host create dev
+vmboot create dev
 ```
 
-Show Vagrant state with `vmboot host view`, or open a shell in the guest with `vmboot host open dev`. The guest is also on the tailnet as `vmboot-dev`.
+`vmboot apply` renders the lab, then creates a missing local VM or updates a running one. Show Vagrant state with `vmboot view`, or open a shell in the guest with `vmboot open dev`. The guest is also on the tailnet as `vmboot-dev`. `vmboot host` remains an alias for these commands.
 
 A GitHub token in `secrets/ghcr-token` is only needed when the inventory names a private GHCR image. Public images, including `pyt3r/vmboot:latest`, pull without that file.
 
@@ -49,12 +49,14 @@ Worked labs live in [stratum-examples](https://github.com/pyt3r/stratum-examples
 
 | Command | What it does |
 | --- | --- |
-| `vmboot host create <vm>` | Create the VM, install Docker, and join the tailnet |
-| `vmboot host update <vm>` | Sync files and bring the guest stack up to date |
-| `vmboot host start <vm>` / `stop` / `restart` | Power the VM |
-| `vmboot host delete <vm>` | Destroy the VM |
-| `vmboot host open <vm>` | SSH into the guest |
-| `vmboot host view` | Show Vagrant state for VMs on this machine |
+| `vmboot init` | Write a one-VM starter inventory |
+| `vmboot apply` | Render, then create missing local VMs or update running ones |
+| `vmboot create <vm>` | Create the VM, install Docker, and join the tailnet |
+| `vmboot update <vm>` | Sync files and bring the guest stack up to date |
+| `vmboot start <vm>` / `stop` / `restart` | Power the VM |
+| `vmboot delete <vm>` | Destroy the VM |
+| `vmboot open <vm>` | SSH into the guest |
+| `vmboot view` | Show Vagrant state for VMs on this machine |
 
 ## Published artifacts
 

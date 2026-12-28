@@ -25,7 +25,7 @@ Vagrant.configure("2") do |config|
 end
 """
 
-STARTER = """# Lab inventory. vmboot host renders vm/machines/<name>/ from this file.
+STARTER = """# Lab inventory. vmboot render writes vm/machines/<name>/ from this file.
 # Tailscale hostnames are {prefix}-<vm>. Tags stay one per role.
 # A VM with no box_version floats to the latest catalog version.
 
@@ -45,7 +45,7 @@ ghcr_domain = "ghcr.io"
 ghcr_user = "replace-with-github-user"
 name_prefix = "{prefix}"
 ghcr_token = "secrets/ghcr-token"
-
+{core}
 [guest]
 slug = "{prefix}"
 work_dir = "/work/{prefix}"
@@ -274,7 +274,15 @@ def render_lab(root, inventory=None, probe=None):
     return 0
 
 
-def init_lab(root=None, *, platform=None, host="local", vm="dev"):
+def init_lab(
+    root=None,
+    *,
+    platform=None,
+    host="local",
+    vm="dev",
+    tailnet=None,
+    core=False,
+):
     root = Path(root or Path.cwd())
     path = root / "vm" / "inventory.toml"
     if path.exists():
@@ -287,15 +295,18 @@ def init_lab(root=None, *, platform=None, host="local", vm="dev"):
     else:
         host_platform = platform
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        STARTER.format(
-            prefix=DEFAULT_PREFIX,
-            title=DEFAULT_PREFIX,
-            host=host,
-            platform=host_platform,
-            vm=vm,
-        )
+    core_line = f'core_vm = "{vm}"\n' if core else ""
+    text = STARTER.format(
+        prefix=DEFAULT_PREFIX,
+        title=DEFAULT_PREFIX,
+        host=host,
+        platform=host_platform,
+        vm=vm,
+        core=core_line,
     )
+    if tailnet:
+        text = text.replace('tailnet = "replace-with-tailnet"', f'tailnet = "{tailnet}"', 1)
+    path.write_text(text)
     (root / "vm" / "machines" / vm).mkdir(parents=True, exist_ok=True)
     (root / "vm" / "builder").mkdir(parents=True, exist_ok=True)
     (root / "vm" / "guest").mkdir(parents=True, exist_ok=True)
