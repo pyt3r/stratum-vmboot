@@ -22,9 +22,9 @@ mkdir my-lab && cd my-lab
 vmboot host init
 ```
 
-`vmboot host init` writes `vm/inventory.toml` with one VM named `dev`. Set `tailnet` in that file to your Tailscale tailnet name. `ghcr_user` is the GitHub username for a GHCR login. The starter pulls public images, so that placeholder can stay until you add `secrets/ghcr-token` for a private image.
+`vmboot host init` writes `vm/inventory.toml` with one VM named `dev`. Edit that inventory: set `tailnet` to your Tailscale tailnet name. `ghcr_user` is the GitHub username for a GHCR login. The starter pulls public images, so that placeholder can stay until you add `secrets/ghcr-token` for a private image.
 
-The starter guest joins the tailnet as `vmboot-dev` and uses the tag `tag:vmboot-dev`. In the Tailscale admin console, create an OAuth client that can write auth keys for that tag. Put the client secret in `secrets/vms/dev/tailscale.env`:
+The starter guest joins the tailnet as `vmboot-dev` and uses the tag `tag:vmboot-dev`. In the Tailscale admin console, create an OAuth client that can write auth keys for that tag. Save the client secret in `secrets/vms/dev/tailscale.env`:
 
 ```bash
 mkdir -p secrets/vms/dev
@@ -37,13 +37,13 @@ Then create the VM:
 vmboot host create dev
 ```
 
-Open a shell in the guest with `vmboot host open dev`. The guest is also on the tailnet as `vmboot-dev`.
+Show Vagrant state with `vmboot host view`, or open a shell in the guest with `vmboot host open dev`. The guest is also on the tailnet as `vmboot-dev`.
 
 A GitHub token in `secrets/ghcr-token` is only needed when the inventory names a private GHCR image. Public images, including `pyt3r/vmboot:latest`, pull without that file.
 
 The inventory, secret layout, and command list are in [vmboot-package/README.md](vmboot-package/README.md).
 
-Worked labs live in [stratum-examples](https://github.com/pyt3r/stratum-examples). The first one boots a home operations dashboard on one VM.
+Worked labs live in [stratum-examples](https://github.com/pyt3r/stratum-examples). The first one boots a personal notes server on one VM.
 
 ## Everyday commands
 

@@ -332,6 +332,7 @@ def test_init_refuses_to_overwrite(tmp_path):
     assert inventory.lab.vmboot_image == "pyt3r/vmboot:latest"
     assert inventory.lab.box == "debian/trixie64"
     assert inventory.lab.box_url.endswith("/boxes/debian/trixie64.json")
+    assert "[[python]]" not in path.read_text()
     with pytest.raises(VmbootError, match="already exists"):
         init_lab(tmp_path, platform="darwin")
 
@@ -360,6 +361,9 @@ def test_render_writes_profiles_and_vagrantfiles(tmp_path):
     assert (tmp_path / ".vscode" / "tasks.json").read_text() == tasks_text(inventory)
     admin = (vm / "machines" / "admin" / ".generated" / "vm.env").read_text()
     assert "KOMODO_STACK_SERVERS=lab-dev,lab-uat,lab-uat-linux" in admin
+    assembled = tmp_path / "build" / "guest" / "komodo" / "actions.json"
+    assert assembled.is_file()
+    assert "vmboot-pull-images-admin" in assembled.read_text()
 
 
 def test_one_core_vm_is_its_own_stack_server(tmp_path):

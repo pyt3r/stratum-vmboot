@@ -14,10 +14,11 @@ mkdir my-lab && cd my-lab
 vmboot host init
 ```
 
-`vmboot host init` writes `vm/inventory.toml` with one VM named `dev`. Set `tailnet` in that file. `ghcr_user` is only used when the guest logs in to GHCR with `secrets/ghcr-token`. Create a Tailscale OAuth client that can write auth keys for `tag:vmboot-dev`, and put its secret in `secrets/vms/dev/tailscale.env` as `TS_AUTHKEY=tskey-client-...`. Then:
+`vmboot host init` writes `vm/inventory.toml` with one VM named `dev`. Edit that inventory and set `tailnet`. `ghcr_user` is only used when the guest logs in to GHCR with `secrets/ghcr-token`. Create a Tailscale OAuth client that can write auth keys for `tag:vmboot-dev`, and save its secret in `secrets/vms/dev/tailscale.env` as `TS_AUTHKEY=tskey-client-...`. Then:
 
 ```bash
 vmboot host create dev
+vmboot host view
 vmboot host open dev
 ```
 
@@ -78,7 +79,7 @@ Tailscale hostnames are `{name_prefix}-{vm}`. Tags are `{name_prefix}-{role}`, o
 
 Neutral defaults apply when the inventory omits them: prefix, box namespace, image namespace, and guest slug `vmboot`, work directory `/work/vmboot`, and compose project `vmboot`. A lab that needs other names pins `title`, `box_namespace`, `image_namespace`, `[guest]`, `[tailscale]`, and `refresh = true` on the images that `host refresh` rebuilds.
 
-`[[python]]` and `[[images]]` name the packages and images that `host publish`, `release`, and `refresh` build. The starter inventory sets `image_source` and `vmboot_source` to `ghcr`, so a new lab pulls public images. Set both to `registry` to publish wheels and images on the lab registry VM.
+`[[python]]` and `[[images]]` name the packages and images that `host publish`, `release`, and `refresh` build. A new lab does not publish packages, so the starter inventory omits `[[python]]`. The starter inventory sets `image_source` and `vmboot_source` to `ghcr`, so a new lab pulls public images. Set both to `registry` to publish wheels and images on the lab registry VM.
 
 ## Secrets
 
