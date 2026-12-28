@@ -201,6 +201,33 @@ class Lab:
             self._save_key(vm, vg)
         return self._sync_one(vm, sync=sync)
 
+    def apply(self, group=None):
+        from vmboot.profile import render_lab
+
+        render_lab(self.root, self.inventory, self.http)
+        current = self.current_host()
+        if group:
+            vms = ordered(self.inventory, self.inventory.group(group), "create")
+        else:
+            local = [
+                vm for vm in self.inventory.vms if current is not None and vm.host == current.name
+            ]
+            vms = ordered(self.inventory, local, "create")
+        if not vms:
+            raise VmbootError("No VMs to apply on this machine.")
+        for vm in vms:
+            if not self.is_local(vm):
+                print(f"{vm.name} is not on this machine.")
+                continue
+            status = self.vagrant_for(vm).status()
+            if status == "not_created":
+                self.create(vm.name)
+            elif status == "running":
+                self.update(vm.name)
+            else:
+                print(f"{vm.name} is {status}, so apply left it stopped.")
+        return 0
+
     def update(self, name, *, onboarding_key="", sync=True):
         vm = self.inventory.vm(name)
         if not self.is_local(vm):

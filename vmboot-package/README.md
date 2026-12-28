@@ -11,18 +11,20 @@ You also need Vagrant, with `vagrant-qemu` on macOS or `vagrant-libvirt` on Linu
 ```bash
 pip install vmboot
 mkdir my-lab && cd my-lab
-vmboot host init
+vmboot init
 ```
 
-`vmboot host init` writes `vm/inventory.toml` with one VM named `dev`. Edit that inventory and set `tailnet`. `ghcr_user` is only used when the guest logs in to GHCR with `secrets/ghcr-token`. Create a Tailscale OAuth client that can write auth keys for `tag:vmboot-dev`, and save its secret in `secrets/vms/dev/tailscale.env` as `TS_AUTHKEY=tskey-client-...`. Then:
+`vmboot init` asks for the tailnet, host platform, VM name, and whether this lab has a Komodo core. It writes `vm/inventory.toml` with one VM. The same fields are flags, and `--yes` skips the prompts. `vmboot host init` is the same command. `ghcr_user` is only used when the guest logs in to GHCR with `secrets/ghcr-token`. Create a Tailscale OAuth client that can write auth keys for `tag:vmboot-dev`, and save its secret in `secrets/vms/dev/tailscale.env` as `TS_AUTHKEY=tskey-client-...`. Then:
 
 ```bash
-vmboot host create dev
-vmboot host view
-vmboot host open dev
+vmboot create dev
+vmboot view
+vmboot open dev
 ```
 
-The guest image is `pyt3r/vmboot` on Docker Hub. `vmboot host init` points a new lab at `pyt3r/vmboot:latest`. The development build is `ghcr.io/pyt3r/stratum-vmboot/vmboot:latest`.
+`vmboot apply` renders, then creates a missing local VM or updates a running one. `--group` limits that to one host. `vmboot host` remains an alias.
+
+The guest image is `pyt3r/vmboot` on Docker Hub. `vmboot init` points a new lab at `pyt3r/vmboot:latest`. The development build is `ghcr.io/pyt3r/stratum-vmboot/vmboot:latest`.
 
 ## How a lab is laid out
 
@@ -37,7 +39,7 @@ vmboot looks for `vm/inventory.toml` in the current directory or a parent. Hostn
 | `secrets/vms/<vm>/tailscale.env` | That guest's Tailscale OAuth client secret |
 | `secrets/ghcr-token` | Optional GitHub token for private GHCR images |
 
-`vmboot host render` writes every profile and assembles `build/guest/` from the package assets plus the lab overlay. `vmboot host init` refuses to overwrite an existing inventory. It does not ship a tailnet name or a registry URL. The starter sets `box_url` to the mirrored Debian parent catalog, so a new lab does not need the closed Vagrant registry.
+`vmboot render` writes every profile and assembles `build/guest/` from the package assets plus the lab overlay. `vmboot init` refuses to overwrite an existing inventory. Without `--tailnet` it writes the placeholder `replace-with-tailnet`. The starter sets `box_url` to the mirrored Debian parent catalog, so a new lab does not need the closed Vagrant registry.
 
 ## Inventory
 
@@ -85,7 +87,7 @@ Neutral defaults apply when the inventory omits them: prefix, box namespace, ima
 
 Each guest needs `secrets/vms/<vm>/tailscale.env` with `TS_AUTHKEY=tskey-client-...`. That client can write auth keys for that guest's tag only.
 
-`vmboot host tailscale-client <vm>` adds the guest tag to the tailnet policy and writes that secret. It reads a provisioning client from `secrets/tailscale.env` (`TS_APIKEY`, or `TS_CLIENTID` and `TS_AUTHKEY`). `--dry-run` prints the policy diff and stops.
+`vmboot tailscale-client <vm>` adds the guest tag to the tailnet policy and writes that secret. It reads a provisioning client from `secrets/tailscale.env` (`TS_APIKEY`, or `TS_CLIENTID` and `TS_AUTHKEY`). `--dry-run` prints the policy diff and stops.
 
 `secrets/ghcr-token` is optional. Without it, guests pull public images and skip the GHCR login.
 
@@ -95,15 +97,18 @@ Run host commands from the lab checkout. Guest commands run inside a VM, usually
 
 | Command | What it does |
 | --- | --- |
-| `vmboot host init` | Write a one-VM starter inventory |
-| `vmboot host create\|update\|start\|stop\|restart\|delete <vm>` | Lifecycle for one VM. `--group <host>` runs the same verb on that host's VMs |
-| `vmboot host open <vm>` | SSH into the guest |
-| `vmboot host view` | Show Vagrant state on this machine |
-| `vmboot host render` | Rewrite profiles and assemble the guest tree |
-| `vmboot host pull-images <vm>` | Pull images in a running guest |
-| `vmboot host update-containers <vm>` | Pull, then recreate containers whose image id changed |
-| `vmboot host tailscale-client <vm>` | Provision that guest's Tailscale OAuth client |
+| `vmboot init` | Write a one-VM starter inventory |
+| `vmboot apply` | Render, then create missing local VMs or update running ones. `--group` limits it to one host |
+| `vmboot create\|update\|start\|stop\|restart\|delete <vm>` | Lifecycle for one VM. `--group <host>` runs the same verb on that host's VMs |
+| `vmboot open <vm>` | SSH into the guest |
+| `vmboot view` | Show Vagrant state on this machine |
+| `vmboot render` | Rewrite profiles and assemble the guest tree |
+| `vmboot pull-images <vm>` | Pull images in a running guest |
+| `vmboot update-containers <vm>` | Pull, then recreate containers whose image id changed |
+| `vmboot tailscale-client <vm>` | Provision that guest's Tailscale OAuth client |
 | `vmboot guest update --vm <vm>` | Bring the guest stack up: Tailscale, then the role's Compose services |
+
+`vmboot host <command>` is the same as `vmboot <command>` for those host verbs. Lab commands such as `gate`, `hook`, and `internal` stay available and stay out of the short help.
 
 ## Boxes
 

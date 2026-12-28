@@ -2,7 +2,7 @@ import json
 from pathlib import Path
 
 from vmboot.host.tailnet_client import provision_client
-from vmboot.hujson import add_tag
+from vmboot.hujson import add_tag, strip_hujson
 from vmboot.inventory import load_inventory
 
 ROOT = Path(__file__).resolve().parent / "fixtures"
@@ -30,6 +30,25 @@ def test_add_tag_keeps_comments_after_the_last_owner():
     assert "// keep this owner comment" in updated
     owners = updated.split('"tagOwners"', 1)[1]
     assert owners.index('"tag:lab-dev"') < owners.index("// keep this owner comment")
+
+
+def test_add_tag_keeps_a_trailing_comma_on_the_last_owner():
+    policy = """{
+  "tagOwners": {
+    "tag:cli-provisioned": ["autogroup:admin"],
+    "tag:lab-admin": ["tag:cli-provisioned"],
+  },
+  "grants": []
+}
+"""
+    updated = add_tag(policy, "tag:lab-dev", "tag:cli-provisioned", ["tag:cli-provisioned"], None)
+    parsed = json.loads(strip_hujson(updated))
+    assert parsed["tagOwners"]["tag:lab-dev"]
+    owners = updated.split('"tagOwners"', 1)[1]
+    admin = owners.index('"tag:lab-admin"')
+    comma = owners.index(",", admin)
+    added = owners.index('"tag:lab-dev"')
+    assert comma < added
 
 
 class FakeHttp:
