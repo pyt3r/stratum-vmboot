@@ -75,6 +75,8 @@ jobs:
     needs: plan
     permissions:
       contents: read
+      pages: write
+      id-token: write
     uses: ./.github/workflows/ci.yml
     with:
       deploy_pages: false
