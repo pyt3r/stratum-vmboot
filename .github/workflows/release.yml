@@ -2,6 +2,8 @@
 # the images, both boxes, and the Vagrant catalog, in that order. Every artifact
 # uses MAJOR.MINOR.<UTC stamp>. People set MAJOR.MINOR in pyproject.toml with
 # patch 0. The workflow creates the matching vMAJOR.MINOR.<stamp> tag.
+# CI in this workflow does not deploy Pages. The pages job writes the catalogs
+# and coverage.json after the new release exists, so that run has one Pages artifact.
 #
 # Nothing is published unless the run is on master and the repository variable
 # PUBLIC_RELEASE is 'true'. Every other run builds and boot-tests everything and
@@ -73,9 +75,9 @@ jobs:
     needs: plan
     permissions:
       contents: read
-      pages: write
-      id-token: write
     uses: ./.github/workflows/ci.yml
+    with:
+      deploy_pages: false
 
   dist:
     needs: [plan, ci]
