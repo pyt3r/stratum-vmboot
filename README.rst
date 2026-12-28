@@ -20,6 +20,8 @@ The guests are amd64. They run at full speed on an Intel or AMD host, and slowly
       - |version| |platform|
     * - image
       - |dockerhub| |ghcr|
+    * - boxes
+      - |basebox| |agentbox|
 
 .. |build| image:: https://github.com/pyt3r/stratum-vmboot/actions/workflows/ci.yml/badge.svg
     :alt: Build
@@ -45,6 +47,14 @@ The guests are amd64. They run at full speed on an Intel or AMD host, and slowly
     :alt: GHCR
     :target: `GHCR`_
 
+.. |basebox| image:: https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fpyt3r.github.io%2Fstratum-vmboot%2Fboxes%2Fstratum%2Fbase.json&query=%24.versions%5B0%5D.version&label=stratum%2Fbase
+    :alt: stratum/base
+    :target: `base catalog`_
+
+.. |agentbox| image:: https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fpyt3r.github.io%2Fstratum-vmboot%2Fboxes%2Fstratum%2Fagent.json&query=%24.versions%5B0%5D.version&label=stratum%2Fagent
+    :alt: stratum/agent
+    :target: `agent catalog`_
+
 .. end badges
 
 .. links
@@ -52,7 +62,9 @@ The guests are amd64. They run at full speed on an Intel or AMD host, and slowly
 .. _GitHub Actions: https://github.com/pyt3r/stratum-vmboot/actions
 .. _PyPI: https://pypi.org/project/vmboot/
 .. _Docker Hub: https://hub.docker.com/r/pyt3r/vmboot
-.. _GHCR: https://github.com/users/pyt3r/packages/container/stratum-vmboot%2Fvmboot
+.. _GHCR: https://github.com/pyt3r/stratum-vmboot/pkgs/container/stratum-vmboot%2Fvmboot
+.. _base catalog: https://pyt3r.github.io/stratum-vmboot/boxes/stratum/base.json
+.. _agent catalog: https://pyt3r.github.io/stratum-vmboot/boxes/stratum/agent.json
 
 .. end links
 
@@ -124,20 +136,20 @@ Everyday commands
 Published artifacts
 -------------------
 
-+-------------------+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
-| Published as      | Where                                                                                                                                                                                    |
-+===================+==========================================================================================================================================================================================+
-| Command line tool | ``vmboot`` on PyPI                                                                                                                                                                       |
-+-------------------+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
-| Guest image       | ``pyt3r/vmboot`` on Docker Hub. ``latest`` is the newest release and ``main`` is the development build                                                                                   |
-+-------------------+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
-| Vagrant boxes     | ``stratum/base`` and ``stratum/agent``, versioned ``MAJOR.MINOR.<UTC stamp>``, from this repository's GitHub releases. Catalogs live at ``https://pyt3r.github.io/stratum-vmboot/boxes`` |
-+-------------------+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
++-------------------+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
+| Published as      | Where                                                                                                                                                                                                                                                                     |
++===================+===========================================================================================================================================================================================================================================================================+
+| Command line tool | ``vmboot`` on PyPI                                                                                                                                                                                                                                                        |
++-------------------+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
+| Guest image       | ``pyt3r/vmboot`` on Docker Hub. ``latest`` is the newest release and ``main`` is the development build                                                                                                                                                                    |
++-------------------+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
+| Vagrant boxes     | ``stratum/base`` and ``stratum/agent``, versioned ``MAJOR.MINOR.<UTC stamp>``. Catalogs: ``https://pyt3r.github.io/stratum-vmboot/boxes/stratum/base.json`` and ``https://pyt3r.github.io/stratum-vmboot/boxes/stratum/agent.json``. Box files are GitHub release assets. |
++-------------------+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
 
 Use the boxes on their own
 --------------------------
 
-``stratum/base`` is Debian 13 with Docker and vmboot. ``stratum/agent`` adds the guest images, already pulled.
+``stratum/base`` is Debian 13 with Docker and vmboot. ``stratum/agent`` adds the guest images, already pulled. These boxes are not on Vagrant Cloud. Open the `base catalog <https://pyt3r.github.io/stratum-vmboot/boxes/stratum/base.json>`_ or `agent catalog <https://pyt3r.github.io/stratum-vmboot/boxes/stratum/agent.json>`_ to see every published version, or open a `GitHub release <https://github.com/pyt3r/stratum-vmboot/releases>`_ to download the ``.box`` file.
 
 .. code-block:: ruby
 
@@ -147,11 +159,6 @@ Use the boxes on their own
     end
 
 The boxes carry Vagrant's standard insecure key, which Vagrant replaces on first boot. Each VM creates its own SSH host keys and machine ID.
-
-Development
------------
-
-See `CONTRIBUTING.md <CONTRIBUTING.md>`_. Report security problems as described in `SECURITY.md <SECURITY.md>`_.
 
 License
 -------
