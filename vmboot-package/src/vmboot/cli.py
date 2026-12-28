@@ -70,6 +70,10 @@ def _build_parser():
 
     host = commands.add_parser("host")
     host_commands = host.add_subparsers(dest="host_command", required=True)
+    host_help = {
+        "create": "Create the VM, join the tailnet, and deploy stacks.",
+        "update": "Sync files and bring the guest up to date.",
+    }
     for name in (
         "create",
         "delete",
@@ -80,19 +84,19 @@ def _build_parser():
         "pull-images",
         "update-containers",
     ):
-        _add_target(host_commands.add_parser(name))
+        _add_target(host_commands.add_parser(name, help=host_help.get(name)))
     host_commands.add_parser("relay-key")
     host_commands.add_parser("gate")
     host_commands.add_parser("box-status")
     artifacts = host_commands.add_parser("artifacts")
     artifacts.add_argument("name", nargs="?")
-    for name in ("open", "open-browser"):
-        sub = host_commands.add_parser(name)
-        sub.add_argument("name")
-    host_commands.add_parser("view")
+    host_commands.add_parser("open", help="SSH into the guest.").add_argument("name")
+    open_browser = host_commands.add_parser("open-browser")
+    open_browser.add_argument("name")
+    host_commands.add_parser("view", help="Show Vagrant state for VMs on this machine.")
     host_commands.add_parser("install-tools")
     host_commands.add_parser("render")
-    host_commands.add_parser("init")
+    host_commands.add_parser("init", help="Write a one-VM starter inventory.")
     tailscale = host_commands.add_parser("tailscale-client")
     tailscale.add_argument("name")
     tailscale.add_argument("--tag")

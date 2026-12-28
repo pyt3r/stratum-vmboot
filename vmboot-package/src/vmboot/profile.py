@@ -65,10 +65,6 @@ order = 10
 sync = "copy"
 cpus = 2
 memory = 2048
-
-[[python]]
-name = "vmboot"
-path = "../vmboot/vmboot-package"
 """
 
 
@@ -268,13 +264,13 @@ def write_builder(root, inventory):
 def render_lab(root, inventory=None, probe=None):
     root = Path(root)
     inventory = inventory or load_inventory(root / "vm" / "inventory.toml")
+    from vmboot.host.tasks import write_tasks
+
+    write_tasks(root, inventory)
     assemble_guest(root)
     for vm in inventory.vms:
         write_machine(root, inventory, vm, probe)
     write_builder(root, inventory)
-    from vmboot.host.tasks import write_tasks
-
-    write_tasks(root, inventory)
     return 0
 
 
