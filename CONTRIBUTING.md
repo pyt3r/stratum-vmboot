@@ -12,7 +12,7 @@ make build
 
 `PKG=vmboot-package` limits `test` to that directory. The distribution and the import are both named `vmboot`. The source is in `vmboot-package/src/vmboot/` and imports come from an editable install, so do not set `PYTHONPATH`.
 
-Open a pull request against `master`. CI runs ruff, pytest, and a build of the guest image.
+Open a pull request against `master`. CI runs ruff, pytest under coverage, and a build of the guest image.
 
 ## Build a box
 
