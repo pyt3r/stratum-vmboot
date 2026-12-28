@@ -71,6 +71,10 @@ jobs:
 
   ci:
     needs: plan
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
     uses: ./.github/workflows/ci.yml
 
   dist:
@@ -225,9 +229,12 @@ jobs:
           gh release edit "$tag" --draft=false --latest
 
   pages:
-    needs: [plan, boxes]
+    needs: [plan, ci, boxes]
     if: "!cancelled() && needs.boxes.result == 'success' && needs.plan.outputs.publish == 'true'"
     runs-on: ubuntu-24.04
+    concurrency:
+      group: pages
+      cancel-in-progress: false
     environment:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}
@@ -237,6 +244,10 @@ jobs:
       id-token: write
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: coverage
+          path: site
       - name: Write the Vagrant catalogs
         env:
           GH_TOKEN: ${{ github.token }}

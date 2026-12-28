@@ -26,6 +26,8 @@ ci/vm/builder/
 .coverage
 .coverage.*
 htmlcov/
+coverage.json
+coverage-report.json
 
 # Node
 node_modules/

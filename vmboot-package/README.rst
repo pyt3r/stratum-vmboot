@@ -1,0 +1,154 @@
+vmboot
+======
+
+
+vmboot turns one inventory file into a small lab of Vagrant VMs. On the machine that owns a VM it wraps Vagrant. Inside a guest it runs Docker Compose. It has no Python dependencies.
+
+This page is the package reference. The `project README <https://github.com/pyt3r/stratum-vmboot#quick-start>`_ has the host install steps.
+
+Quick start
+-----------
+
+
+You also need Vagrant, with ``vagrant-qemu`` on macOS or ``vagrant-libvirt`` on Linux, and a Tailscale account.
+
+.. code-block:: bash
+
+    pip install vmboot
+    mkdir my-lab && cd my-lab
+    vmboot init
+
+
+``vmboot init`` asks for the tailnet, host platform, VM name, and whether this lab has a Komodo core. It writes ``vm/inventory.toml`` with one VM. The same fields are flags, and ``--yes`` skips the prompts. ``vmboot host init`` is the same command. ``ghcr_user`` is only used when the guest logs in to GHCR with ``secrets/ghcr-token``. Create a Tailscale OAuth client that can write auth keys for ``tag:vmboot-dev``, and save its secret in ``secrets/vms/dev/tailscale.env`` as ``TS_AUTHKEY=tskey-client-...``. Then:
+
+.. code-block:: bash
+
+    vmboot create dev
+    vmboot view
+    vmboot open dev
+
+
+``vmboot apply`` renders, then creates a missing local VM or updates a running one. ``--group`` limits that to one host. ``vmboot host`` remains an alias.
+
+The guest image is ``pyt3r/vmboot`` on Docker Hub. ``vmboot init`` points a new lab at ``pyt3r/vmboot:latest``. The development build is ``ghcr.io/pyt3r/stratum-vmboot/vmboot:latest``.
+
+How a lab is laid out
+---------------------
+
+
+vmboot looks for ``vm/inventory.toml`` in the current directory or a parent. Hostnames, secret files, and generated Vagrant files live in that same tree.
+
++------------------------------------+--------------------------------------------------------------------------+
+| Path                               | Role                                                                     |
++====================================+==========================================================================+
+| ``vm/inventory.toml``              | Hosts, VMs, and lab settings                                             |
++------------------------------------+--------------------------------------------------------------------------+
+| ``vm/machines/<name>/``            | Generated ``profile.json`` and ``Vagrantfile``                           |
++------------------------------------+--------------------------------------------------------------------------+
+| ``vm/guest/``                      | Optional overlay assembled into ``build/guest/`` and synced into each VM |
++------------------------------------+--------------------------------------------------------------------------+
+| ``vm/komodo/actions.json``         | Optional lab Komodo actions, merged into the generated actions           |
++------------------------------------+--------------------------------------------------------------------------+
+| ``secrets/vms/<vm>/tailscale.env`` | That guest's Tailscale OAuth client secret                               |
++------------------------------------+--------------------------------------------------------------------------+
+| ``secrets/ghcr-token``             | Optional GitHub token for private GHCR images                            |
++------------------------------------+--------------------------------------------------------------------------+
+
+
+``vmboot render`` writes every profile and assembles ``build/guest/`` from the package assets plus the lab overlay. ``vmboot init`` refuses to overwrite an existing inventory. Without ``--tailnet`` it writes the placeholder ``replace-with-tailnet``. The starter sets ``box_url`` to the mirrored Debian parent catalog, so a new lab does not need the closed Vagrant registry.
+
+Inventory
+---------
+
+
+A one-VM lab needs ``[lab]``, one ``[hosts.<name>]``, and one ``[[vms]]`` block. ``core_vm`` and ``registry_vm`` are optional. Add them when you want an admin guest with Komodo or a private registry.
+
+When ``core_vm`` is set and no other VM can take stacks, that core VM is listed in ``KOMODO_STACK_SERVERS``. Guest update then deploys the listed stacks onto the core VM after Periphery is recreated and Komodo reports that server as Ok. A lab with other app VMs still deploys stacks only onto those guests. Without ``secrets/ghcr-token``, the stack config leaves the GHCR registry account empty.
+
+A lab can add Komodo actions in ``vm/komodo/actions.json``. ``vmboot host render`` merges that file into ``vm/guest/komodo/actions.json``. Lab actions can reuse the generated ``run``, ``wait``, and ``running`` scripts. Names that start with ``vmboot-``, and names that repeat a generated action or procedure, are rejected. With no lab file, the generated actions stay as they are.
+
+.. code-block:: toml
+
+    [lab]
+    title = "vmboot"
+    tailnet = "your-tailnet"
+    vmboot_image = "pyt3r/vmboot:latest"
+    vmboot_source = "ghcr"
+    image_source = "ghcr"
+    box = "debian/trixie64"
+    box_version = "13.20260519.1"
+    box_url = "https://pyt3r.github.io/stratum-vmboot/boxes/debian/trixie64.json"
+    public_boxes = "https://pyt3r.github.io/stratum-vmboot/boxes"
+    ghcr_domain = "ghcr.io"
+    ghcr_user = "replace-with-github-user"   # used only with secrets/ghcr-token
+    name_prefix = "vmboot"
+
+    [hosts.local]
+    platform = "darwin"   # or "linux"
+
+    [[vms]]
+    name = "dev"
+    role = "dev"
+    host = "local"
+    order = 10
+    sync = "copy"         # "mount" shares the lab tree with the guest
+    cpus = 2
+    memory = 2048
+
+
+Tailscale hostnames are ``{name_prefix}-{vm}``. Tags are ``{name_prefix}-{role}``, one tag per role. A VM with no ``box_version`` floats to the latest catalog version.
+
+Neutral defaults apply when the inventory omits them: prefix, box namespace, image namespace, and guest slug ``vmboot``, work directory ``/work/vmboot``, and compose project ``vmboot``. A lab that needs other names pins ``title``, ``box_namespace``, ``image_namespace``, ``[guest]``, ``[tailscale]``, and ``refresh = true`` on the images that ``host refresh`` rebuilds.
+
+``[[python]]`` and ``[[images]]`` name the packages and images that ``host publish``, ``release``, and ``refresh`` build. A new lab does not publish packages, so the starter inventory omits ``[[python]]``. The starter inventory sets ``image_source`` and ``vmboot_source`` to ``ghcr``, so a new lab pulls public images. Set both to ``registry`` to publish wheels and images on the lab registry VM.
+
+Secrets
+-------
+
+
+Each guest needs ``secrets/vms/<vm>/tailscale.env`` with ``TS_AUTHKEY=tskey-client-...``. That client can write auth keys for that guest's tag only.
+
+``vmboot tailscale-client <vm>`` adds the guest tag to the tailnet policy and writes that secret. It reads a provisioning client from ``secrets/tailscale.env`` (``TS_APIKEY``, or ``TS_CLIENTID`` and ``TS_AUTHKEY``). ``--dry-run`` prints the policy diff and stops.
+
+``secrets/ghcr-token`` is optional. Without it, guests pull public images and skip the GHCR login.
+
+Commands
+--------
+
+
+Run host commands from the lab checkout. Guest commands run inside a VM, usually through ``vmboot host update`` or the matching host wrapper.
+
++----------------------------------------------------------------------------------+-------------------------------------------------------------------------------------------------+
+| Command                                                                          | What it does                                                                                    |
++==================================================================================+=================================================================================================+
+| ``vmboot init``                                                                  | Write a one-VM starter inventory                                                                |
++----------------------------------------------------------------------------------+-------------------------------------------------------------------------------------------------+
+| ``vmboot apply``                                                                 | Render, then create missing local VMs or update running ones. ``--group`` limits it to one host |
++----------------------------------------------------------------------------------+-------------------------------------------------------------------------------------------------+
+| ``vmboot create``, ``update``, ``start``, ``stop``, ``restart``, ``delete <vm>`` | Lifecycle for one VM. ``--group <host>`` runs the same verb on that host's VMs                  |
++----------------------------------------------------------------------------------+-------------------------------------------------------------------------------------------------+
+| ``vmboot open <vm>``                                                             | SSH into the guest                                                                              |
++----------------------------------------------------------------------------------+-------------------------------------------------------------------------------------------------+
+| ``vmboot view``                                                                  | Show Vagrant state on this machine                                                              |
++----------------------------------------------------------------------------------+-------------------------------------------------------------------------------------------------+
+| ``vmboot render``                                                                | Rewrite profiles and assemble the guest tree                                                    |
++----------------------------------------------------------------------------------+-------------------------------------------------------------------------------------------------+
+| ``vmboot pull-images <vm>``                                                      | Pull images in a running guest                                                                  |
++----------------------------------------------------------------------------------+-------------------------------------------------------------------------------------------------+
+| ``vmboot update-containers <vm>``                                                | Pull, then recreate containers whose image id changed                                           |
++----------------------------------------------------------------------------------+-------------------------------------------------------------------------------------------------+
+| ``vmboot tailscale-client <vm>``                                                 | Provision that guest's Tailscale OAuth client                                                   |
++----------------------------------------------------------------------------------+-------------------------------------------------------------------------------------------------+
+| ``vmboot guest update --vm <vm>``                                                | Bring the guest stack up: Tailscale, then the role's Compose services                           |
++----------------------------------------------------------------------------------+-------------------------------------------------------------------------------------------------+
+
+
+``vmboot host <command>`` is the same as ``vmboot <command>`` for those host verbs. Lab commands such as ``gate``, ``hook``, and ``internal`` stay available and stay out of the short help.
+
+Boxes
+-----
+
+
+``vmboot host box package <base|agent>`` downloads the parent, builds a box with the same path as the public release, and publishes it on the lab's registry VM as ``MAJOR.MINOR.<stamp>.dev``. ``vmboot host box build <base|agent> --version MAJOR.MINOR.STAMP --output FILE`` only writes the file and needs no registry. The agent also needs ``--parent`` with the base box file. ``--image`` picks the vmboot image to pull into the box.
+
+When ``public_boxes`` is set, Vagrant prefers that catalog and falls back to the registry catalog. ``vmboot host registry backup`` copies the last 3 public box, image, and wheel releases onto the registry and leaves ``.dev`` builds in place.
