@@ -93,6 +93,21 @@ Requirements
 
 ``vmboot doctor`` checks that those tools are ready. ``vmboot setup`` installs or configures them. On Linux it prints the apt, group, and plugin commands and runs them only after you confirm. Setup does not sign in to Tailscale, and it does not write guest OAuth secrets.
 
+Compatibility
+-------------
+
++------------------+----------------------------------------------------------------------------------+
+| Host             | What vmboot uses                                                                 |
++==================+==================================================================================+
+| macOS            | Vagrant, QEMU, and ``vagrant-qemu`` 0.8.0                                        |
++------------------+----------------------------------------------------------------------------------+
+| Debian or Ubuntu | Vagrant, QEMU, libvirt, the ``libvirt`` group, and ``vagrant-libvirt`` 0.12.2    |
++------------------+----------------------------------------------------------------------------------+
+| Guests           | amd64 Debian boxes. Full speed on Intel or AMD; slower under emulation elsewhere |
++------------------+----------------------------------------------------------------------------------+
+
+Pull-request CI runs the Python unit tests and a guest-image ``--help`` check. Box boot tests run in the release workflow, and only when the runner has ``/dev/kvm``.
+
 Quick start
 -----------
 
@@ -120,10 +135,14 @@ Then create the VM:
 .. code-block:: bash
 
     vmboot create dev
+    vmboot status
 
-``vmboot apply`` renders the lab, then creates a missing local VM or updates a running one. Show Vagrant state with ``vmboot view``, or open a shell in the guest with ``vmboot open dev``. The guest is also on the tailnet as ``vmboot-dev``. ``vmboot host`` remains an alias for these commands.
+``vmboot apply`` renders the lab, then creates a missing local VM or updates a running one. A second ``vmboot create dev`` refuses if that VM already exists; use ``vmboot update dev`` or ``vmboot apply``. Show the lab with ``vmboot status``, or open a shell in the guest with ``vmboot open dev``. The guest is also on the tailnet as ``vmboot-dev``. ``vmboot host`` remains an alias for these commands.
 
-A GitHub token in ``secrets/ghcr-token`` is only needed when the inventory names a private GHCR image. Public images, including ``pyt3r/vmboot:latest``, pull without that file.
+Secrets
+-------
+
+Auth keys and tokens live in ``secrets/``, which is gitignored. Inventory holds names, tags, and non-secret settings, never ``TS_AUTHKEY`` or ``ghcr-token``. Each guest uses its own Tailscale OAuth client, limited to that guest's tag. ``vmboot setup`` does not write those secrets. ``vmboot tailscale-client <vm>`` can provision the guest client after the lab exists. ``secrets/ghcr-token`` is only for private GHCR images. Public images, including ``pyt3r/vmboot:latest``, pull without that file.
 
 The inventory, secret layout, and command list are in `vmboot-package/README.rst <vmboot-package/README.rst>`_.
 
@@ -152,6 +171,8 @@ Everyday commands
 | ``vmboot delete <vm>``                         | Destroy the VM                                                 |
 +------------------------------------------------+----------------------------------------------------------------+
 | ``vmboot open <vm>``                           | SSH into the guest                                             |
++------------------------------------------------+----------------------------------------------------------------+
+| ``vmboot status``                              | Show VM state, Tailscale, and guest apps on this machine       |
 +------------------------------------------------+----------------------------------------------------------------+
 | ``vmboot view``                                | Show Vagrant state for VMs on this machine                     |
 +------------------------------------------------+----------------------------------------------------------------+
