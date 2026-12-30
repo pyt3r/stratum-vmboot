@@ -342,7 +342,8 @@ def test_init_refuses_to_overwrite(tmp_path):
     assert inventory.lab.core_vm == ""
     assert inventory.lab.stratvm_image == "pyt3r/stratvm:latest"
     assert inventory.lab.box == "debian/trixie64"
-    assert inventory.lab.box_url.endswith("/boxes/debian/trixie64.json")
+    catalog = inventory.lab.public_catalog_url(inventory.lab.box)
+    assert catalog.endswith("/boxes/debian/trixie64.json")
     assert "[[python]]" not in path.read_text()
     with pytest.raises(StratvmError, match="already exists"):
         init_lab(tmp_path, platform="darwin")

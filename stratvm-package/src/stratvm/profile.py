@@ -1,15 +1,21 @@
 """Generated Vagrant profiles. Vagrant reads profile.json, not the inventory."""
 
 import json
-import sys
 import urllib.error
 import urllib.request
 from pathlib import Path
 
 from stratvm.assets import assemble_guest, bootstrap_sh, common_rb
 from stratvm.errors import StratvmError
-from stratvm.inventory import DEFAULT_PREFIX, find_root, load_inventory, machine_dir
+from stratvm.inventory import (
+    DEFAULT_PREFIX,
+    find_root,
+    load_inventory,
+    machine_dir,
+    parse_inventory,
+)
 from stratvm.render import write_generated
+from stratvm.schema import AUTO_PLATFORM, DEFAULT_HOST, TAILNET_PLACEHOLDER
 
 VAGRANTFILE = """require {common}
 
@@ -25,46 +31,17 @@ Vagrant.configure("2") do |config|
 end
 """
 
-STARTER = """# Lab inventory. stratvm render writes vm/machines/<name>/ from this file.
-# Tailscale hostnames are {prefix}-<vm>. Tags stay one per role.
-# A VM with no box_version floats to the latest catalog version.
+STARTER = """# Tailscale hostname is {prefix}-{vm}. The tag is tag:{prefix}-{vm}.
+schema_version = 2
 
 [lab]
 title = "{title}"
-tailnet = "replace-with-tailnet"
-stratvm_image = "pyt3r/stratvm:latest"
-stratvm_source = "ghcr"
-image_source = "ghcr"
-box = "debian/trixie64"
-box_version = "13.20260519.1"
-box_url = "https://pyt3r.github.io/stratvm/boxes/debian/trixie64.json"
-public_boxes = "https://pyt3r.github.io/stratvm/boxes"
-box_namespace = "{prefix}"
-image_namespace = "{prefix}"
-ghcr_domain = "ghcr.io"
-ghcr_user = "replace-with-github-user"
-name_prefix = "{prefix}"
-ghcr_token = "secrets/ghcr-token"
 {core}
-[guest]
-slug = "{prefix}"
-work_dir = "/work/{prefix}"
-compose_project = "{prefix}"
-
 [tailscale]
-provision_tag = "tag:cli-provisioned"
-
-[hosts.{host}]
-platform = "{platform}"
-
+tailnet = "{tailnet}"
+{hosts}
 [[vms]]
 name = "{vm}"
-role = "dev"
-host = "{host}"
-order = 10
-sync = "copy"
-cpus = 2
-memory = 2048
 """
 
 
@@ -118,17 +95,8 @@ def public_catalog_up(inventory, box, probe=None):
 
 
 def _box_settings(inventory, vm, probe=None):
-    box = vm.box or inventory.lab.box
-    pinned = vm.box_version
-    if pinned:
-        version = pinned
-        check = False
-    elif box == inventory.lab.box:
-        version = inventory.lab.box_version
-        check = False
-    else:
-        version = ""
-        check = True
+    box, version = inventory.box_pin(vm)
+    check = inventory.box_floats(vm)
     if probe is None:
         url = preferred_catalog_url(inventory, vm)
     else:
@@ -278,7 +246,7 @@ def init_lab(
     root=None,
     *,
     platform=None,
-    host="local",
+    host=None,
     vm="dev",
     tailnet=None,
     core=False,
@@ -287,25 +255,23 @@ def init_lab(
     path = root / "vm" / "inventory.toml"
     if path.exists():
         raise StratvmError(f"{path} already exists.")
-    platform = platform or sys.platform
-    if platform == "darwin":
-        host_platform = "darwin"
-    elif str(platform).startswith("linux"):
-        host_platform = "linux"
-    else:
-        host_platform = platform
-    path.parent.mkdir(parents=True, exist_ok=True)
-    core_line = f'core_vm = "{vm}"\n' if core else ""
+    hosts = ""
+    if platform or host:
+        host_platform = platform or AUTO_PLATFORM
+        if host_platform.startswith("linux"):
+            host_platform = "linux"
+        hosts = f'\n[hosts.{host or DEFAULT_HOST}]\nplatform = "{host_platform}"\n'
     text = STARTER.format(
         prefix=DEFAULT_PREFIX,
         title=DEFAULT_PREFIX,
-        host=host,
-        platform=host_platform,
         vm=vm,
-        core=core_line,
+        tailnet=tailnet or TAILNET_PLACEHOLDER,
+        core=f'core_vm = "{vm}"\n' if core else "",
+        hosts=hosts,
     )
-    if tailnet:
-        text = text.replace('tailnet = "replace-with-tailnet"', f'tailnet = "{tailnet}"', 1)
+    # Refuse flags that would write an inventory no command can load.
+    parse_inventory(text)
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text)
     (root / "vm" / "machines" / vm).mkdir(parents=True, exist_ok=True)
     (root / "vm" / "builder").mkdir(parents=True, exist_ok=True)

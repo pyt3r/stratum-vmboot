@@ -185,15 +185,12 @@ def _power_row(inventory, vm, state):
 
 
 def _box_rows(inventory, registry, vm, guest):
-    expected = vm.box or inventory.lab.box
+    expected, pinned = inventory.box_pin(vm)
     current_box = guest.get("box") or ""
     current = guest.get("version") or ""
     if not current and not current_box:
         return []
-    floating = (
-        inventory.lab.owns_box(expected) and not vm.box_version and expected != inventory.lab.box
-    )
-    pinned = vm.box_version or (inventory.lab.box_version if expected == inventory.lab.box else "")
+    floating = bool(inventory.floating_lab_box(vm))
     catalogs = (registry.get("boxes") or {}).get(expected) or []
     mismatch = bool(current_box and current_box != expected)
     if floating:

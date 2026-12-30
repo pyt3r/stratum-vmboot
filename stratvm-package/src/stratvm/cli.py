@@ -24,7 +24,7 @@ from stratvm.host.pipeline import Pipeline
 from stratvm.host.publish import Publisher, stage_package, utc_stamp
 from stratvm.host.tailnet_client import provision_client
 from stratvm.host.tasks import write_tasks
-from stratvm.inventory import find_root, load_inventory
+from stratvm.inventory import find_root, load_inventory, validate_lab
 from stratvm.profile import init_lab, render_lab
 from stratvm.run import Runner
 
@@ -42,6 +42,7 @@ PUBLIC_COMMANDS = (
     "doctor",
     "setup",
     "init",
+    "validate",
     "apply",
     "create",
     "delete",
@@ -78,6 +79,7 @@ PUBLIC_HELP = {
     "doctor": "Check that this machine can create a VM.",
     "setup": "Install or configure host tools for this machine.",
     "init": "Write a one-VM starter inventory.",
+    "validate": "Check vm/inventory.toml and report problems.",
     "apply": "Render, then create missing local VMs or update running ones.",
     "create": "Create the VM, join the tailnet, and deploy stacks.",
     "delete": "Destroy the VM.",
@@ -88,7 +90,7 @@ PUBLIC_HELP = {
     "pull-images": "Pull images in a running guest.",
     "update-containers": "Pull, then recreate containers whose image id changed.",
     "open": "SSH into the guest.",
-    "status": "Show VM state, Tailscale, and guest apps on this machine.",
+    "status": "Show VM state, Tailscale, guest apps, and URLs on this machine.",
     "view": "Show Vagrant state for VMs on this machine.",
     "render": "Rewrite profiles and assemble the guest tree.",
     "tailscale-client": "Provision that guest's Tailscale OAuth client.",
@@ -155,8 +157,6 @@ def _init_from_args(args):
     if interactive:
         if not tailnet:
             tailnet = _ask("Tailnet name", "replace-with-tailnet")
-        if not platform:
-            platform = _ask("Host platform", "darwin" if sys.platform == "darwin" else "linux")
         if not vm:
             vm = _ask("VM name", "dev")
         if core is None:
@@ -165,7 +165,7 @@ def _init_from_args(args):
         core = False
     path = init_lab(
         platform=platform or None,
-        host=host or "local",
+        host=host or None,
         vm=vm or "dev",
         tailnet=None if not tailnet or tailnet == "replace-with-tailnet" else tailnet,
         core=bool(core),
@@ -178,7 +178,7 @@ def _add_init_flags(parser):
     parser.add_argument("--tailnet", default="")
     parser.add_argument("--platform", default="")
     parser.add_argument("--vm", default="")
-    parser.add_argument("--host", default="local")
+    parser.add_argument("--host", default="")
     core = parser.add_mutually_exclusive_group()
     core.add_argument("--core", dest="core", action="store_true")
     core.add_argument("--no-core", dest="core", action="store_false")
@@ -209,6 +209,7 @@ def _add_public_host_commands(commands):
     setup_parser.add_argument("target", nargs="?", default="")
     init = commands.add_parser("init", help=PUBLIC_HELP["init"])
     _add_init_flags(init)
+    commands.add_parser("validate", help=PUBLIC_HELP["validate"])
     apply = commands.add_parser("apply", help=PUBLIC_HELP["apply"])
     apply.add_argument("--group")
     for name in LIFECYCLE:
@@ -335,6 +336,7 @@ def _host_command(args):
         "doctor",
         "setup",
         "init",
+        "validate",
         "apply",
         "open",
         "status",
@@ -382,6 +384,8 @@ def _dispatch(args):
         return setup(target=args.target or "")
     if command == "init":
         return _init_from_args(args)
+    if command == "validate":
+        return validate_lab(find_root())
     lab = _lab()
     if command in LIFECYCLE:
         return _target(lab, command, args)

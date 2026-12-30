@@ -25,6 +25,8 @@ class Pipeline:
         if not vm.release:
             raise StratvmError(f"{vm.name} does not have release = true.")
         role = box_role(self.lab.inventory, vm)
+        if self.lab.is_local(vm):
+            self.lab.require_ghcr_user(vm)
         self._ensure_foundations()
         stamp = self.stamp or utc_stamp()
         if not _ghcr_mode(self.lab.inventory.lab):
