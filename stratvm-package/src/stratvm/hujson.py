@@ -7,7 +7,10 @@ from stratvm.errors import StratvmError
 
 def add_tag(policy, tag, provision_tag, token_tags, like):
     """Return policy HuJSON with tag owned by the provisioning tag."""
-    parsed = json.loads(strip_hujson(policy))
+    try:
+        parsed = json.loads(strip_hujson(policy))
+    except json.JSONDecodeError as error:
+        raise StratvmError("policy file is not valid HuJSON") from error
     if not isinstance(parsed, dict):
         raise StratvmError("policy file is not a JSON object")
     owners = _owners(parsed, tag, provision_tag, token_tags, like)
@@ -22,9 +25,7 @@ def strip_hujson(text):
 
 
 def _owners(parsed, tag, provision_tag, token_tags, like):
-    tag_owners = parsed.get("tagOwners") or {}
-    if not isinstance(tag_owners, dict):
-        raise StratvmError("tagOwners is not an object")
+    tag_owners = _tag_owners(parsed)
     merged = []
     sources = [tag_owners.get(tag) or []]
     if like:
@@ -43,12 +44,21 @@ def _owners(parsed, tag, provision_tag, token_tags, like):
     return merged
 
 
+def _tag_owners(parsed):
+    if "tagOwners" not in parsed:
+        return {}
+    tag_owners = parsed["tagOwners"]
+    if not isinstance(tag_owners, dict):
+        raise StratvmError("tagOwners is not an object")
+    return tag_owners
+
+
 def _ensure_owner_entry(text, tag, owners):
     parsed = json.loads(strip_hujson(text))
-    tag_owners = parsed.get("tagOwners")
-    if not isinstance(tag_owners, dict):
+    if "tagOwners" not in parsed:
         value = f"{{\n    {json.dumps(tag)}: {json.dumps(owners)}\n  }}"
         return _insert_property(text, _root_brace(text), "tagOwners", value)
+    tag_owners = _tag_owners(parsed)
     brace = _object_brace(text, "tagOwners")
     existing = tag_owners.get(tag)
     rendered = json.dumps(owners)

@@ -1,14 +1,15 @@
 import re
+import subprocess
 import zipfile
 from pathlib import Path
 
+from helpers import FIXTURES
 from stratvm.assets import assemble_guest, bootstrap_sh, common_rb
 from stratvm.guest.roles import GuestPaths, discover_guest_paths
 from stratvm.inventory import load_inventory
 from stratvm.profile import builder_profile, init_lab, render_lab
 from stratvm.render import render_vm_env
 
-ROOT = Path(__file__).resolve().parent / "fixtures"
 SRC = Path(__file__).resolve().parents[1] / "src" / "stratvm"
 FORBIDDEN = (
     "admin-macbook",
@@ -19,9 +20,6 @@ FORBIDDEN = (
     "stratvm-platform",
     "stratvm-vps",
 )
-
-
-# Tailscale's generated tailnet names, such as tail followed by hex digits.
 TAILNET = re.compile(r"\btail[0-9a-f]{4,}\b")
 
 
@@ -31,14 +29,17 @@ def test_package_names_no_real_tailnet():
         for path in folder.rglob("*"):
             if path.is_file() and path.suffix != ".pyc":
                 hits.extend(
-                    f"{path}: {m}" for m in TAILNET.findall(path.read_text("utf-8", "ignore"))
+                    f"{path}: {match}"
+                    for match in TAILNET.findall(path.read_text("utf-8", "ignore"))
                 )
+
     assert hits == []
 
 
 def test_builder_ships_no_shared_identity():
     builder = common_rb().read_text().split("def self.builder", 1)[1]
     builder = builder.split("def self.providers", 1)[0]
+
     assert "config.ssh.insert_key = false" in builder
     assert "rm -f /etc/ssh/ssh_host_*" in builder
     assert "truncate -s 0 /etc/machine-id" in builder
@@ -48,26 +49,29 @@ def test_builder_ships_no_shared_identity():
 def test_builder_pulls_only_the_managed_profile(tmp_path):
     init_lab(tmp_path, platform="linux")
     inventory = load_inventory(tmp_path / "vm" / "inventory.toml")
+
     assert builder_profile(tmp_path, inventory)["compose_profiles"] == ["managed"]
 
 
 def test_src_has_no_lab_literals():
     hits = []
     for path in SRC.rglob("*"):
-        if not path.is_file():
-            continue
-        if path.suffix in {".pyc"}:
+        if not path.is_file() or path.suffix == ".pyc":
             continue
         text = path.read_text(errors="ignore")
         for needle in FORBIDDEN:
             if needle in text:
                 hits.append(f"{path.relative_to(SRC)}: {needle}")
+
     assert hits == []
 
 
 def test_custom_inventory_derives_paths_and_names():
-    inventory = load_inventory(ROOT / "custom-inventory.toml")
+    inventory = load_inventory(FIXTURES / "custom-inventory.toml")
     lab = inventory.lab
+    widget = next(item for item in inventory.images if item.name == "widget")
+    text = render_vm_env(inventory, inventory.vm("work"))
+
     assert lab.title == "Acme"
     assert lab.box_namespace == "acme"
     assert lab.image_namespace == "acme-lab"
@@ -79,9 +83,7 @@ def test_custom_inventory_derives_paths_and_names():
     assert lab.guest.container("images") == "acme-stack-images-1"
     assert lab.box_name("agent") == "acme/agent"
     assert lab.provision_tag == "tag:acme-provisioned"
-    widget = next(item for item in inventory.images if item.name == "widget")
     assert widget.refresh is True
-    text = render_vm_env(inventory, inventory.vm("work"))
     assert "COMPOSE_PROJECT_NAME=acme-stack" in text
     assert "STRATVM_WORK=/work/acme" in text
     assert "KOMODO_TITLE=Acme" in text
@@ -90,6 +92,7 @@ def test_custom_inventory_derives_paths_and_names():
 
 def test_common_rb_reads_the_profile():
     common = common_rb().read_text()
+
     assert "profile.json" in common
     assert "box_url" in common
     assert "natdnshostresolver1" not in common
@@ -118,6 +121,7 @@ def test_common_rb_reads_the_profile():
 def test_init_then_render_has_no_lab_paths(tmp_path):
     init_lab(tmp_path, platform="darwin")
     inventory = load_inventory(tmp_path / "vm" / "inventory.toml")
+
     render_lab(tmp_path, inventory)
     guest = assemble_guest(tmp_path)
     profile = (tmp_path / "vm" / "machines" / "dev" / "profile.json").read_text()
@@ -129,6 +133,7 @@ def test_init_then_render_has_no_lab_paths(tmp_path):
         profile,
     ]
     joined = "\n".join(texts)
+
     assert "ghcr.io/pyt3r/stratvm" not in (tmp_path / "vm" / "inventory.toml").read_text()
     assert inventory.lab.guest.slug == "stratvm"
     assert inventory.lab.guest.work_dir == "/work/stratvm"
@@ -154,18 +159,29 @@ def test_guest_discovers_paths_from_the_working_directory(tmp_path, monkeypatch)
         lambda suffix: generated if suffix == "generated" else None,
     )
     monkeypatch.chdir(tmp_path)
+
     found = discover_guest_paths()
+    paths = GuestPaths()
+
     assert found["work"] == tmp_path
     assert found["generated"] == generated
     assert found["slug"] == "lab"
-    paths = GuestPaths()
     assert paths.work == tmp_path
     assert paths.slug == "lab"
 
 
-def test_wheel_contains_assets(tmp_path):
-    import subprocess
+def test_assemble_guest_lets_the_lab_overlay_win(tmp_path):
+    overlay = tmp_path / "vm" / "guest" / "docker-admin"
+    overlay.mkdir(parents=True)
+    (overlay / "compose.yaml").write_text("name: overlay\n")
 
+    guest = assemble_guest(tmp_path)
+
+    assert (guest / "docker-admin" / "compose.yaml").read_text() == "name: overlay\n"
+    assert (guest / "docker-admin" / "Caddyfile").is_file()
+
+
+def test_wheel_contains_assets(tmp_path):
     out = tmp_path / "dist"
     result = subprocess.run(
         ["uv", "build", "--wheel", "--out-dir", str(out)],
@@ -174,6 +190,7 @@ def test_wheel_contains_assets(tmp_path):
         capture_output=True,
         text=True,
     )
+
     assert result.returncode == 0, result.stderr or result.stdout
     wheels = list(out.glob("*.whl"))
     assert wheels

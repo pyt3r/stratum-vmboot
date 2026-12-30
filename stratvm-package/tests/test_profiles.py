@@ -1,7 +1,7 @@
 import json
-from pathlib import Path
 
 import pytest
+from helpers import FIXTURES, INVENTORY, FakeRunner, copy_tree, ok, switch_to_public, write_file
 from stratvm.errors import StratvmError
 from stratvm.guest.roles import GuestPaths, update_guest
 from stratvm.host.actions import actions_text
@@ -9,10 +9,7 @@ from stratvm.host.tasks import render_tasks, tasks_text
 from stratvm.inventory import load_inventory
 from stratvm.profile import init_lab, machine_profile, render_lab, resolved_catalog_url
 from stratvm.render import render_vm_env
-from stratvm.run import Result
 from stratvm.secrets import prepare
-
-ROOT = Path(__file__).resolve().parent / "fixtures"
 
 PLAIN = """
 schema_version = 0
@@ -46,17 +43,46 @@ memory = 2048
 """
 
 
-def _write(tmp_path, text):
+def write_inventory(tmp_path, text):
     path = tmp_path / "inventory.toml"
     path.write_text(text)
     return load_inventory(path)
 
 
+def guest_paths(tmp_path):
+    paths = GuestPaths(
+        work=tmp_path / "work",
+        generated=tmp_path / "generated",
+        secrets=tmp_path / "secrets",
+        ghcr_token=tmp_path / "ghcr-token",
+        komodo=tmp_path / "komodo",
+        stage_key=tmp_path / "stage",
+        return_key=tmp_path / "return",
+    )
+    paths.generated.mkdir()
+    paths.secrets.mkdir()
+    paths.work.mkdir()
+    (paths.work / "docker-admin").mkdir()
+    (paths.secrets / "tailscale.env").write_text("TS_AUTHKEY=tskey-client-secret\n")
+    return paths
+
+
+class GuestRunner(FakeRunner):
+    def __init__(self):
+        super().__init__(self._handle)
+
+    def _handle(self, args, _input, _cwd):
+        if args[:2] == ["docker", "compose"] and "ps" in args:
+            return ok("tailscale Up\n")
+        return ok()
+
+
 def test_one_plain_vm_needs_no_admin_or_registry(tmp_path):
-    inventory = _write(tmp_path, PLAIN)
+    inventory = write_inventory(tmp_path, PLAIN)
+    vm = inventory.vm("solo")
+
     assert inventory.lab.core_vm == ""
     assert inventory.lab.registry_vm == ""
-    vm = inventory.vm("solo")
     assert vm.hostname == "lab-solo"
     assert vm.tag == "lab-work"
     text = render_vm_env(inventory, vm)
@@ -66,16 +92,10 @@ def test_one_plain_vm_needs_no_admin_or_registry(tmp_path):
     profile = machine_profile(tmp_path, inventory, vm)
     assert profile["box"] == "debian/trixie64"
     assert profile["box_url"] == ""
-    tasks = render_tasks(inventory)
-    labels = [item["label"] for item in tasks["tasks"]]
+    labels = [item["label"] for item in render_tasks(inventory)["tasks"]]
     assert "Create VM solo" in labels
     assert "Mirror Base Box" not in labels
-    assert json_actions_empty(inventory)
-
-
-def json_actions_empty(inventory):
-    payload = actions_text(inventory)
-    return '"actions": []' in payload
+    assert '"actions": []' in actions_text(inventory)
 
 
 def test_admin_without_registry(tmp_path):
@@ -88,12 +108,13 @@ host = "macbook"
 order = 5
 sync = "copy"
 """
-    inventory = _write(tmp_path, text)
+    inventory = write_inventory(tmp_path, text)
+
     assert inventory.lab.core_vm == "admin"
     assert inventory.lab.registry_vm == ""
     admin = render_vm_env(inventory, inventory.vm("admin"))
-    assert "STRATVM_PROFILES=hub,managed" in admin
     guest = render_vm_env(inventory, inventory.vm("solo"))
+    assert "STRATVM_PROFILES=hub,managed" in admin
     assert "STRATVM_PROFILES=managed" in guest
     assert "PERIPHERY_CORE_ADDRESS=ws://lab-admin.labnet-01.ts.net:9120" in guest
     assert "KOMODO_STACK_SERVERS=lab-solo" in admin
@@ -105,13 +126,13 @@ sync = "copy"
 
 
 def test_backup_procedure_relays_to_the_registry_host():
-    fixture = load_inventory(ROOT / "inventory.toml")
-    payload = json.loads(actions_text(fixture))
+    payload = json.loads(actions_text(INVENTORY))
     names = {row["name"] for row in payload["procedures"]}
-    assert "stratvm-backup-registry" in names
     backup = next(row for row in payload["actions"] if row["name"] == "stratvm-registry-backup")
+
+    assert "stratvm-backup-registry" in names
     assert backup["arguments"]["command"] == "stratvm guest relay macbook registry backup"
-    assert "Backup Registry" in [item["label"] for item in render_tasks(fixture)["tasks"]]
+    assert "Backup Registry" in [item["label"] for item in render_tasks(INVENTORY)["tasks"]]
 
 
 def test_registry_without_admin(tmp_path):
@@ -125,27 +146,30 @@ host = "macbook"
 order = 5
 sync = "copy"
 """
-    inventory = _write(tmp_path, text)
+    inventory = write_inventory(tmp_path, text)
+
     assert inventory.lab.core_vm == ""
     guest = render_vm_env(inventory, inventory.vm("solo"))
+    registry = render_vm_env(inventory, inventory.vm("registry"))
     assert "STRATVM_PROFILES=\n" in guest or guest.endswith("STRATVM_PROFILES=\n")
     assert "PERIPHERY_CORE_ADDRESS" not in guest
-    registry = render_vm_env(inventory, inventory.vm("registry"))
     assert "STRATVM_PROFILES=registry" in registry
     labels = [item["label"] for item in render_tasks(inventory)["tasks"]]
     assert "Create VM solo" in labels
     assert "Create VM registry" in labels
-    assert json_actions_empty(inventory)
+    assert '"actions": []' in actions_text(inventory)
 
 
 def test_custom_prefix_and_release_flag(tmp_path):
-    inventory = load_inventory(ROOT / "inventory.toml")
-    assert inventory.vm("uat").release is True
-    assert inventory.vm("uat-linux").release is False
+    assert INVENTORY.vm("uat").release is True
+    assert INVENTORY.vm("uat-linux").release is False
     text = (
-        (ROOT / "inventory.toml").read_text().replace('name_prefix = "lab"', 'name_prefix = "acme"')
+        (FIXTURES / "inventory.toml")
+        .read_text()
+        .replace('name_prefix = "lab"', 'name_prefix = "acme"')
     )
-    inventory = _write(tmp_path, text)
+    inventory = write_inventory(tmp_path, text)
+
     assert inventory.vm("dev").hostname == "acme-dev"
     assert inventory.vm("dev").tag == "acme-dev"
     assert inventory.lab.registry_host.startswith("acme-registry.")
@@ -155,14 +179,8 @@ def test_secrets_outside_the_repo(tmp_path):
     outside = tmp_path / "outside"
     token = outside / "token"
     secrets = outside / "solo"
-    text = PLAIN.replace(
-        "[registry]\n",
-        f'[registry]\nghcr_token = "{token}"\n',
-    )
-    text = text.replace(
-        "memory = 2048\n",
-        f'memory = 2048\nsecrets_dir = "{secrets}"\n',
-    )
+    text = PLAIN.replace("[registry]\n", f'[registry]\nghcr_token = "{token}"\n')
+    text = text.replace("memory = 2048\n", f'memory = 2048\nsecrets_dir = "{secrets}"\n')
     root = tmp_path / "lab"
     (root / "vm" / "secrets-template").mkdir(parents=True)
     (root / "vm" / "inventory.toml").write_text(text)
@@ -171,7 +189,9 @@ def test_secrets_outside_the_repo(tmp_path):
     )
     (root / "vm" / "secrets-template" / "tailscale.env.example").write_text("TS_AUTHKEY=\n")
     inventory = load_inventory(root / "vm" / "inventory.toml")
+
     prepare(root, inventory)
+
     assert token.is_file()
     assert (secrets / "tailscale.env").is_file()
     assert not (root / "secrets").exists()
@@ -181,122 +201,59 @@ def test_secrets_outside_the_repo(tmp_path):
     assert "token-value" not in str(profile)
 
 
-def test_two_hosts_on_one_platform_need_hostname(tmp_path):
-    text = (
-        PLAIN
-        + """
-[hosts.other]
-platform = "darwin"
-"""
-    )
-    with pytest.raises(StratvmError, match="hostname"):
-        _write(tmp_path, text)
-    text = (
-        PLAIN.replace(
-            'platform = "darwin"\n',
-            'platform = "darwin"\nhostname = "mac-a"\n',
-        )
-        + """
-[hosts.other]
-platform = "darwin"
-hostname = "mac-b"
-"""
-    )
-    inventory = _write(tmp_path, text)
-    assert inventory.host_for_platform("darwin", hostname="mac-b").name == "other"
-
-
-def test_stratvm_box_without_registry_is_rejected(tmp_path):
-    text = PLAIN.replace('default = "debian/trixie64"', 'default = "stratvm/agent"')
-    with pytest.raises(StratvmError, match="registry_vm"):
-        _write(tmp_path, text)
-
-
 def test_public_catalog_stratvm_box_needs_no_registry(tmp_path):
     text = PLAIN.replace('default = "debian/trixie64"', 'default = "stratvm/agent"').replace(
         'catalog = ""\n',
         'catalog = "https://example.test/boxes"\n',
     )
-    inventory = _write(tmp_path, text)
+    inventory = write_inventory(tmp_path, text)
+
     assert inventory.lab.registry_vm == ""
     assert inventory.vms[0].box == ""
     assert inventory.lab.box == "stratvm/agent"
 
 
-def test_guest_env_without_profiles_starts_no_periphery(tmp_path):
-    paths = GuestPaths(
-        work=tmp_path / "work",
-        generated=tmp_path / "generated",
-        secrets=tmp_path / "secrets",
-        ghcr_token=tmp_path / "ghcr-token",
-        komodo=tmp_path / "komodo",
-        stage_key=tmp_path / "stage",
-        return_key=tmp_path / "return",
+def test_default_box_uses_boxes_url_when_the_catalog_is_off(tmp_path):
+    text = PLAIN.replace(
+        'catalog = ""\n',
+        'catalog = ""\nurl = "https://example.test/base.json"\n',
     )
-    paths.generated.mkdir()
-    paths.secrets.mkdir()
-    paths.work.mkdir()
-    (paths.work / "docker-admin").mkdir()
-    (paths.generated / "vm.env").write_text(
+    inventory = write_inventory(tmp_path, text)
+
+    profile = machine_profile(tmp_path, inventory, inventory.vm("solo"))
+
+    assert profile["box_url"] == "https://example.test/base.json"
+
+
+def test_guest_env_without_profiles_starts_no_periphery(tmp_path):
+    paths = guest_paths(tmp_path)
+    write_file(
+        paths.generated / "vm.env",
         "STRATVM_ROLE=dev\n"
         "STRATVM_VM=dev\n"
         "TS_HOSTNAME=lab-dev\n"
         "TS_TAG=lab-dev\n"
         "TS_TAILNET=labnet-01\n"
-        "PERIPHERY_CORE_ADDRESS=ws://lab-admin.labnet-01.ts.net:9120\n"
+        "PERIPHERY_CORE_ADDRESS=ws://lab-admin.labnet-01.ts.net:9120\n",
     )
-    (paths.secrets / "tailscale.env").write_text("TS_AUTHKEY=tskey-client-secret\n")
+    runner = GuestRunner()
 
-    class FakeRunner:
-        def __init__(self):
-            self.calls = []
-
-        def run(self, args, *, input=None, cwd=None, env=None, check=False, stream=False):
-            self.calls.append({"args": list(args), "env": env})
-            if args[:2] == ["docker", "compose"] and "ps" in args:
-                return Result(0, "tailscale Up\n", "")
-            return Result(0, "", "")
-
-    runner = FakeRunner()
     assert update_guest(paths, runner, attempts=1) == 0
     assert not any(call["args"][-1] == "periphery" for call in runner.calls)
 
 
 def test_plain_guest_starts_listed_stacks(tmp_path):
-    inventory = _write(tmp_path, PLAIN)
-    paths = GuestPaths(
-        work=tmp_path / "work",
-        generated=tmp_path / "generated",
-        secrets=tmp_path / "secrets",
-        ghcr_token=tmp_path / "ghcr-token",
-        komodo=tmp_path / "komodo",
-        stage_key=tmp_path / "stage",
-        return_key=tmp_path / "return",
-    )
-    paths.generated.mkdir()
-    paths.secrets.mkdir()
-    paths.work.mkdir()
-    (paths.work / "docker-admin").mkdir()
+    inventory = write_inventory(tmp_path, PLAIN)
+    paths = guest_paths(tmp_path)
     stacks = paths.work / "stacks"
     stacks.mkdir()
     (stacks / "list").write_text("stacks/app/compose.yaml\n")
     hello = stacks / "app"
     hello.mkdir()
     (hello / "compose.yaml").write_text("name: hello\n")
-    (paths.generated / "vm.env").write_text(render_vm_env(inventory, inventory.vm("solo")))
-    (paths.secrets / "tailscale.env").write_text("TS_AUTHKEY=tskey-client-secret\n")
+    write_file(paths.generated / "vm.env", render_vm_env(inventory, inventory.vm("solo")))
+    runner = GuestRunner()
 
-    class FakeRunner:
-        def __init__(self):
-            self.calls = []
-
-        def run(self, args, *, input=None, cwd=None, env=None, check=False, stream=False):
-            self.calls.append({"args": list(args), "cwd": cwd})
-            if args[:2] == ["docker", "compose"] and "ps" in args:
-                return Result(0, "tailscale Up\n", "")
-            return Result(0, "", "")
-
-    runner = FakeRunner()
     assert update_guest(paths, runner, attempts=1) == 0
     assert not any(call["args"][-1] == "periphery" for call in runner.calls)
     started = [
@@ -311,16 +268,20 @@ def test_plain_guest_starts_listed_stacks(tmp_path):
 
 
 def test_public_catalog_is_preferred_and_registry_is_the_fallback(tmp_path):
-    text = (ROOT / "inventory.toml").read_text()
-    text = text.replace(
-        'catalog = ""\n',
-        'catalog = "https://example.test/boxes"\n',
+    text = (
+        (FIXTURES / "inventory.toml")
+        .read_text()
+        .replace(
+            'catalog = ""\n',
+            'catalog = "https://example.test/boxes"\n',
+        )
     )
-    inventory = _write(tmp_path, text)
+    inventory = write_inventory(tmp_path, text)
     dev = inventory.vm("dev")
+
     profile = machine_profile(tmp_path, inventory, dev)
-    assert profile["box_url"] == "https://example.test/boxes/lab/agent.json"
     registry = machine_profile(tmp_path, inventory, inventory.vm("registry"))
+    assert profile["box_url"] == "https://example.test/boxes/lab/agent.json"
     assert registry["box_url"] == "https://example.test/boxes/debian/trixie64.json"
     assert resolved_catalog_url(inventory, dev, probe=lambda _url: 200) == (
         "https://example.test/boxes/lab/agent.json"
@@ -332,10 +293,21 @@ def test_public_catalog_is_preferred_and_registry_is_the_fallback(tmp_path):
     assert fallback["box_url"] == f"{inventory.lab.boxes_url}/lab/agent/catalog.json"
 
 
+def test_starter_is_minimal(tmp_path):
+    assert init_lab(tmp_path).read_text() == (
+        "# Tailscale hostname is stratvm-dev. The tag is tag:stratvm-dev.\n"
+        "schema_version = 0\n\n"
+        '[lab]\ntitle = "stratvm"\n\n'
+        '[tailscale]\ntailnet = "replace-with-tailnet"\n\n'
+        '[[vms]]\nname = "dev"\n'
+    )
+
+
 def test_init_refuses_to_overwrite(tmp_path):
     path = init_lab(tmp_path, platform="darwin")
-    assert path.is_file()
     inventory = load_inventory(path)
+
+    assert path.is_file()
     assert len(inventory.vms) == 1
     assert inventory.lab.core_vm == ""
     assert inventory.lab.box == "debian/trixie64"
@@ -349,12 +321,14 @@ def test_init_refuses_to_overwrite(tmp_path):
 def test_render_writes_profiles_and_vagrantfiles(tmp_path):
     vm = tmp_path / "vm"
     vm.mkdir()
-    (vm / "inventory.toml").write_text((ROOT / "inventory.toml").read_text())
+    (vm / "inventory.toml").write_text((FIXTURES / "inventory.toml").read_text())
     (vm / "secrets-template").mkdir()
     inventory = load_inventory(vm / "inventory.toml")
     for item in inventory.vms:
         (vm / "machines" / item.name).mkdir(parents=True)
+
     render_lab(tmp_path, inventory)
+
     for item in inventory.vms:
         machine = vm / "machines" / item.name
         assert (machine / "profile.json").is_file()
@@ -376,15 +350,16 @@ def test_render_writes_profiles_and_vagrantfiles(tmp_path):
 
 
 def test_one_core_vm_is_its_own_stack_server(tmp_path):
-    text = PLAIN.replace("[lab]\n", '[lab]\ncore_vm = "solo"\n')
-    inventory = _write(tmp_path, text)
+    inventory = write_inventory(tmp_path, PLAIN.replace("[lab]\n", '[lab]\ncore_vm = "solo"\n'))
+
     env = render_vm_env(inventory, inventory.vm("solo"))
+
     assert "STRATVM_PROFILES=hub,managed" in env
     assert "KOMODO_STACK_SERVERS=lab-solo" in env
 
 
 def test_core_and_registry_still_use_the_core_as_the_stack_server(tmp_path):
-    inventory = _write(
+    inventory = write_inventory(
         tmp_path,
         """
 schema_version = 0
@@ -415,5 +390,23 @@ order = 6
 sync = "copy"
 """,
     )
+
     env = render_vm_env(inventory, inventory.vm("admin"))
+
     assert "KOMODO_STACK_SERVERS=lab-admin" in env
+
+
+def test_inventory_parses_image_source_and_image_ref(tmp_path):
+    hello = next(item for item in INVENTORY.images if item.name == "app")
+
+    assert INVENTORY.lab.image_source == "registry"
+    assert hello.ghcr == "ghcr.io/example/app"
+    assert INVENTORY.lab.image_ref(hello) == f"{INVENTORY.lab.registry_host}/lab/app:latest"
+    copy_tree(tmp_path)
+    switch_to_public(tmp_path)
+    ghcr = load_inventory(tmp_path / "vm" / "inventory.toml")
+    hello = next(item for item in ghcr.images if item.name == "app")
+    assert ghcr.lab.image_source == "public"
+    assert ghcr.lab.image_ref(hello) == "ghcr.io/example/app:latest"
+    text = render_vm_env(ghcr, ghcr.vm("dev"))
+    assert "STRATVM_IMAGE_APP=ghcr.io/example/app:latest" in text

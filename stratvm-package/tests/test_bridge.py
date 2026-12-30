@@ -36,16 +36,19 @@ def serve(raw, **kwargs):
     return code, head, body.splitlines()
 
 
-@pytest.mark.parametrize("code", [0, 1, 42])
+@pytest.mark.parametrize("code", [0, 1, 42], ids=["ok", "error", "custom"])
 def test_bridge_streams_output_and_returns_the_exit_code(code):
     status, head, lines = serve(request("guest", str(code)))
+
     assert status == 0 and head.startswith("HTTP/1.1 200")
     assert sorted(lines[:-1]) == sorted([f"|'guest' '{code}'", "|=0", "|tail"])
     assert lines[-1] == f"={code}"
 
 
 @pytest.mark.parametrize(
-    "args", [(), ("guest",), ("host", "delete", "x"), ("internal", "http"), ("--help",)]
+    "args",
+    [(), ("guest",), ("host", "delete", "x"), ("internal", "http"), ("--help",)],
+    ids=["empty", "guest-only", "host", "internal", "help"],
 )
 def test_bridge_refuses_other_commands(args):
     class Never:
@@ -53,6 +56,7 @@ def test_bridge_refuses_other_commands(args):
             raise AssertionError("ran a refused command")
 
     _status, _head, lines = serve(request(*args), runner=Never())
+
     assert lines == ["|Only stratvm guest commands run through this socket.", "=2"]
 
 
@@ -68,14 +72,26 @@ def test_bridge_refuses_other_commands(args):
         b"POST / HTTP/1.1\r\nContent-Length: 2\r\n\r\nab",
         b"POST / HTTP/1.1\r\nContent-Length: 2\r\n\r\n\xff\0",
     ],
+    ids=[
+        "empty",
+        "get",
+        "no-headers-end",
+        "no-length",
+        "too-large",
+        "short-body",
+        "missing-nul",
+        "invalid-utf8",
+    ],
 )
 def test_bridge_rejects_malformed_requests(raw):
     status, head, _lines = serve(raw)
+
     assert status == 1 and head.startswith("HTTP/1.1 400")
 
 
 def test_bridge_reports_a_missing_launcher():
     _status, _head, lines = serve(request("guest", "x"), command=("/nonexistent/stratvm",))
+
     assert lines[-1] == "=1"
 
 
