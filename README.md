@@ -49,7 +49,7 @@ Terraform, Ansible, and Nix remain the right tools for cloud fleets, config drif
 | | |
 |---|---|
 | tests | [![Build](https://github.com/pyt3r/stratvm/actions/workflows/ci.yml/badge.svg)](https://github.com/pyt3r/stratvm/actions) [![Coverage](https://img.shields.io/endpoint?url=https://pyt3r.github.io/stratvm/coverage.json)](https://pyt3r.github.io/stratvm/coverage/) |
-| package | [![Version](https://img.shields.io/pypi/v/stratvm?cacheSeconds=3600)](https://pypi.org/project/stratvm/) [![Python](https://img.shields.io/pypi/pyversions/stratvm?cacheSeconds=3600)](https://pypi.org/project/stratvm/) |
+| package | [![Version](https://img.shields.io/pypi/v/stratvm?cacheSeconds=3600)](https://pypi.org/project/stratvm/) [![Python](https://img.shields.io/pypi/pyversions/stratvm?cacheSeconds=3600)](https://pypi.org/project/stratvm/) [![Homebrew](https://img.shields.io/badge/dynamic/regex?url=https%3A%2F%2Fraw.githubusercontent.com%2Fpyt3r%2Fhomebrew-tap%2Fmaster%2FFormula%2Fstratvm.rb&search=stratvm-(%3F%3Cversion%3E%5B0-9.%5D%2B).tar.gz&replace=%24%3Cversion%3E&label=homebrew)](https://github.com/pyt3r/homebrew-tap) |
 | image | [![Docker Hub](https://img.shields.io/docker/v/pyt3r/stratvm?label=docker%20hub)](https://hub.docker.com/r/pyt3r/stratvm) [![GHCR](https://img.shields.io/badge/ghcr.io-pyt3r%2Fstratvm%2Fstratvm-blue)](https://github.com/pyt3r/stratvm/pkgs/container/stratvm%2Fstratvm) |
 | boxes | [![stratvm/base](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fpyt3r.github.io%2Fstratvm%2Fboxes%2Fstratvm%2Fbase.json&query=%24.versions%5B0%5D.version&label=stratvm%2Fbase)](https://pyt3r.github.io/stratvm/boxes/stratvm/base.json) [![stratvm/agent](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fpyt3r.github.io%2Fstratvm%2Fboxes%2Fstratvm%2Fagent.json&query=%24.versions%5B0%5D.version&label=stratvm%2Fagent)](https://pyt3r.github.io/stratvm/boxes/stratvm/agent.json) |
 
@@ -73,7 +73,7 @@ Pull-request CI runs the Python unit tests and a guest-image `--help` check. Box
 
 ## Quick start
 
-On macOS, install the CLI with Homebrew. `pipx install stratvm` and `uv tool install stratvm` are the Python install paths. On Linux you can also run `bash scripts/install.sh` from this repository. Do not use a global `pip install`.
+On macOS, install the CLI with Homebrew. `pipx install stratvm` and `uv tool install stratvm` are the Python install paths. On Linux you can also run `bash scripts/install.sh` from this repository. Do not use a global `pip install`. Homebrew asks to trust `pyt3r/tap` the first time. In a non-interactive shell, run `brew trust pyt3r/tap` first.
 
 ```bash
 brew install pyt3r/tap/stratvm
@@ -129,6 +129,7 @@ The inventory, secret layout, and command list are in [stratvm-package/README.md
 | Published as | Where |
 |---|---|
 | Command line tool | `stratvm` on PyPI |
+| Homebrew | `pyt3r/tap/stratvm` from [pyt3r/homebrew-tap](https://github.com/pyt3r/homebrew-tap). Installs the CLI only. Host tools stay with `stratvm setup` and `stratvm doctor`. |
 | Guest image | `pyt3r/stratvm` on Docker Hub. `latest` is the newest release and `main` is the development build |
 | Vagrant boxes | `stratvm/base` and `stratvm/agent`, versioned `MAJOR.MINOR.<UTC stamp>`. Catalogs: `https://pyt3r.github.io/stratvm/boxes/stratvm/base.json` and `https://pyt3r.github.io/stratvm/boxes/stratvm/agent.json`. Box files are GitHub release assets. |
 
