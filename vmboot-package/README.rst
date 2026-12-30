@@ -2,17 +2,35 @@ vmboot
 ======
 
 
-Stratum is a way to run notes, photos, home automation, or a small private lab on machines you control, without rebuilding the setup from memory. vmboot is the lifecycle CLI. It turns one inventory file into Debian VMs with Docker, joins them to a Tailscale tailnet, and keeps their containers current. It has no Python dependencies.
+Stratum lets you run your own private cloud. Host the apps you choose, such as notes, photos, and private LLMs, on spare computers at home, a Linux server you rent, or a mix of both. vmboot is the lifecycle CLI. It turns one inventory file into Debian VMs with Docker, joins them to a Tailscale tailnet, and keeps their containers current. It has no Python dependencies.
 
 ::
 
-    You            CLI commands and inventory
-    vmboot         Parse inventory, manage lifecycle, configure guests
-    Host           Vagrant + QEMU on macOS; Vagrant + libvirt on Linux
-    Debian guests  Docker, Tailscale, guest config
-    Apps           Compose, Caddy, optional Komodo
+    You: CLI, inventory, browser
+     |
+     +-- host lifecycle
+     |     vmboot
+     |       |
+     |       v
+     |     Host: Vagrant
+     |       |
+     |       +-- macOS: QEMU ------+
+     |       |                     |
+     |       +-- Linux: libvirt ---+
+     |                             |
+     |                             v
+     |                       Debian guest
+     |                       Docker, Tailscale, guest config
+     |                             |
+     |                             v
+     |                       Apps: Compose, Caddy, optional Komodo
+     |
+     +-- tailnet access
+           Tailscale tailnet --> Debian guest
 
-Host commands such as ``vmboot create`` and ``vmboot start`` run on the machine that owns the VM and wrap Vagrant. Guest commands such as ``vmboot guest update`` run inside the VM and manage Docker Compose.
+Host commands such as ``vmboot create`` and ``vmboot start`` run on the machine that owns the VM and wrap Vagrant. Guest commands such as ``vmboot guest update`` run inside the VM and manage Docker Compose. You open the app over the Tailscale tailnet.
+
+Guests are amd64 Debian. They run at full speed on Intel or AMD. On Apple Silicon, QEMU emulates that amd64 guest, so boot and app start are slower. The same box still boots. arm64 boxes are not supported.
 
 This page is the package reference. The `project README <https://github.com/pyt3r/stratum-vmboot#quick-start>`_ has the host install steps.
 
@@ -132,7 +150,7 @@ Compatibility
 -------------
 
 
-macOS uses Vagrant, QEMU, and ``vagrant-qemu`` 0.8.0. Debian or Ubuntu uses Vagrant, QEMU, libvirt, the ``libvirt`` group, and ``vagrant-libvirt`` 0.12.2. Guests are amd64 Debian boxes: full speed on Intel or AMD, slower under emulation elsewhere.
+macOS uses Vagrant, QEMU, and ``vagrant-qemu`` 0.8.0. Debian or Ubuntu uses Vagrant, QEMU, libvirt, the ``libvirt`` group, and ``vagrant-libvirt`` 0.12.2. Guests are amd64 Debian. They run at full speed on Intel or AMD. On Apple Silicon, QEMU emulates that amd64 guest, so boot and app start are slower. The same box still boots. arm64 boxes are not supported.
 
 Pull-request CI runs the Python unit tests and a guest-image ``--help`` check. Box boot tests run in the release workflow, and only when the runner has ``/dev/kvm``.
 
