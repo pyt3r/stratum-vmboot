@@ -1,0 +1,74 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://pyt3r.com/stratvm/actions.schema.json",
+  "title": "stratvm Komodo actions",
+  "description": "vm/komodo/actions.json. stratvm also checks for reserved and repeated names.",
+  "type": "object",
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "URL of this JSON Schema, for editors"
+    },
+    "scripts": {
+      "type": "object",
+      "description": "TypeScript bodies by script name",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "actions": {
+      "type": "array",
+      "description": "Komodo actions to add",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Unique action name. Names starting with `stratvm-` are reserved",
+            "minLength": 1
+          },
+          "script": {
+            "type": "string",
+            "description": "`run`, `wait`, `running`, or a name from `scripts`",
+            "minLength": 1
+          },
+          "arguments": {
+            "type": "object",
+            "description": "Values the script reads from `ARGS`"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "script"
+        ]
+      }
+    },
+    "procedures": {
+      "type": "array",
+      "description": "Komodo procedures to add",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Unique procedure name. Names starting with `stratvm-` are reserved",
+            "minLength": 1
+          },
+          "stages": {
+            "type": "array",
+            "description": "Komodo procedure stages, passed on unchanged",
+            "items": {
+              "type": "object"
+            }
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "name"
+        ]
+      }
+    }
+  },
+  "additionalProperties": false
+}
