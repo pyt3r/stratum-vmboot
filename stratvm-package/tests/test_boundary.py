@@ -135,7 +135,7 @@ def test_init_then_render_has_no_lab_paths(tmp_path):
     assert inventory.lab.guest.compose_project == "stratvm"
     assert '"work_dir": "/work/stratvm"' in profile
     assert '"generated": "/opt/stratvm-generated"' in profile
-    assert "https://pyt3r.github.io/stratvm/boxes/debian/trixie64.json" in profile
+    assert "https://pyt3r.com/stratvm/boxes/debian/trixie64.json" in profile
     assert "/work/stratvm-platform" not in joined
     assert "stratvm-vps" not in joined
     assert "stratvm-platform" not in joined

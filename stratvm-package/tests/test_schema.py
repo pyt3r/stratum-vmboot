@@ -56,7 +56,7 @@ def test_minimal_inventory_uses_defaults():
     assert lab.image_source == "public"
     assert (lab.ghcr_domain, lab.ghcr_user) == ("ghcr.io", "")
     assert (lab.box, lab.box_version) == ("debian/trixie64", "13.20260519.1")
-    assert lab.public_boxes == "https://pyt3r.github.io/stratvm/boxes"
+    assert lab.public_boxes == "https://pyt3r.com/stratvm/boxes"
     assert lab.guest.work_dir == "/work/stratvm"
     assert lab.guest.compose_project == "stratvm"
     assert inventory.hosts["local"].platform == "auto"

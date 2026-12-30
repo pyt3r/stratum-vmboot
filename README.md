@@ -48,9 +48,9 @@ Terraform, Ansible, and Nix remain the right tools for cloud fleets, config drif
 
 | | |
 |---|---|
-| tests | [![Build](https://github.com/pyt3r/stratvm/actions/workflows/ci.yml/badge.svg)](https://github.com/pyt3r/stratvm/actions) [![Coverage](https://img.shields.io/endpoint?url=https://pyt3r.github.io/stratvm/coverage.json)](https://pyt3r.github.io/stratvm/coverage/) |
+| tests | [![Build](https://github.com/pyt3r/stratvm/actions/workflows/ci.yml/badge.svg)](https://github.com/pyt3r/stratvm/actions) [![Coverage](https://img.shields.io/endpoint?url=https://pyt3r.com/stratvm/coverage.json)](https://pyt3r.com/stratvm/coverage/) |
 | package | [![Version](https://img.shields.io/pypi/v/stratvm?cacheSeconds=3600)](https://pypi.org/project/stratvm/) [![Python](https://img.shields.io/pypi/pyversions/stratvm?cacheSeconds=3600)](https://pypi.org/project/stratvm/) [![Homebrew](https://img.shields.io/badge/dynamic/regex?url=https%3A%2F%2Fraw.githubusercontent.com%2Fpyt3r%2Fhomebrew-tap%2Fmaster%2FFormula%2Fstratvm.rb&search=stratvm-(%3F%3Cversion%3E%5B0-9.%5D%2B).tar.gz&replace=%24%3Cversion%3E&label=homebrew)](https://github.com/pyt3r/homebrew-tap) |
-| boxes | [![stratvm/base](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fpyt3r.github.io%2Fstratvm%2Fboxes%2Fstratvm%2Fbase.json&query=%24.versions%5B0%5D.version&label=stratvm%2Fbase)](https://pyt3r.github.io/stratvm/boxes/stratvm/base.json) [![stratvm/agent](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fpyt3r.github.io%2Fstratvm%2Fboxes%2Fstratvm%2Fagent.json&query=%24.versions%5B0%5D.version&label=stratvm%2Fagent)](https://pyt3r.github.io/stratvm/boxes/stratvm/agent.json) |
+| boxes | [![stratvm/base](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fpyt3r.com%2Fstratvm%2Fboxes%2Fstratvm%2Fbase.json&query=%24.versions%5B0%5D.version&label=stratvm%2Fbase)](https://pyt3r.com/stratvm/boxes/stratvm/base.json) [![stratvm/agent](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fpyt3r.com%2Fstratvm%2Fboxes%2Fstratvm%2Fagent.json&query=%24.versions%5B0%5D.version&label=stratvm%2Fagent)](https://pyt3r.com/stratvm/boxes/stratvm/agent.json) |
 
 ## Requirements
 
@@ -143,7 +143,7 @@ Tailscale hostnames are `{name_prefix}-{vm}`. Tags are `tag:{name_prefix}-{role}
 | `boxes.default` | `"debian/trixie64"` | Box for VMs that name none, and the parent for box builds |
 | `boxes.version` | `"13.20260519.1"` for `debian/trixie64`, otherwise none | Pinned version of the default box. Without one, the box floats to the latest catalog version |
 | `boxes.url` | none | Fallback catalog URL for the default box |
-| `boxes.catalog` | `"https://pyt3r.github.io/stratvm/boxes"` | Public catalog base URL. `""` turns it off |
+| `boxes.catalog` | `"https://pyt3r.com/stratvm/boxes"` | Public catalog base URL. `""` turns it off |
 | `boxes.namespace` | `"stratvm"` | Namespace of the boxes this lab builds and tracks |
 | `guest.slug` | `"stratvm"` | Name used in paths inside the guest |
 | `guest.work_dir` | `"/work/<slug>"` | Where guest files live inside the VM |
@@ -234,16 +234,16 @@ The secret layout and the full command list are in [stratvm-package/README.md](s
 |---|---|
 | Command line tool | `stratvm` on PyPI |
 | Homebrew | `pyt3r/tap/stratvm` from [pyt3r/homebrew-tap](https://github.com/pyt3r/homebrew-tap). Installs the CLI only. Host tools stay with `stratvm setup` and `stratvm doctor`. |
-| Vagrant boxes | `stratvm/base` and `stratvm/agent`, versioned `MAJOR.MINOR.<UTC stamp>`. Catalogs: `https://pyt3r.github.io/stratvm/boxes/stratvm/base.json` and `https://pyt3r.github.io/stratvm/boxes/stratvm/agent.json`. Box files are GitHub release assets. |
+| Vagrant boxes | `stratvm/base` and `stratvm/agent`, versioned `MAJOR.MINOR.<UTC stamp>`. Catalogs: `https://pyt3r.com/stratvm/boxes/stratvm/base.json` and `https://pyt3r.com/stratvm/boxes/stratvm/agent.json`. Box files are GitHub release assets. |
 
 ## Use the boxes on their own
 
-`stratvm/base` is Debian 13 with Docker and Python. `stratvm/agent` adds the guest images, already pulled. Neither box contains stratvm, because `stratvm create` installs it. These boxes are not on Vagrant Cloud. Open the [base catalog](https://pyt3r.github.io/stratvm/boxes/stratvm/base.json) or [agent catalog](https://pyt3r.github.io/stratvm/boxes/stratvm/agent.json) to see every published version, or open a [GitHub release](https://github.com/pyt3r/stratvm/releases) to download the `.box` file.
+`stratvm/base` is Debian 13 with Docker and Python. `stratvm/agent` adds the guest images, already pulled. Neither box contains stratvm, because `stratvm create` installs it. These boxes are not on Vagrant Cloud. Open the [base catalog](https://pyt3r.com/stratvm/boxes/stratvm/base.json) or [agent catalog](https://pyt3r.com/stratvm/boxes/stratvm/agent.json) to see every published version, or open a [GitHub release](https://github.com/pyt3r/stratvm/releases) to download the `.box` file.
 
 ```ruby
 Vagrant.configure("2") do |config|
   config.vm.box = "stratvm/agent"
-  config.vm.box_url = "https://pyt3r.github.io/stratvm/boxes/stratvm/agent.json"
+  config.vm.box_url = "https://pyt3r.com/stratvm/boxes/stratvm/agent.json"
 end
 ```
 
