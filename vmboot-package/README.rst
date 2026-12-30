@@ -2,7 +2,17 @@ vmboot
 ======
 
 
-vmboot turns one inventory file into a small lab of Vagrant VMs. On the machine that owns a VM it wraps Vagrant. Inside a guest it runs Docker Compose. It has no Python dependencies.
+Stratum is a way to run notes, photos, home automation, or a small private lab on machines you control, without rebuilding the setup from memory. vmboot is the lifecycle CLI. It turns one inventory file into Debian VMs with Docker, joins them to a Tailscale tailnet, and keeps their containers current. It has no Python dependencies.
+
+::
+
+    You            CLI commands and inventory
+    vmboot         Parse inventory, manage lifecycle, configure guests
+    Host           Vagrant + QEMU on macOS; Vagrant + libvirt on Linux
+    Debian guests  Docker, Tailscale, guest config
+    Apps           Compose, Caddy, optional Komodo
+
+Host commands such as ``vmboot create`` and ``vmboot start`` run on the machine that owns the VM and wrap Vagrant. Guest commands such as ``vmboot guest update`` run inside the VM and manage Docker Compose.
 
 This page is the package reference. The `project README <https://github.com/pyt3r/stratum-vmboot#quick-start>`_ has the host install steps.
 
@@ -10,11 +20,13 @@ Quick start
 -----------
 
 
-You also need Vagrant, with ``vagrant-qemu`` on macOS or ``vagrant-libvirt`` on Linux, and a Tailscale account.
+You also need a Tailscale account. ``vmboot setup`` installs Vagrant and the hypervisor tools. ``vmboot doctor`` checks that they are ready.
 
 .. code-block:: bash
 
-    pip install vmboot
+    pipx install vmboot
+    vmboot setup
+    vmboot doctor
     mkdir my-lab && cd my-lab
     vmboot init
 
@@ -28,7 +40,7 @@ You also need Vagrant, with ``vagrant-qemu`` on macOS or ``vagrant-libvirt`` on 
     vmboot open dev
 
 
-``vmboot apply`` renders, then creates a missing local VM or updates a running one. ``--group`` limits that to one host. ``vmboot host`` remains an alias.
+``vmboot apply`` renders, then creates a missing local VM or updates a running one. ``--group`` limits that to one host. ``vmboot host create dev`` is the same command as ``vmboot create dev``.
 
 The guest image is ``pyt3r/vmboot`` on Docker Hub. ``vmboot init`` points a new lab at ``pyt3r/vmboot:latest``. The development build is ``ghcr.io/pyt3r/stratum-vmboot/vmboot:latest``.
 
@@ -65,7 +77,7 @@ A one-VM lab needs ``[lab]``, one ``[hosts.<name>]``, and one ``[[vms]]`` block.
 
 When ``core_vm`` is set and no other VM can take stacks, that core VM is listed in ``KOMODO_STACK_SERVERS``. Guest update then deploys the listed stacks onto the core VM after Periphery is recreated and Komodo reports that server as Ok. A lab with other app VMs still deploys stacks only onto those guests. Without ``secrets/ghcr-token``, the stack config leaves the GHCR registry account empty.
 
-A lab can add Komodo actions in ``vm/komodo/actions.json``. ``vmboot host render`` merges that file into ``vm/guest/komodo/actions.json``. Lab actions can reuse the generated ``run``, ``wait``, and ``running`` scripts. Names that start with ``vmboot-``, and names that repeat a generated action or procedure, are rejected. With no lab file, the generated actions stay as they are.
+A lab can add Komodo actions in ``vm/komodo/actions.json``. ``vmboot render`` merges that file into ``vm/guest/komodo/actions.json``. Lab actions can reuse the generated ``run``, ``wait``, and ``running`` scripts. Names that start with ``vmboot-``, and names that repeat a generated action or procedure, are rejected. With no lab file, the generated actions stay as they are.
 
 .. code-block:: toml
 
@@ -116,11 +128,15 @@ Commands
 --------
 
 
-Run host commands from the lab checkout. Guest commands run inside a VM, usually through ``vmboot host update`` or the matching host wrapper.
+``vmboot doctor`` and ``vmboot setup`` run in any directory. Other host commands run from the lab checkout. Guest commands run inside a VM, usually through ``vmboot update`` or the matching host wrapper.
 
 +----------------------------------------------------------------------------------+-------------------------------------------------------------------------------------------------+
 | Command                                                                          | What it does                                                                                    |
 +==================================================================================+=================================================================================================+
+| ``vmboot doctor``                                                                | Check that this machine can create a VM                                                         |
++----------------------------------------------------------------------------------+-------------------------------------------------------------------------------------------------+
+| ``vmboot setup``                                                                 | Install or configure host tools. ``vmboot setup tailscale`` is the Tailscale subset             |
++----------------------------------------------------------------------------------+-------------------------------------------------------------------------------------------------+
 | ``vmboot init``                                                                  | Write a one-VM starter inventory                                                                |
 +----------------------------------------------------------------------------------+-------------------------------------------------------------------------------------------------+
 | ``vmboot apply``                                                                 | Render, then create missing local VMs or update running ones. ``--group`` limits it to one host |

@@ -1,9 +1,24 @@
 vmboot
 ======
 
-vmboot turns one inventory file into a small lab of Vagrant VMs. Each guest is Debian with Docker. vmboot joins it to your Tailscale tailnet and keeps its containers current.
+Stratum is a way to run notes, photos, home automation, or a small private lab on machines you control, without rebuilding the setup from memory. vmboot is the lifecycle CLI. It turns one inventory file into Debian VMs with Docker, joins them to a Tailscale tailnet, and keeps their containers current.
 
-On the machine that owns a VM, ``vmboot host`` wraps Vagrant. Inside the guest, ``vmboot guest`` runs Docker Compose. An admin VM with `Komodo <https://komo.do>`_ and a private registry VM are optional.
+A private server usually starts as a one-off VM, OS packages, remote access, Docker, and a rebuild from memory. Describe the environment once, then provision, connect, and deploy through a repeatable workflow.
+
+Worked labs live in `stratum-examples <https://github.com/pyt3r/stratum-examples>`_. The first one boots a personal notes server on one VM.
+
+Architecture
+------------
+
+::
+
+    You            CLI commands and inventory
+    vmboot         Parse inventory, manage lifecycle, configure guests
+    Host           Vagrant + QEMU on macOS; Vagrant + libvirt on Linux
+    Debian guests  Docker, Tailscale, guest config
+    Apps           Compose, Caddy, optional Komodo
+
+Host commands such as ``vmboot create`` and ``vmboot start`` run on the machine that owns the VM and wrap Vagrant. Guest commands such as ``vmboot guest update`` run inside the VM and manage Docker Compose. ``vmboot host create dev`` is the same command as ``vmboot create dev``. An admin VM with `Komodo <https://komo.do>`_ and a private registry VM are optional.
 
 The guests are amd64. They run at full speed on an Intel or AMD host, and slowly under emulation elsewhere.
 
@@ -72,20 +87,26 @@ The guests are amd64. They run at full speed on an Intel or AMD host, and slowly
 Requirements
 ------------
 
-- `Vagrant <https://developer.hashicorp.com/vagrant/install>`_
 - Python 3.12 or newer
 - A Tailscale account
-- macOS: ``brew install qemu`` and ``vagrant plugin install vagrant-qemu --plugin-version 0.8.0``
-- Linux: ``sudo apt-get install -y qemu-system-x86 libvirt-daemon-system libvirt-clients``, membership in the ``libvirt`` group, and ``vagrant plugin install vagrant-libvirt --plugin-version 0.12.2``
+- Host tools installed by ``vmboot setup``: Vagrant, QEMU, and ``vagrant-qemu`` 0.8.0 on macOS; Vagrant, QEMU, libvirt, the ``libvirt`` group, and ``vagrant-libvirt`` 0.12.2 on Debian or Ubuntu
+
+``vmboot doctor`` checks that those tools are ready. ``vmboot setup`` installs or configures them. On Linux it prints the apt, group, and plugin commands and runs them only after you confirm. Setup does not sign in to Tailscale, and it does not write guest OAuth secrets.
 
 Quick start
 -----------
 
+Install the CLI with pipx or uv. On Linux you can also run ``bash scripts/install.sh`` from this repository.
+
 .. code-block:: bash
 
-    pip install vmboot
+    pipx install vmboot
+    vmboot setup
+    vmboot doctor
     mkdir my-lab && cd my-lab
     vmboot init
+
+``uv tool install vmboot`` is the same CLI install. Do not use a global ``pip install``.
 
 ``vmboot init`` asks for the tailnet, host platform, VM name, and whether this lab has a Komodo core. It writes ``vm/inventory.toml``. The same fields are flags: ``--tailnet``, ``--platform``, ``--vm``, ``--core`` or ``--no-core``, and ``--yes`` to skip the prompts. ``vmboot host init`` is the same command. ``ghcr_user`` is the GitHub username for a GHCR login. The starter pulls public images, so that placeholder can stay until you add ``secrets/ghcr-token`` for a private image.
 
@@ -108,30 +129,34 @@ A GitHub token in ``secrets/ghcr-token`` is only needed when the inventory names
 
 The inventory, secret layout, and command list are in `vmboot-package/README.rst <vmboot-package/README.rst>`_.
 
-Worked labs live in `stratum-examples <https://github.com/pyt3r/stratum-examples>`_. The first one boots a personal notes server on one VM.
-
 Everyday commands
 -----------------
 
-+------------------------------------------------+--------------------------------------------------------------+
-| Command                                        | What it does                                                 |
-+================================================+==============================================================+
-| ``vmboot init``                                | Write a one-VM starter inventory                             |
-+------------------------------------------------+--------------------------------------------------------------+
-| ``vmboot apply``                               | Render, then create missing local VMs or update running ones |
-+------------------------------------------------+--------------------------------------------------------------+
-| ``vmboot create <vm>``                         | Create the VM, install Docker, and join the tailnet          |
-+------------------------------------------------+--------------------------------------------------------------+
-| ``vmboot update <vm>``                         | Sync files and bring the guest stack up to date              |
-+------------------------------------------------+--------------------------------------------------------------+
-| ``vmboot start <vm>`` / ``stop`` / ``restart`` | Power the VM                                                 |
-+------------------------------------------------+--------------------------------------------------------------+
-| ``vmboot delete <vm>``                         | Destroy the VM                                               |
-+------------------------------------------------+--------------------------------------------------------------+
-| ``vmboot open <vm>``                           | SSH into the guest                                           |
-+------------------------------------------------+--------------------------------------------------------------+
-| ``vmboot view``                                | Show Vagrant state for VMs on this machine                   |
-+------------------------------------------------+--------------------------------------------------------------+
++------------------------------------------------+----------------------------------------------------------------+
+| Command                                        | What it does                                                   |
++================================================+================================================================+
+| ``vmboot doctor``                              | Check that this machine can create a VM                        |
++------------------------------------------------+----------------------------------------------------------------+
+| ``vmboot setup``                               | Install or configure host tools                                |
++------------------------------------------------+----------------------------------------------------------------+
+| ``vmboot setup tailscale``                     | Install or start Tailscale. Setup does not sign in             |
++------------------------------------------------+----------------------------------------------------------------+
+| ``vmboot init``                                | Write a one-VM starter inventory                               |
++------------------------------------------------+----------------------------------------------------------------+
+| ``vmboot apply``                               | Render, then create missing local VMs or update running ones   |
++------------------------------------------------+----------------------------------------------------------------+
+| ``vmboot create <vm>``                         | Create the VM, install Docker, and join the tailnet            |
++------------------------------------------------+----------------------------------------------------------------+
+| ``vmboot update <vm>``                         | Sync files and bring the guest stack up to date                |
++------------------------------------------------+----------------------------------------------------------------+
+| ``vmboot start <vm>`` / ``stop`` / ``restart`` | Power the VM                                                   |
++------------------------------------------------+----------------------------------------------------------------+
+| ``vmboot delete <vm>``                         | Destroy the VM                                                 |
++------------------------------------------------+----------------------------------------------------------------+
+| ``vmboot open <vm>``                           | SSH into the guest                                             |
++------------------------------------------------+----------------------------------------------------------------+
+| ``vmboot view``                                | Show Vagrant state for VMs on this machine                     |
++------------------------------------------------+----------------------------------------------------------------+
 
 Published artifacts
 -------------------
