@@ -63,20 +63,30 @@ def _on_path(name):
     return ""
 
 
-def _installed_plugins():
+def plugin_versions():
     path = Path.home() / ".vagrant.d" / "plugins.json"
     if not path.is_file():
-        return set()
+        return {}
     try:
         data = json.loads(path.read_text())
     except (OSError, json.JSONDecodeError):
-        return set()
+        return {}
     installed = data.get("installed") if isinstance(data, dict) else None
     if isinstance(installed, dict):
-        return set(installed)
+        versions = {}
+        for name, meta in installed.items():
+            version = ""
+            if isinstance(meta, dict):
+                version = str(meta.get("installed_gem_version") or meta.get("gem_version") or "")
+            versions[str(name)] = version
+        return versions
     if isinstance(installed, list):
-        return {str(item) for item in installed}
-    return set()
+        return {str(item): "" for item in installed}
+    return {}
+
+
+def _installed_plugins():
+    return set(plugin_versions())
 
 
 def _group_names():
@@ -166,17 +176,50 @@ def install_tools(runner, finder=which, *, platform=None, plugins=None, groups=N
     return 0
 
 
-def _tailscale_running(runner):
-    if sys.platform == "darwin":
+def _tailscale_running(runner, platform=None):
+    platform = platform or sys.platform
+    if platform == "darwin":
         return runner.run(["pgrep", "-xq", "Tailscale"], check=False).code == 0
     return runner.run(["systemctl", "is-active", "--quiet", "tailscaled"], check=False).code == 0
 
 
-def ensure_tailscale(runner, finder=which):
+def tailscale_cli(finder=which, *, platform=None, app_present=None):
+    found = finder("tailscale")
+    if found:
+        return found
+    platform = platform or sys.platform
+    if platform != "darwin":
+        return ""
+    if app_present is False:
+        return ""
+    bundled = Path("/Applications/Tailscale.app/Contents/MacOS/Tailscale")
+    if bundled.is_file() and os.access(bundled, os.X_OK):
+        return str(bundled)
+    return ""
+
+
+def tailscale_installed(finder=which, *, platform=None, app_present=None):
+    platform = platform or sys.platform
+    if tailscale_cli(finder, platform=platform, app_present=app_present):
+        return True
+    if platform == "darwin":
+        if app_present is None:
+            return Path("/Applications/Tailscale.app").is_dir()
+        return bool(app_present)
+    return False
+
+
+def ensure_tailscale(runner, finder=which, *, platform=None, app_present=None):
     """Install and start Tailscale when Homebrew can. Do not sign in."""
+    platform = platform or sys.platform
     brew = finder("brew")
-    if sys.platform == "darwin":
-        if not Path("/Applications/Tailscale.app").is_dir():
+    if platform == "darwin":
+        present = (
+            Path("/Applications/Tailscale.app").is_dir()
+            if app_present is None
+            else bool(app_present)
+        )
+        if not present:
             if not brew:
                 return
             runner.run(
@@ -184,15 +227,20 @@ def ensure_tailscale(runner, finder=which):
                 env=_brew_env(),
                 check=False,
             )
-        if Path("/Applications/Tailscale.app").is_dir() and not _tailscale_running(runner):
+            present = (
+                Path("/Applications/Tailscale.app").is_dir()
+                if app_present is None
+                else bool(app_present)
+            )
+        if present and not _tailscale_running(runner, platform=platform):
             runner.run(["open", "-a", "Tailscale"], check=False)
         return
-    if sys.platform.startswith("linux"):
+    if platform.startswith("linux"):
         if not finder("tailscale"):
             if not brew:
                 return
             runner.run([brew, "install", "tailscale"], check=False)
-        if not _tailscale_running(runner):
+        if not _tailscale_running(runner, platform=platform):
             runner.run(["sudo", "-n", "systemctl", "enable", "--now", "tailscaled"], check=False)
 
 

@@ -546,3 +546,10 @@ def find_root(start=None):
         if (candidate / "vm" / "inventory.toml").is_file():
             return candidate
     raise VmbootError("vm/inventory.toml was not found from the working directory.")
+
+
+def locate_root(start=None):
+    try:
+        return find_root(start)
+    except VmbootError:
+        return None

@@ -17,6 +17,7 @@ from vmboot.guest.roles import (
 )
 from vmboot.host.backup import Backup
 from vmboot.host.boxes import Boxes
+from vmboot.host.doctor import doctor, setup
 from vmboot.host.hook import install_tools, session_start
 from vmboot.host.ops import Lab
 from vmboot.host.pipeline import Pipeline
@@ -38,6 +39,8 @@ LIFECYCLE = (
     "update-containers",
 )
 PUBLIC_COMMANDS = (
+    "doctor",
+    "setup",
     "init",
     "apply",
     "create",
@@ -71,6 +74,8 @@ class _Help(argparse.HelpFormatter):
 
 
 PUBLIC_HELP = {
+    "doctor": "Check that this machine can create a VM.",
+    "setup": "Install or configure host tools for this machine.",
     "init": "Write a one-VM starter inventory.",
     "apply": "Render, then create missing local VMs or update running ones.",
     "create": "Create the VM, join the tailnet, and deploy stacks.",
@@ -197,6 +202,9 @@ def _add_tailscale_flags(parser):
 
 
 def _add_public_host_commands(commands):
+    commands.add_parser("doctor", help=PUBLIC_HELP["doctor"])
+    setup_parser = commands.add_parser("setup", help=PUBLIC_HELP["setup"])
+    setup_parser.add_argument("target", nargs="?", default="")
     init = commands.add_parser("init", help=PUBLIC_HELP["init"])
     _add_init_flags(init)
     apply = commands.add_parser("apply", help=PUBLIC_HELP["apply"])
@@ -321,6 +329,8 @@ def _host_command(args):
     if args.command == "host":
         return args.host_command
     if args.command in {
+        "doctor",
+        "setup",
         "init",
         "apply",
         "open",
@@ -362,6 +372,10 @@ def _dispatch(args):
         print(version)
         return 0
     command = _host_command(args)
+    if command == "doctor":
+        return doctor()
+    if command == "setup":
+        return setup(target=args.target or "")
     if command == "init":
         return _init_from_args(args)
     lab = _lab()
