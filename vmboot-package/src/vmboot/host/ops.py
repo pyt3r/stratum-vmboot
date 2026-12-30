@@ -14,6 +14,7 @@ from pathlib import Path
 from vmboot.envfile import load, upsert
 from vmboot.errors import VmbootError
 from vmboot.host.actions import release_names
+from vmboot.host.hook import tailscale_cli
 from vmboot.host.pipeline import update_local_box
 from vmboot.host.registry_store import restore, snapshot
 from vmboot.host.remote import run_remote
@@ -168,7 +169,7 @@ class Lab:
             raise VmbootError(f"{vm.name} is not on this machine.")
         vg = self.vagrant_for(vm)
         if vg.status() != "running":
-            raise VmbootError(f"{vm.name} is not running. Run Start VM {vm.name}.")
+            raise VmbootError(f"{vm.name} is not running. Run vmboot start {vm.name}.")
         return vg
 
     def prepare(self, vm):
@@ -180,8 +181,13 @@ class Lab:
         vm = self.inventory.vm(name)
         if not self.is_local(vm):
             return self._remote_action(vm, "create", onboarding_key, sync)
+        vg = self.vagrant_for(vm)
+        if vg.status() != "not_created":
+            raise VmbootError(
+                f"{vm.name} already exists. Run vmboot update {vm.name} or vmboot apply."
+            )
         self._refresh_floating_box(vm)
-        self.delete(name)
+        self._tailnet(vm, drop_connected=True)
         self.prepare(vm)
         vg = self.vagrant_for(vm)
         print(f"Creating {vm.name}.")
@@ -235,7 +241,7 @@ class Lab:
         self.prepare(vm)
         vg = self.vagrant_for(vm)
         if vg.status() == "not_created":
-            raise VmbootError(f"{vm.name} does not exist. Run Create VM {vm.name}.")
+            raise VmbootError(f"{vm.name} does not exist. Run vmboot create {vm.name}.")
         self._require_linked_backing(vm)
         print(f"Updating {vm.name}.")
         vg.up(provision=False)
@@ -288,9 +294,9 @@ class Lab:
         vg = self.vagrant_for(vm)
         state = vg.status()
         if state == "not_created":
-            raise VmbootError(f"{vm.name} does not exist. Run Create VM {vm.name}.")
+            raise VmbootError(f"{vm.name} does not exist. Run vmboot create {vm.name}.")
         if state != "running":
-            raise VmbootError(f"{vm.name} is not running. Run Start VM {vm.name}.")
+            raise VmbootError(f"{vm.name} is not running. Run vmboot start {vm.name}.")
         result = vg.ssh(f"sudo vmboot guest {command}")
         if result.code != 0:
             raise VmbootError(result.detail(f"{command} failed on {vm.name}."))
@@ -584,16 +590,62 @@ class Lab:
             except VmbootError as exc:
                 status = str(exc)
             print(f"  {vm.name}: {status}")
-        print()
-        if self.inventory.lab.core_vm:
-            print(
-                "Create, update, start, stop, restart, and delete admin and the registry "
-                "from the editor tasks."
-            )
-            print("Run the other VMs from Komodo on the admin guest.")
-        else:
-            print("Create, update, start, stop, restart, and delete VMs from the editor tasks.")
         return 0
+
+    def status(self):
+        current = self.current_host()
+        rows = []
+        apps = []
+        peers = self._tailnet_peers()
+        for vm in self.inventory.vms:
+            if current is None or vm.host != current.name:
+                continue
+            try:
+                state = self.vagrant_for(vm).status()
+            except VmbootError:
+                state = "unknown"
+            tailscale = "--"
+            if state == "running":
+                tailscale = "connected" if _on_tailnet(peers, vm.hostname) else "--"
+                apps.extend(self._guest_apps(vm))
+            rows.append((vm.name, state, tailscale))
+        print(self.inventory.lab.title)
+        print()
+        _print_table(("VM", "STATE", "TAILSCALE"), rows)
+        print()
+        print("APPLICATIONS")
+        if apps:
+            _print_table(("VM", "APP", "STATE"), apps, header=False)
+        else:
+            print("--")
+        return 0
+
+    def _tailnet_peers(self):
+        cli = tailscale_cli()
+        if not cli:
+            return None
+        result = self.runner.run([cli, "status"], check=False)
+        if result.code != 0:
+            return None
+        return _tailnet_names(result.out)
+
+    def _guest_apps(self, vm):
+        vg = self.vagrant_for(vm)
+        result = vg.ssh(
+            "sudo docker ps --format "
+            "'{{.Label \"com.docker.compose.service\"}}\\t{{.Names}}\\t{{.State}}'"
+        )
+        if result.code != 0:
+            return [(vm.name, "--", "--")]
+        rows = []
+        for line in result.out.splitlines():
+            service, _sep, rest = line.partition("\t")
+            name, _sep, state = rest.partition("\t")
+            app = service.strip() or name.strip()
+            if not app:
+                continue
+            rows.append((vm.name, app, (state.strip() or "running")))
+        return rows or [(vm.name, "--", "--")]
 
     def _group(self, action, group, onboarding_key):
         vms = self._owned(group, action)
@@ -650,7 +702,7 @@ class Lab:
             self._tailnet(vm, drop_connected=True)
             return 0
         if status == "not_created":
-            raise VmbootError(f"{vm.name} does not exist. Run Create VM {vm.name}.")
+            raise VmbootError(f"{vm.name} does not exist. Run vmboot create {vm.name}.")
         if action == "start":
             if status == "running":
                 print(f"{vm.name} is already running.")
@@ -772,7 +824,7 @@ class Lab:
         missing = _missing_linked_backing(machine_dir(self.root, vm.name))
         if missing is not None:
             raise VmbootError(
-                f"The backing file {missing} for {vm.name} is missing. Run Create VM {vm.name}."
+                f"The backing file {missing} for {vm.name} is missing. Run vmboot create {vm.name}."
             )
 
     def _preflight(self, host_name):
@@ -1012,3 +1064,39 @@ def _install_authorized_key(path, line, pub):
     path.write_text("\n".join(kept) + "\n")
     path.chmod(0o600)
     print(f"Installed the relay key in {path}.")
+
+
+def _print_table(headers, rows, *, header=True):
+    widths = [len(item) for item in headers]
+    for row in rows:
+        for index, cell in enumerate(row):
+            widths[index] = max(widths[index], len(cell))
+    if header:
+        print("  ".join(item.ljust(widths[index]) for index, item in enumerate(headers)).rstrip())
+    for row in rows:
+        print("  ".join(cell.ljust(widths[index]) for index, cell in enumerate(row)).rstrip())
+
+
+def _tailnet_names(text):
+    names = set()
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        parts = stripped.split()
+        if len(parts) < 2:
+            continue
+        host = parts[1].split(".", 1)[0]
+        offline = any(part.lower() == "offline" for part in parts[2:])
+        if host and not offline:
+            names.add(host)
+    return names
+
+
+def _on_tailnet(peers, hostname):
+    if not peers:
+        return False
+    if hostname in peers:
+        return True
+    prefix = f"{hostname}-"
+    return any(name.startswith(prefix) and name[len(prefix) :].isdigit() for name in peers)

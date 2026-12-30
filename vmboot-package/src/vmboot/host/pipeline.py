@@ -42,6 +42,8 @@ class Pipeline:
             if role:
                 self.boxes.package(role, stamp)
                 self._update_local_box(vm, role)
+        if self.lab.is_local(vm) and self.lab.vagrant_for(vm).status() != "not_created":
+            self.lab.delete(vm.name)
         return self.lab.create(vm.name)
 
     def refresh(self, name):
@@ -77,7 +79,7 @@ class Pipeline:
         if not self.lab.is_local(vm):
             return
         if self.lab.vagrant_for(vm).status() == "not_created":
-            raise VmbootError(f"{vm.name} does not exist. Run Create VM {vm.name}.")
+            raise VmbootError(f"{vm.name} does not exist. Run vmboot create {vm.name}.")
 
     def _update_local_box(self, vm, role):
         update_local_box(self.lab, vm, self.lab.inventory.lab.box_name(role))

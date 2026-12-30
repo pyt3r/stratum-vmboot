@@ -38,11 +38,11 @@ On macOS, install the CLI with ``brew install pyt3r/tap/vmboot``. ``pipx install
 .. code-block:: bash
 
     vmboot create dev
-    vmboot view
+    vmboot status
     vmboot open dev
 
 
-``vmboot apply`` renders, then creates a missing local VM or updates a running one. ``--group`` limits that to one host. ``vmboot host create dev`` is the same command as ``vmboot create dev``.
+``vmboot apply`` renders, then creates a missing local VM or updates a running one. ``--group`` limits that to one host. A second ``vmboot create dev`` refuses if that VM already exists; use ``vmboot update dev`` or ``vmboot apply``. ``vmboot host create dev`` is the same command as ``vmboot create dev``.
 
 The guest image is ``pyt3r/vmboot`` on Docker Hub. ``vmboot init`` points a new lab at ``pyt3r/vmboot:latest``. The development build is ``ghcr.io/pyt3r/stratum-vmboot/vmboot:latest``.
 
@@ -120,11 +120,21 @@ Secrets
 -------
 
 
-Each guest needs ``secrets/vms/<vm>/tailscale.env`` with ``TS_AUTHKEY=tskey-client-...``. That client can write auth keys for that guest's tag only.
+Auth keys and tokens live in ``secrets/``, which is gitignored. Inventory holds names, tags, and non-secret settings, never ``TS_AUTHKEY`` or ``ghcr-token``.
+
+Each guest needs ``secrets/vms/<vm>/tailscale.env`` with ``TS_AUTHKEY=tskey-client-...``. That client can write auth keys for that guest's tag only. ``vmboot setup`` does not write those secrets.
 
 ``vmboot tailscale-client <vm>`` adds the guest tag to the tailnet policy and writes that secret. It reads a provisioning client from ``secrets/tailscale.env`` (``TS_APIKEY``, or ``TS_CLIENTID`` and ``TS_AUTHKEY``). ``--dry-run`` prints the policy diff and stops.
 
-``secrets/ghcr-token`` is optional. Without it, guests pull public images and skip the GHCR login.
+``secrets/ghcr-token`` is only for private GHCR images. Without it, guests pull public images and skip the GHCR login.
+
+Compatibility
+-------------
+
+
+macOS uses Vagrant, QEMU, and ``vagrant-qemu`` 0.8.0. Debian or Ubuntu uses Vagrant, QEMU, libvirt, the ``libvirt`` group, and ``vagrant-libvirt`` 0.12.2. Guests are amd64 Debian boxes: full speed on Intel or AMD, slower under emulation elsewhere.
+
+Pull-request CI runs the Python unit tests and a guest-image ``--help`` check. Box boot tests run in the release workflow, and only when the runner has ``/dev/kvm``.
 
 Commands
 --------
@@ -146,6 +156,8 @@ Commands
 | ``vmboot create``, ``update``, ``start``, ``stop``, ``restart``, ``delete <vm>`` | Lifecycle for one VM. ``--group <host>`` runs the same verb on that host's VMs                  |
 +----------------------------------------------------------------------------------+-------------------------------------------------------------------------------------------------+
 | ``vmboot open <vm>``                                                             | SSH into the guest                                                                              |
++----------------------------------------------------------------------------------+-------------------------------------------------------------------------------------------------+
+| ``vmboot status``                                                                | Show VM state, Tailscale, and guest apps on this machine                                        |
 +----------------------------------------------------------------------------------+-------------------------------------------------------------------------------------------------+
 | ``vmboot view``                                                                  | Show Vagrant state on this machine                                                              |
 +----------------------------------------------------------------------------------+-------------------------------------------------------------------------------------------------+

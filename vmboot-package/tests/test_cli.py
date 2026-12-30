@@ -9,6 +9,7 @@ def test_public_commands_parse_without_host():
     created = parser.parse_args(["create", "dev"])
     opened = parser.parse_args(["open", "dev"])
     viewed = parser.parse_args(["view"])
+    overview = parser.parse_args(["status"])
     applied = parser.parse_args(["apply", "--group", "local"])
     hosted = parser.parse_args(["host", "create", "dev"])
     checked = parser.parse_args(["doctor"])
@@ -18,6 +19,7 @@ def test_public_commands_parse_without_host():
     assert created.name == "dev"
     assert opened.name == "dev"
     assert viewed.command == "view"
+    assert overview.command == "status"
     assert applied.group == "local"
     assert hosted.command == "host"
     assert hosted.host_command == "create"
@@ -35,6 +37,7 @@ def test_short_help_lists_public_commands_and_hides_lab_verbs(capsys):
     assert out.index("doctor") < out.index("setup") < out.index("init") < out.index("host")
     assert "apply" in out
     assert "create" in out
+    assert "status" in out
     assert "gate" not in out
     assert "{doctor," in out
     assert "internal" not in out.split("positional arguments:", 1)[0]

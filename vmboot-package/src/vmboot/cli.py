@@ -52,6 +52,7 @@ PUBLIC_COMMANDS = (
     "pull-images",
     "update-containers",
     "open",
+    "status",
     "view",
     "render",
     "tailscale-client",
@@ -87,6 +88,7 @@ PUBLIC_HELP = {
     "pull-images": "Pull images in a running guest.",
     "update-containers": "Pull, then recreate containers whose image id changed.",
     "open": "SSH into the guest.",
+    "status": "Show VM state, Tailscale, and guest apps on this machine.",
     "view": "Show Vagrant state for VMs on this machine.",
     "render": "Rewrite profiles and assemble the guest tree.",
     "tailscale-client": "Provision that guest's Tailscale OAuth client.",
@@ -212,6 +214,7 @@ def _add_public_host_commands(commands):
     for name in LIFECYCLE:
         _add_target(commands.add_parser(name, help=PUBLIC_HELP.get(name)))
     commands.add_parser("open", help=PUBLIC_HELP["open"]).add_argument("name")
+    commands.add_parser("status", help=PUBLIC_HELP["status"])
     commands.add_parser("view", help=PUBLIC_HELP["view"])
     commands.add_parser("render", help=PUBLIC_HELP["render"])
     tailscale = commands.add_parser("tailscale-client", help=PUBLIC_HELP["tailscale-client"])
@@ -334,6 +337,7 @@ def _host_command(args):
         "init",
         "apply",
         "open",
+        "status",
         "view",
         "render",
         "tailscale-client",
@@ -395,6 +399,8 @@ def _dispatch(args):
         return lab.open(args.name)
     if command == "open-browser":
         return lab.open_browser(args.name)
+    if command == "status":
+        return lab.status()
     if command == "view":
         return lab.view()
     if command == "install-tools":

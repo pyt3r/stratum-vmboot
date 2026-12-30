@@ -84,10 +84,15 @@ def test_order_starts_with_admin_and_stops_with_admin():
 
 def test_create_group_brings_admin_up_before_the_others(tmp_path):
     copy_tree(tmp_path)
+    booted = set()
 
-    def handler(args, _input, _cwd):
+    def handler(args, _input, cwd):
+        name = Path(cwd).name if cwd else ""
+        if args[:2] == ["vagrant", "up"]:
+            booted.add(name)
+            return Result(0, "", "")
         if args[:3] == ["vagrant", "status", "--machine-readable"]:
-            return status("running")
+            return status("running" if name in booted else "not_created")
         if args[:2] == ["vagrant", "ssh-config"]:
             return Result(0, "Host default\n  HostName 127.0.0.1\n", "")
         return Result(0, "", "")
@@ -447,8 +452,8 @@ def test_create_and_delete_stream_vagrant_output(tmp_path):
     assert lab.create("uat") == 0
     create = [call for call in runner.calls if call["args"][0] == "vagrant"]
     assert [(call["args"][1], call["stream"]) for call in create] == [
-        ("box", False),
         ("status", False),
+        ("box", False),
         ("up", True),
         ("rsync", True),
         ("provision", True),
@@ -456,7 +461,7 @@ def test_create_and_delete_stream_vagrant_output(tmp_path):
         ("status", False),
         ("ssh", False),
     ]
-    assert create[0]["args"] == ["vagrant", "box", "list"]
+    assert create[1]["args"] == ["vagrant", "box", "list"]
     assert create[2]["args"] == ["vagrant", "up", "--no-provision"]
     assert [call["args"][3] for call in create if call["args"][1] == "provision"] == [
         "bootstrap",
@@ -1108,20 +1113,36 @@ def test_delete_destroys_the_guest_before_its_tailscale_node(tmp_path):
     assert order == ["destroy", ("tailnet", True)]
 
 
-def test_create_replaces_an_existing_guest_before_it_joins(tmp_path):
+def test_create_refuses_an_existing_guest(tmp_path):
+    copy_tree(tmp_path)
+    runner = FakeRunner(
+        lambda args, _input, cwd: (
+            _states(cwd, {"uat": "poweroff", "admin": "running"})
+            if args[:3] == ["vagrant", "status", "--machine-readable"]
+            else Result(0, "", "")
+        )
+    )
+    lab = Lab(tmp_path, runner=runner, platform="darwin", tailnet=RecordingTailnet())
+    with pytest.raises(VmbootError, match="already exists") as caught:
+        lab.create("uat")
+    assert "vmboot update uat" in str(caught.value)
+    assert "vmboot apply" in str(caught.value)
+    assert not any(call["args"][:2] == ["vagrant", "destroy"] for call in runner.calls)
+    assert not any(call["args"][:2] == ["vagrant", "up"] for call in runner.calls)
+
+
+def test_create_joins_a_missing_guest(tmp_path):
     copy_tree(tmp_path)
     order = []
     tailnet = RecordingTailnet()
 
     def handler(args, _input, cwd):
-        if args[:2] == ["vagrant", "destroy"]:
-            order.append("destroy")
-        elif args[:2] == ["vagrant", "up"]:
+        if args[:2] == ["vagrant", "up"]:
             order.append("up")
         elif args[:2] == ["vagrant", "provision"]:
             order.append(args[3])
         if args[:3] == ["vagrant", "status", "--machine-readable"]:
-            return _states(cwd, {"uat": "poweroff", "admin": "running"})
+            return _states(cwd, {"uat": "not_created", "admin": "running"})
         return Result(0, "", "")
 
     real_cleanup = tailnet.cleanup
@@ -1134,7 +1155,7 @@ def test_create_replaces_an_existing_guest_before_it_joins(tmp_path):
     runner = FakeRunner(handler)
     lab = Lab(tmp_path, runner=runner, platform="darwin", tailnet=tailnet)
     assert lab.create("uat") == 0
-    assert order == ["destroy", ("tailnet", True), "up", "bootstrap", "vmboot", ("tailnet", False)]
+    assert order == [("tailnet", True), "up", "bootstrap", "vmboot", ("tailnet", False)]
     assert tailnet.calls[0]["tailnet"] == TAILNET
     sync = [call for call in runner.calls if "sync-stacks" in _argv(call)]
     assert len(sync) == 1
@@ -1245,10 +1266,10 @@ def test_start_refuses_a_missing_backing_file_before_up(tmp_path):
     lab = Lab(tmp_path, runner=runner, platform="darwin")
     with pytest.raises(VmbootError, match=r"box\.img") as caught:
         lab.start("uat")
-    assert "Run Create VM uat." in str(caught.value)
-    with pytest.raises(VmbootError, match="Run Create VM uat."):
+    assert "Run vmboot create uat." in str(caught.value)
+    with pytest.raises(VmbootError, match="Run vmboot create uat."):
         lab.update("uat")
-    with pytest.raises(VmbootError, match="Run Create VM uat."):
+    with pytest.raises(VmbootError, match="Run vmboot create uat."):
         lab.restart("uat")
     assert image.is_file()
     assert not any(call["args"][:2] == ["vagrant", "up"] for call in runner.calls)
@@ -2295,6 +2316,7 @@ def test_dependents_follow_the_image_package(tmp_path):
 
 def _pipeline_handler(catalogs, *, states, boxes=""):
     booted = set()
+    destroyed = set()
     box_handler = _box_handler(catalogs)
 
     def handler(args, input, cwd):
@@ -2316,6 +2338,10 @@ def _pipeline_handler(catalogs, *, states, boxes=""):
             return Result(0, "", "")
         if args[:2] == ["vagrant", "up"]:
             booted.add(name)
+            destroyed.discard(name)
+        if args[:2] == ["vagrant", "destroy"]:
+            destroyed.add(name)
+            booted.discard(name)
         if args[:3] == ["vagrant", "ssh", "-c"] and "docker ps -a" in args[3]:
             lines = [
                 f"lab-{service}-1\tUp"
@@ -2323,6 +2349,10 @@ def _pipeline_handler(catalogs, *, states, boxes=""):
             ]
             return Result(0, "\n".join(lines) + "\n", "")
         if args[:3] == ["vagrant", "status", "--machine-readable"]:
+            if name in destroyed:
+                return status("not_created")
+            if name in booted:
+                return status("running")
             if name in states:
                 state = "running" if states[name] == "poweroff" and name in booted else states[name]
                 return status(state)
@@ -2742,3 +2772,100 @@ def test_apply_creates_missing_vms_and_updates_running_ones(tmp_path, monkeypatc
     assert lab.apply("macbook") == 0
     assert created == ["registry", "dev"]
     assert updated == ["admin"]
+
+
+def test_start_stop_and_delete_are_safe_to_rerun(tmp_path, capsys):
+    copy_tree(tmp_path)
+    states = {"uat": "running"}
+
+    def handler(args, _input, cwd):
+        name = Path(cwd).name if cwd else ""
+        if args[:3] == ["vagrant", "status", "--machine-readable"]:
+            return status(states.get(name, "not_created"))
+        if args[:2] == ["vagrant", "halt"]:
+            states[name] = "poweroff"
+            return Result(0, "", "")
+        if args[:2] == ["vagrant", "up"]:
+            states[name] = "running"
+            return Result(0, "", "")
+        return Result(0, "", "")
+
+    runner = FakeRunner(handler)
+    lab = Lab(tmp_path, runner=runner, platform="darwin", tailnet=RecordingTailnet())
+    assert lab.start("uat") == 0
+    assert "already running" in capsys.readouterr().out
+    assert not any(call["args"][:2] == ["vagrant", "up"] for call in runner.calls)
+    runner.calls.clear()
+    assert lab.stop("uat") == 0
+    assert lab.stop("uat") == 0
+    assert "already stopped" in capsys.readouterr().out
+    assert sum(1 for call in runner.calls if call["args"][:2] == ["vagrant", "halt"]) == 1
+    runner.calls.clear()
+    states["uat"] = "not_created"
+    assert lab.delete("uat") == 0
+    assert "does not exist" in capsys.readouterr().out
+    assert not any(call["args"][:2] == ["vagrant", "destroy"] for call in runner.calls)
+
+
+def test_status_prints_vms_tailscale_and_apps_without_secrets(tmp_path, capsys, monkeypatch):
+    copy_tree(tmp_path)
+    secret = tmp_path / "secrets" / "vms" / "dev"
+    secret.mkdir(parents=True)
+    (secret / "tailscale.env").write_text("TS_AUTHKEY=tskey-client-secret-value\n")
+    monkeypatch.setattr("vmboot.host.ops.tailscale_cli", lambda: "tailscale")
+
+    def handler(args, _input, cwd):
+        name = Path(cwd).name if cwd else ""
+        if args[:2] == ["tailscale", "status"]:
+            return Result(0, "100.64.0.2  lab-dev  tagged-devices  linux  -\n", "")
+        if args[:3] == ["vagrant", "status", "--machine-readable"]:
+            if name == "dev":
+                return status("running")
+            if name == "uat":
+                return status("poweroff")
+            return status("not_created")
+        if args[:3] == ["vagrant", "ssh", "-c"] and "docker ps" in args[3]:
+            if name != "dev":
+                return Result(1, "", "ssh failed")
+            return Result(
+                0,
+                "notes\tlab-notes-1\trunning\ncaddy\tlab-caddy-1\trunning\n",
+                "",
+            )
+        return Result(0, "", "")
+
+    lab = Lab(tmp_path, runner=FakeRunner(handler), platform="darwin")
+    assert lab.status() == 0
+    out = capsys.readouterr().out
+    assert "Lab" in out
+    assert "dev" in out and "running" in out and "connected" in out
+    assert "uat" in out and "poweroff" in out
+    assert "notes" in out and "caddy" in out
+    assert "tskey-client-secret-value" not in out
+    assert "KOMODO" not in out
+    assert lab.view() == 0
+    view_out = capsys.readouterr().out
+    assert "editor tasks" not in view_out
+    assert "Komodo" not in view_out
+
+
+def test_status_keeps_going_when_tailscale_or_ssh_fails(tmp_path, capsys, monkeypatch):
+    copy_tree(tmp_path)
+    monkeypatch.setattr("vmboot.host.ops.tailscale_cli", lambda: "tailscale")
+
+    def handler(args, _input, cwd):
+        name = Path(cwd).name if cwd else ""
+        if args[:2] == ["tailscale", "status"]:
+            return Result(1, "", "Tailscale is stopped")
+        if args[:3] == ["vagrant", "status", "--machine-readable"]:
+            return status("running" if name == "dev" else "not_created")
+        if args[:3] == ["vagrant", "ssh", "-c"]:
+            return Result(1, "", "ssh failed")
+        return Result(0, "", "")
+
+    lab = Lab(tmp_path, runner=FakeRunner(handler), platform="darwin")
+    assert lab.status() == 0
+    out = capsys.readouterr().out
+    assert "dev" in out
+    assert "--" in out
+    assert "connected" not in out
