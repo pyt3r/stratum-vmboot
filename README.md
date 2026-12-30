@@ -49,7 +49,7 @@ Terraform, Ansible, and Nix remain the right tools for cloud fleets, config drif
 | | |
 |---|---|
 | tests | [![Build](https://github.com/pyt3r/stratvm/actions/workflows/ci.yml/badge.svg)](https://github.com/pyt3r/stratvm/actions) [![Coverage](https://img.shields.io/endpoint?url=https://pyt3r.github.io/stratvm/coverage.json)](https://pyt3r.github.io/stratvm/coverage/) |
-| package | [![Version](https://img.shields.io/pypi/v/stratvm)](https://pypi.org/project/stratvm/) [![Python](https://img.shields.io/pypi/pyversions/stratvm)](https://pypi.org/project/stratvm/) |
+| package | [![Version](https://img.shields.io/pypi/v/stratvm?cacheSeconds=3600)](https://pypi.org/project/stratvm/) [![Python](https://img.shields.io/pypi/pyversions/stratvm?cacheSeconds=3600)](https://pypi.org/project/stratvm/) |
 | image | [![Docker Hub](https://img.shields.io/docker/v/pyt3r/stratvm?label=docker%20hub)](https://hub.docker.com/r/pyt3r/stratvm) [![GHCR](https://img.shields.io/badge/ghcr.io-pyt3r%2Fstratvm%2Fstratvm-blue)](https://github.com/pyt3r/stratvm/pkgs/container/stratvm%2Fstratvm) |
 | boxes | [![stratvm/base](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fpyt3r.github.io%2Fstratvm%2Fboxes%2Fstratvm%2Fbase.json&query=%24.versions%5B0%5D.version&label=stratvm%2Fbase)](https://pyt3r.github.io/stratvm/boxes/stratvm/base.json) [![stratvm/agent](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fpyt3r.github.io%2Fstratvm%2Fboxes%2Fstratvm%2Fagent.json&query=%24.versions%5B0%5D.version&label=stratvm%2Fagent)](https://pyt3r.github.io/stratvm/boxes/stratvm/agent.json) |
 
