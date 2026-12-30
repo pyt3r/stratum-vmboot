@@ -17,7 +17,6 @@ TYPES = {"object": dict, "array": list, "string": str, "integer": int, "boolean"
 
 
 def accepts(node, value):
-    """The subset of JSON Schema that the generator writes."""
     if "type" in node and type(value) is not TYPES[node["type"]]:
         return False
     if "enum" in node and value not in node["enum"]:
@@ -65,12 +64,14 @@ def declared():
 )
 def test_committed_schema_is_current(name, generate):
     text = (ROOT / name).read_text()
+
     assert text == json.dumps(generate(), indent=2) + "\n", "Run make schema."
 
 
 @pytest.mark.parametrize("workflow", ["ci.yml", "release.yml"])
 def test_pages_publish_the_schema(workflow):
     text = (ROOT / ".github" / "workflows" / workflow).read_text()
+
     assert "cp inventory.schema.json actions.schema.json site/" in text
 
 
@@ -108,7 +109,9 @@ def test_schema_shape():
 )
 def test_schema_accepts_valid_inventories(path):
     data = tomllib.loads(path.read_text())
+
     build_inventory(data)
+
     assert accepts(SCHEMA, data)
 
 

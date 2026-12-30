@@ -60,6 +60,7 @@ def test_catalog_lists_stamped_releases_newest_first():
             parent(),
         ],
     )
+
     assert found["name"] == "stratvm/agent"
     assert [item["version"] for item in found["versions"]] == [
         "0.10.20261223120000",
@@ -70,14 +71,24 @@ def test_catalog_lists_stamped_releases_newest_first():
     assert provider["checksum"] == "abc"
 
 
-def test_catalog_needs_a_digest_and_an_asset():
+def test_catalog_needs_a_digest():
     with pytest.raises(ValueError, match="digest"):
         box_catalog.catalog("base", [release("0.0.20261223080000", digest=None)])
+
+
+def test_catalog_skips_a_release_with_no_assets():
     empty = release("0.0.20261223080000")
     empty["assets"] = []
-    assert box_catalog.catalog("base", [empty])["versions"] == []
+
+    found = box_catalog.catalog("base", [empty])
+
+    assert found["versions"] == []
+
+
+def test_catalog_needs_exactly_one_role_asset():
     missing_role = release("0.0.20261223080000")
     missing_role["assets"] = [missing_role["assets"][0]]
+
     with pytest.raises(ValueError, match="exactly one stratvm/agent"):
         box_catalog.catalog("agent", [missing_role])
 
@@ -96,15 +107,15 @@ def test_catalog_skips_releases_from_before_the_rename():
             "browser_download_url": "https://example.test/legacy-agent.box",
         },
     ]
-    found = box_catalog.catalog(
-        "base",
-        [legacy, release("0.0.20261230033950")],
-    )
+
+    found = box_catalog.catalog("base", [legacy, release("0.0.20261230033950")])
+
     assert [item["version"] for item in found["versions"]] == ["0.0.20261230033950"]
 
 
 def test_parent_catalog_uses_the_saved_box():
     found = box_catalog.parent_catalog([parent()])
+
     assert found["name"] == "debian/trixie64"
     assert found["versions"][0]["version"] == "13.20260519.1"
     assert found["versions"][0]["providers"][0]["checksum"] == box_catalog.PARENT_SHA256
@@ -121,7 +132,9 @@ def test_catalog_main_writes_both_files(tmp_path, monkeypatch):
         [release("0.0.20261223100000"), parent()],
     ]
     monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(pages)))
+
     assert box_catalog.main([str(tmp_path)]) == 0
+
     for role in ("base", "agent"):
         data = json.loads((tmp_path / "boxes" / "stratvm" / f"{role}.json").read_text())
         assert len(data["versions"]) == 2
@@ -142,19 +155,32 @@ def test_boot_test_accepts_distinct_vms():
     assert boot_test.problems("agent", facts(1, *GOOD), facts(2, *GOOD)) == []
 
 
-def test_boot_test_requires_docker_and_a_recent_python():
+def test_boot_test_accepts_docker_and_a_recent_python():
     assert boot_test.problems("base", facts(1), facts(2)) == []
+
+
+def test_boot_test_requires_docker_and_a_recent_python():
     old = facts(1, python="3.11", docker="")
-    assert boot_test.problems("base", old, facts(2)) == [
+
+    problems = boot_test.problems("base", old, facts(2))
+
+    assert problems == [
         "The box has no running Docker.",
         "The box has Python 3.11. stratvm needs 3.12 or newer.",
     ]
+
+
+def test_boot_test_requires_python():
     missing = facts(1, python="")
-    assert boot_test.problems("base", missing, facts(2)) == ["The box has no Python."]
+
+    problems = boot_test.problems("base", missing, facts(2))
+
+    assert problems == ["The box has no Python."]
 
 
 def test_boot_test_reports_shared_identity_and_extra_images():
     same = boot_test.problems("agent", facts(1, *GOOD, "mongo"), facts(1, *GOOD))
+
     assert same == [
         "The VMs share the same machine ID.",
         "The VMs share the same SSH host key.",
@@ -165,6 +191,7 @@ def test_boot_test_reports_shared_identity_and_extra_images():
 
 def test_ci_inventory_builds_the_public_boxes_without_a_registry():
     inventory = load_inventory(ROOT / "ci" / "vm" / "inventory.toml")
+
     assert inventory.lab.box_name("agent") == "stratvm/agent"
     assert inventory.lab.registry_vm == ""
     assert inventory.vms == ()

@@ -38,7 +38,9 @@ def run_stage(root, *args):
 
 def test_stage_stamps_a_copy_and_leaves_the_checkout(tmp_path):
     root = workspace(tmp_path)
+
     result = run_stage(root, "demo-package", STAMP)
+
     assert result.returncode == 0
     assert result.stdout == f"0.1.{STAMP}\n"
     staged = (root / "build" / "stage" / "demo-package" / "pyproject.toml").read_text()
@@ -50,7 +52,9 @@ def test_stage_stamps_a_copy_and_leaves_the_checkout(tmp_path):
 
 def test_stage_skips_cache_and_build_dirs(tmp_path):
     root = workspace(tmp_path)
+
     result = run_stage(root, "demo-package", STAMP)
+
     assert result.returncode == 0
     staged = root / "build" / "stage" / "demo-package"
     assert not (staged / "mod.pyc").exists()
@@ -60,7 +64,9 @@ def test_stage_skips_cache_and_build_dirs(tmp_path):
 
 def test_stage_rejects_a_bad_stamp(tmp_path):
     root = workspace(tmp_path)
+
     result = run_stage(root, "demo-package", "20261223")
+
     assert result.returncode == 1
     assert "Invalid version stamp 20261223." in result.stderr
     assert not (root / "build" / "stage" / "demo-package").exists()
@@ -68,7 +74,9 @@ def test_stage_rejects_a_bad_stamp(tmp_path):
 
 def test_stage_rejects_a_missing_package(tmp_path):
     root = workspace(tmp_path)
+
     result = run_stage(root, "missing-package", STAMP)
+
     assert result.returncode == 1
     assert "Missing" in result.stderr
     assert "missing-package/pyproject.toml" in result.stderr
@@ -76,9 +84,30 @@ def test_stage_rejects_a_missing_package(tmp_path):
 
 def test_stage_requires_a_package_and_a_stamp(tmp_path):
     root = workspace(tmp_path)
+
     missing = run_stage(root)
+    one_arg = run_stage(root, "demo-package")
+
     assert missing.returncode != 0
     assert "usage:" in missing.stderr
-    one_arg = run_stage(root, "demo-package")
     assert one_arg.returncode != 0
     assert "usage:" in one_arg.stderr
+
+
+def test_stage_rejects_a_missing_project_version(tmp_path):
+    root = workspace(tmp_path)
+    (root / "demo-package" / "pyproject.toml").write_text('[project]\nname = "demo-package"\n')
+
+    result = run_stage(root, "demo-package", STAMP)
+
+    assert result.returncode == 1
+    assert "has no project version." in result.stderr
+
+
+def test_stage_rejects_an_invalid_version_base(tmp_path):
+    root = workspace(tmp_path, version="dev")
+
+    result = run_stage(root, "demo-package", STAMP)
+
+    assert result.returncode == 1
+    assert "Invalid version base dev." in result.stderr
