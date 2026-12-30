@@ -120,7 +120,7 @@ Tailscale hostnames are `{name_prefix}-{vm}`. Tags are `tag:{name_prefix}-{role}
 | `boxes.default` | `"debian/trixie64"` | Box for VMs that name none, and the parent for box builds |
 | `boxes.version` | `"13.20260519.1"` for `debian/trixie64`, otherwise none | Pinned version of the default box. Without one, the box floats to the latest catalog version |
 | `boxes.url` | none | Fallback catalog URL for the default box |
-| `boxes.catalog` | `"https://pyt3r.github.io/stratvm/boxes"` | Public catalog base URL. `""` turns it off |
+| `boxes.catalog` | `"https://pyt3r.com/stratvm/boxes"` | Public catalog base URL. `""` turns it off |
 | `boxes.namespace` | `"stratvm"` | Namespace of the boxes this lab builds and tracks |
 | `guest.slug` | `"stratvm"` | Name used in paths inside the guest |
 | `guest.work_dir` | `"/work/<slug>"` | Where guest files live inside the VM |
