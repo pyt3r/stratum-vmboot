@@ -2,7 +2,7 @@
 name = "stratvm"
 version = "0.0.0"
 description = "Boot and update a small lab of Vagrant VMs from one inventory file."
-readme = "README.rst"
+readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "pyt3r" }]
