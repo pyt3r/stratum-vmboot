@@ -38,8 +38,8 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - id: image
         run: |
-          version="$(python3 scripts/stage.py vmboot-package "$(date -u +%Y%m%d%H%M%S)")"
-          echo "name=ghcr.io/${GITHUB_REPOSITORY,,}/vmboot" >> "$GITHUB_OUTPUT"
+          version="$(python3 scripts/stage.py stratvm-package "$(date -u +%Y%m%d%H%M%S)")"
+          echo "name=ghcr.io/${GITHUB_REPOSITORY,,}/stratvm" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
@@ -48,14 +48,14 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
-          context: build/stage/vmboot-package
+          context: build/stage/stratvm-package
           load: true
           tags: |
             ${{ steps.image.outputs.name }}:${{ steps.image.outputs.version }}
             ${{ steps.image.outputs.name }}:latest
           labels: |
             org.opencontainers.image.version=${{ steps.image.outputs.version }}
-            org.opencontainers.image.title=vmboot
+            org.opencontainers.image.title=stratvm
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.licenses=MIT
             org.opencontainers.image.revision=${{ github.sha }}
@@ -87,4 +87,4 @@ jobs:
       - name: Copy the image to Docker Hub
         env:
           SOURCE: ${{ needs.ghcr.outputs.image }}
-        run: docker buildx imagetools create -t docker.io/pyt3r/vmboot:main "$SOURCE"
+        run: docker buildx imagetools create -t docker.io/pyt3r/stratvm:main "$SOURCE"

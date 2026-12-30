@@ -3,7 +3,7 @@
 
 Usage: gh api --paginate --slurp repos/OWNER/REPO/releases | python3 scripts/box_catalog.py OUT
 
-Writes OUT/boxes/stratum/base.json, OUT/boxes/stratum/agent.json, and
+Writes OUT/boxes/stratvm/base.json, OUT/boxes/stratvm/agent.json, and
 OUT/boxes/debian/trixie64.json.
 """
 
@@ -12,10 +12,10 @@ import re
 import sys
 from pathlib import Path
 
-NAMESPACE = "stratum"
+NAMESPACE = "stratvm"
 ROLES = {
-    "base": "Debian 13 with Docker and vmboot.",
-    "agent": "stratum/base with the vmboot guest images already pulled.",
+    "base": "Debian 13 with Docker and stratvm.",
+    "agent": "stratvm/base with the stratvm guest images already pulled.",
 }
 TAG = re.compile(r"^v(\d+)\.(\d+)\.(\d{14})$")
 STAMPED = re.compile(rf"^{NAMESPACE}-(base|agent)-(\d+\.\d+\.\d{{14}})\.box$")

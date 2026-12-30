@@ -1,7 +1,7 @@
 [project]
-name = "stratum-vmboot"
+name = "stratvm-workspace"
 version = "0.1.0"
-description = "Stratum vmboot workspace. Shared baseline for every package."
+description = "StratVM workspace. Shared baseline for every package."
 requires-python = ">=3.12"
 # Shared third-party baseline installed into the root .venv.
 # Package-specific libraries belong in that member's pyproject.toml.
@@ -24,10 +24,10 @@ ide = [
 ]
 
 [tool.uv.workspace]
-members = ["vmboot-package"]
+members = ["stratvm-package"]
 
 [tool.pytest.ini_options]
-testpaths = ["tests", "vmboot-package/tests"]
+testpaths = ["tests", "stratvm-package/tests"]
 
 [tool.ruff]
 line-length = 100

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build stratum/base and stratum/agent with the same path the lab uses offline.
+# Build stratvm/base and stratvm/agent with the same path the lab uses offline.
 # Usage: scripts/build_boxes.sh VERSION IMAGE PARENT_BOX OUT_DIR
 set -euo pipefail
 
@@ -8,7 +8,7 @@ IMAGE="${2:?image}"
 PARENT_BOX="${3:?parent box}"
 OUT="${4:-boxes}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-VMBOOT="${VMBOOT:-$ROOT/.venv/bin/vmboot}"
+STRATVM="${STRATVM:-$ROOT/.venv/bin/stratvm}"
 case "$PARENT_BOX" in
   /*) ;;
   *) PARENT_BOX="$ROOT/$PARENT_BOX" ;;
@@ -25,10 +25,10 @@ if [[ -n "${GHCR_TOKEN:-}" ]]; then
 fi
 
 cd "$ROOT/ci"
-"$VMBOOT" host box build base --version "$VERSION" \
+"$STRATVM" host box build base --version "$VERSION" \
   --parent "$PARENT_BOX" --image "$IMAGE" \
-  --output "$OUT/stratum-base-$VERSION.box"
-"$VMBOOT" host box build agent --version "$VERSION" \
-  --parent "$OUT/stratum-base-$VERSION.box" --image "$IMAGE" \
-  --output "$OUT/stratum-agent-$VERSION.box"
+  --output "$OUT/stratvm-base-$VERSION.box"
+"$STRATVM" host box build agent --version "$VERSION" \
+  --parent "$OUT/stratvm-base-$VERSION.box" --image "$IMAGE" \
+  --output "$OUT/stratvm-agent-$VERSION.box"
 rm -rf "$ROOT/ci/secrets"
