@@ -1,7 +1,7 @@
 vmboot
 ======
 
-Stratum is a way to run notes, photos, home automation, or a small private lab on machines you control, without rebuilding the setup from memory. vmboot is the lifecycle CLI. It turns one inventory file into Debian VMs with Docker, joins them to a Tailscale tailnet, and keeps their containers current.
+Stratum lets you run your own private cloud. Host the apps you choose, such as notes, photos, and private LLMs, on spare computers at home, a Linux server you rent, or a mix of both. vmboot is the lifecycle CLI. It turns one inventory file into Debian VMs with Docker, joins them to a Tailscale tailnet, and keeps their containers current.
 
 A private server usually starts as a one-off VM, OS packages, remote access, Docker, and a rebuild from memory. Describe the environment once, then provision, connect, and deploy through a repeatable workflow.
 
@@ -12,15 +12,43 @@ Architecture
 
 ::
 
-    You            CLI commands and inventory
-    vmboot         Parse inventory, manage lifecycle, configure guests
-    Host           Vagrant + QEMU on macOS; Vagrant + libvirt on Linux
-    Debian guests  Docker, Tailscale, guest config
-    Apps           Compose, Caddy, optional Komodo
+    You: CLI, inventory, browser
+     |
+     +-- host lifecycle
+     |     vmboot
+     |       |
+     |       v
+     |     Host: Vagrant
+     |       |
+     |       +-- macOS: QEMU ------+
+     |       |                     |
+     |       +-- Linux: libvirt ---+
+     |                             |
+     |                             v
+     |                       Debian guest
+     |                       Docker, Tailscale, guest config
+     |                             |
+     |                             v
+     |                       Apps: Compose, Caddy, optional Komodo
+     |
+     +-- tailnet access
+           Tailscale tailnet --> Debian guest
 
-Host commands such as ``vmboot create`` and ``vmboot start`` run on the machine that owns the VM and wrap Vagrant. Guest commands such as ``vmboot guest update`` run inside the VM and manage Docker Compose. ``vmboot host create dev`` is the same command as ``vmboot create dev``. An admin VM with `Komodo <https://komo.do>`_ and a private registry VM are optional.
+Host commands such as ``vmboot create`` and ``vmboot start`` run on the machine that owns the VM and wrap Vagrant. Guest commands such as ``vmboot guest update`` run inside the VM and manage Docker Compose. You open the app over the Tailscale tailnet. ``vmboot host create dev`` is the same command as ``vmboot create dev``. An admin VM with `Komodo <https://komo.do>`_ and a private registry VM are optional.
 
-The guests are amd64. They run at full speed on an Intel or AMD host, and slowly under emulation elsewhere.
+Guests are amd64 Debian. They run at full speed on Intel or AMD. On Apple Silicon, QEMU emulates that amd64 guest, so boot and app start are slower. The same box still boots. arm64 boxes are not supported.
+
+
+Design philosophy
+-----------------
+
+The job is a small local lab: Debian VMs, Docker, Tailscale, and Compose. Inventory is a local file. There is no remote state backend.
+
+One CLI covers host lifecycle and guest config, so a first lab can start from ``vmboot setup``, ``vmboot init``, and ``vmboot create``. Vagrant is the current VM backend. Host commands such as ``vmboot create`` wrap Vagrant on the machine that owns the VM. Guest commands such as ``vmboot guest update`` run Compose inside the VM.
+
+Secrets stay in gitignored ``secrets/``. Each guest gets its own Tailscale OAuth client, limited to that guest's tag.
+
+Terraform, Ansible, and Nix remain the right tools for cloud fleets, config drift, and package graphs. Stratum is the smaller loop: describe the lab, create it, open the app, tear it down.
 
 
 .. badges
@@ -103,7 +131,11 @@ Compatibility
 +------------------+----------------------------------------------------------------------------------+
 | Debian or Ubuntu | Vagrant, QEMU, libvirt, the ``libvirt`` group, and ``vagrant-libvirt`` 0.12.2    |
 +------------------+----------------------------------------------------------------------------------+
-| Guests           | amd64 Debian boxes. Full speed on Intel or AMD; slower under emulation elsewhere |
+| Guests           | Guests are amd64 Debian. They run at full speed                                  |
+|                  | on Intel or AMD. On Apple Silicon, QEMU emulates                                 |
+|                  | that amd64 guest, so boot and app start are                                      |
+|                  | slower. The same box still boots. arm64 boxes                                    |
+|                  | are not supported.                                                               |
 +------------------+----------------------------------------------------------------------------------+
 
 Pull-request CI runs the Python unit tests and a guest-image ``--help`` check. Box boot tests run in the release workflow, and only when the runner has ``/dev/kvm``.
