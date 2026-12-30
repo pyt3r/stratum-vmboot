@@ -22,9 +22,11 @@ Quick start
 
 You also need a Tailscale account. ``vmboot setup`` installs Vagrant and the hypervisor tools. ``vmboot doctor`` checks that they are ready.
 
+On macOS, install the CLI with ``brew install pyt3r/tap/vmboot``. ``pipx install vmboot`` and ``uv tool install vmboot`` are the Python install paths.
+
 .. code-block:: bash
 
-    pipx install vmboot
+    brew install pyt3r/tap/vmboot
     vmboot setup
     vmboot doctor
     mkdir my-lab && cd my-lab

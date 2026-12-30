@@ -4,7 +4,9 @@ set -euo pipefail
 
 os="$(uname -s)"
 if [[ "$os" == "Darwin" ]]; then
-  echo "On macOS, install the CLI with pipx or uv:"
+  echo "On macOS, install the CLI with Homebrew:"
+  echo "  brew install pyt3r/tap/vmboot"
+  echo "pipx and uv are the Python install paths:"
   echo "  pipx install vmboot"
   echo "  uv tool install vmboot"
   echo "Then run:"
