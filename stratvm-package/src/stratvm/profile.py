@@ -8,14 +8,13 @@ from pathlib import Path
 from stratvm.assets import assemble_guest, bootstrap_sh, common_rb
 from stratvm.errors import StratvmError
 from stratvm.inventory import (
-    DEFAULT_PREFIX,
     find_root,
     load_inventory,
     machine_dir,
     parse_inventory,
 )
 from stratvm.render import write_generated
-from stratvm.schema import AUTO_PLATFORM, DEFAULT_HOST, TAILNET_PLACEHOLDER
+from stratvm.schema import AUTO_PLATFORM, DEFAULT_HOST, DEFAULT_NAME, TAILNET_PLACEHOLDER
 
 VAGRANTFILE = """require {common}
 
@@ -246,8 +245,8 @@ def init_lab(
             host_platform = "linux"
         hosts = f'\n[hosts.{host or DEFAULT_HOST}]\nplatform = "{host_platform}"\n'
     text = STARTER.format(
-        prefix=DEFAULT_PREFIX,
-        title=DEFAULT_PREFIX,
+        prefix=DEFAULT_NAME,
+        title=DEFAULT_NAME,
         vm=vm,
         tailnet=tailnet or TAILNET_PLACEHOLDER,
         core=f'core_vm = "{vm}"\n' if core else "",

@@ -1,10 +1,13 @@
 """Komodo actions and procedures. Each action runs one command on one server."""
 
 import json
+from dataclasses import dataclass
 
-from stratvm.errors import StratvmError
+from stratvm import schema
+from stratvm.schema import setting
 
 RESERVED_SCRIPTS = frozenset({"run", "wait", "running"})
+ACTIONS_SCHEMA_URL = "https://pyt3r.com/stratvm/actions.schema.json"
 
 # Each verb, and whether a procedure waits until the guest reports Ok.
 VM_VERBS = (
@@ -90,60 +93,76 @@ def actions_text(inventory):
     return json.dumps(render_actions(inventory), indent=2, ensure_ascii=False) + "\n"
 
 
+@dataclass(frozen=True)
+class LabAction:
+    name: str = setting(doc="Unique action name. Names starting with `stratvm-` are reserved")
+    script: str = setting(doc="`run`, `wait`, `running`, or a name from `scripts`")
+    arguments: dict = setting({}, doc="Values the script reads from `ARGS`")
+
+
+@dataclass(frozen=True)
+class LabProcedure:
+    name: str = setting(doc="Unique procedure name. Names starting with `stratvm-` are reserved")
+    stages: tuple[dict, ...] = setting((), doc="Komodo procedure stages, passed on unchanged")
+
+
+@dataclass(frozen=True)
+class LabActions:
+    schema_ref: str = setting("", key="$schema", doc="URL of this JSON Schema, for editors")
+    scripts: dict[str, str] = setting({}, doc="TypeScript bodies by script name")
+    actions: tuple[LabAction, ...] = setting((), doc="Komodo actions to add")
+    procedures: tuple[LabProcedure, ...] = setting((), doc="Komodo procedures to add")
+
+
+def actions_schema():
+    """The JSON Schema of a lab's vm/komodo/actions.json."""
+    return schema.document_schema(
+        LabActions,
+        ACTIONS_SCHEMA_URL,
+        "stratvm Komodo actions",
+        "vm/komodo/actions.json. stratvm also checks for reserved and repeated names.",
+    )
+
+
 def merge_lab_actions(base, extra, path="vm/komodo/actions.json"):
-    if not isinstance(extra, dict):
-        raise StratvmError(
-            f"{path} must contain a scripts map, an actions list, and a procedures list."
-        )
-    scripts = extra.get("scripts") or {}
-    rows = extra.get("actions") or []
-    procedures = extra.get("procedures") or []
-    if (
-        not isinstance(scripts, dict)
-        or not isinstance(rows, list)
-        or not isinstance(procedures, list)
-    ):
-        raise StratvmError(
-            f"{path} must contain a scripts map, an actions list, and a procedures list."
-        )
+    lab, errors = schema.check_json(LabActions, extra)
+    if len(errors) == 1:
+        errors = [f"{path}: {errors[0]}"]
+    schema.report(errors, path)
     merged_scripts = dict(base.get("scripts") or {})
-    for name, body in scripts.items():
+    for name, body in lab.scripts.items():
         if name in RESERVED_SCRIPTS:
-            raise StratvmError(f"{path} cannot replace the generated {name} script.")
-        if not isinstance(name, str) or not name or not isinstance(body, str) or not body:
-            raise StratvmError(f"{path} scripts must be non-empty names and bodies.")
-        merged_scripts[name] = body
+            errors.append(f"{path} cannot replace the generated {name} script.")
+        elif not name or not body:
+            errors.append(f"{path} scripts must be non-empty names and bodies.")
+        else:
+            merged_scripts[name] = body
     action_names = {row.get("name") for row in base.get("actions") or [] if row.get("name")}
+    for action in lab.actions:
+        named = _lab_name(action.name, action_names, path, "action", errors)
+        if named and action.script not in merged_scripts:
+            errors.append(f"{path} action {action.name} names an unknown script.")
     procedure_names = {row.get("name") for row in base.get("procedures") or [] if row.get("name")}
-    merged_actions = list(base.get("actions") or [])
-    for row in rows:
-        name = _lab_name(row, path, "action")
-        if name in action_names:
-            raise StratvmError(f"{path} repeats the action name {name}.")
-        script = row.get("script")
-        if script not in merged_scripts:
-            raise StratvmError(f"{path} action {name} names an unknown script.")
-        action_names.add(name)
-        merged_actions.append(row)
-    merged_procedures = list(base.get("procedures") or [])
-    for row in procedures:
-        name = _lab_name(row, path, "procedure")
-        if name in procedure_names:
-            raise StratvmError(f"{path} repeats the procedure name {name}.")
-        procedure_names.add(name)
-        merged_procedures.append(row)
-    return {"scripts": merged_scripts, "actions": merged_actions, "procedures": merged_procedures}
+    for procedure in lab.procedures:
+        _lab_name(procedure.name, procedure_names, path, "procedure", errors)
+    schema.report(errors, path)
+    # Rows pass through as written, so the generated file keeps their key order.
+    return {
+        "scripts": merged_scripts,
+        "actions": [*(base.get("actions") or []), *extra.get("actions", [])],
+        "procedures": [*(base.get("procedures") or []), *extra.get("procedures", [])],
+    }
 
 
-def _lab_name(row, path, kind):
-    if not isinstance(row, dict):
-        raise StratvmError(f"{path} {kind} entries must be objects.")
-    name = row.get("name") or ""
-    if not isinstance(name, str) or not name:
-        raise StratvmError(f"{path} has a {kind} with no name.")
+def _lab_name(name, seen, path, kind, errors):
     if name.startswith("stratvm-"):
-        raise StratvmError(f"{path} cannot use the reserved name {name}.")
-    return name
+        errors.append(f"{path} cannot use the reserved name {name}.")
+        return False
+    if name in seen:
+        errors.append(f"{path} repeats the {kind} name {name}.")
+        return False
+    seen.add(name)
+    return True
 
 
 def render_scripts():

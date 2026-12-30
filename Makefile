@@ -1,4 +1,4 @@
-.PHONY: help sync lock test lint fmt build clean
+.PHONY: help sync lock test lint fmt build schema clean
 
 PKG ?=
 
@@ -10,6 +10,7 @@ help:
 	@echo "  lint     Ruff check"
 	@echo "  fmt      Ruff format"
 	@echo "  build    Build sdists and wheels (PKG=<member> to limit)"
+	@echo "  schema   Regenerate the JSON Schemas at the repo root"
 	@echo "  clean    Remove build artifacts and test caches"
 
 sync:
@@ -38,6 +39,9 @@ ifeq ($(PKG),)
 else
 	uv build --package $(PKG)
 endif
+
+schema:
+	uv run python scripts/write_schemas.py
 
 clean:
 	rm -rf .pytest_cache .ruff_cache

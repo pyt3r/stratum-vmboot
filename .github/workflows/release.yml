@@ -214,6 +214,8 @@ jobs:
           mkdir -p site/coverage
           cp coverage-artifact/coverage.json site/coverage.json
           cp -a coverage-artifact/htmlcov/. site/coverage/
+      - name: Publish the JSON Schemas
+        run: cp inventory.schema.json actions.schema.json site/
       - name: Write the Vagrant catalogs
         env:
           GH_TOKEN: ${{ github.token }}

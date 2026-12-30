@@ -62,6 +62,16 @@ stratvm open dev
 
 The guest CLI reaches Komodo, the registry, and SSH relay targets by entering the Tailscale container's network namespace with `nsenter`. In a lab with `core_vm`, `stratvm-guest.socket` listens on `/run/stratvm/guest.sock`. The `stratvm` command inside the Komodo Periphery container forwards `stratvm guest ...` commands over that socket and refuses anything else.
 
+## Standard library only
+
+The stratvm package may depend only on the Python standard library at runtime. Development tools such as pytest and ruff are exempt, because they are never installed with stratvm. This rule exists for these reasons:
+
+- **Easier installation.** There are no packages to resolve, download, or compile, so `pipx`, `uv`, and Homebrew installs stay small and fast.
+- **Simpler delivery to guests.** `create` and `update` copy stratvm into each VM, where it runs directly on the system Python. Guests need no virtual environment, no package download, and no native builds.
+- **Fewer security vulnerabilities.** stratvm handles secrets and runs as root in guests. Without third-party packages there is less code to trust, less exposure to compromised or abandoned dependencies, and fewer advisories to track and patch.
+- **No version conflicts.** stratvm cannot clash with packages that other tools on the host or in the guest need.
+- **Long-term stability.** The standard library changes slowly and keeps backward compatibility, so stratvm needs fewer maintenance releases.
+
 ## How a lab is laid out
 
 stratvm looks for `vm/inventory.toml` in the current directory or a parent. Hostnames, secret files, and generated Vagrant files live in that same tree.
@@ -100,6 +110,14 @@ Only `schema_version`, `tailscale.tailnet`, and each VM's `name` are required. E
 Tailscale hostnames are `{name_prefix}-{vm}`. Tags are `tag:{name_prefix}-{role}`, one tag per role. VM names, roles, host names, and `name_prefix` use lowercase letters, digits, and hyphens.
 
 `stratvm validate` checks the file without writing anything or using the network. It exits 1 on errors and 0 when there are only warnings. stratvm rejects unknown keys and reports every problem at once.
+
+For completion and inline checks in an editor, put this line at the top of `vm/inventory.toml`. [Taplo](https://taplo.tamasfe.dev) and the Even Better TOML extension for VS Code read the JSON Schema it names:
+
+```toml
+#:schema https://pyt3r.com/stratvm/inventory.schema.json
+```
+
+The schema covers keys, types, and allowed values. Rules that span several keys, such as a VM naming an existing host, are checked only by `stratvm validate`.
 
 ### Inventory reference
 
@@ -166,6 +184,8 @@ Set `urls` on a VM to replace that list. An entry such as `"/notes/"` is expande
 When `core_vm` is set and no other VM can take stacks, that core VM is listed in `KOMODO_STACK_SERVERS`. Guest update then deploys the listed stacks onto the core VM after Periphery is recreated and Komodo reports that server as Ok. A lab with other app VMs still deploys stacks only onto those guests. Without `secrets/ghcr-token`, the stack config leaves the GHCR registry account empty.
 
 A lab can add Komodo actions in `vm/komodo/actions.json`. `stratvm render` merges that file into `vm/guest/komodo/actions.json`. Lab actions can reuse the generated `run`, `wait`, and `running` scripts. Names that start with `stratvm-`, and names that repeat a generated action or procedure, are rejected. With no lab file, the generated actions stay as they are.
+
+The file takes three optional keys. `scripts` maps names to TypeScript bodies. Each entry in `actions` has a `name`, a `script`, and optional `arguments`. Each entry in `procedures` has a `name` and optional `stages`, which go to Komodo unchanged. stratvm rejects unknown keys and reports every problem it finds. For completion in an editor, add `"$schema": "https://pyt3r.com/stratvm/actions.schema.json"` at the top of the file.
 
 `[[python]]` and `[[images]]` name the packages and images that `host publish`, `release`, and `refresh` build. Set `refresh = true` on the images that `host refresh` rebuilds.
 

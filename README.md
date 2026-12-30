@@ -52,6 +52,16 @@ Terraform, Ansible, and Nix remain the right tools for cloud fleets, config drif
 | package | [![Version](https://img.shields.io/pypi/v/stratvm?cacheSeconds=3600)](https://pypi.org/project/stratvm/) [![Python](https://img.shields.io/pypi/pyversions/stratvm?cacheSeconds=3600)](https://pypi.org/project/stratvm/) [![Homebrew](https://img.shields.io/badge/dynamic/regex?url=https%3A%2F%2Fraw.githubusercontent.com%2Fpyt3r%2Fhomebrew-tap%2Fmaster%2FFormula%2Fstratvm.rb&search=stratvm-(%3F%3Cversion%3E%5B0-9.%5D%2B).tar.gz&replace=%24%3Cversion%3E&label=homebrew)](https://github.com/pyt3r/homebrew-tap) |
 | boxes | [![stratvm/base](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fpyt3r.com%2Fstratvm%2Fboxes%2Fstratvm%2Fbase.json&query=%24.versions%5B0%5D.version&label=stratvm%2Fbase)](https://pyt3r.com/stratvm/boxes/stratvm/base.json) [![stratvm/agent](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fpyt3r.com%2Fstratvm%2Fboxes%2Fstratvm%2Fagent.json&query=%24.versions%5B0%5D.version&label=stratvm%2Fagent)](https://pyt3r.com/stratvm/boxes/stratvm/agent.json) |
 
+### Standard library only
+
+The stratvm package may depend only on the Python standard library at runtime. Development tools such as pytest and ruff are exempt, because they are never installed with stratvm. This rule exists for these reasons:
+
+- **Easier installation.** There are no packages to resolve, download, or compile, so `pipx`, `uv`, and Homebrew installs stay small and fast.
+- **Simpler delivery to guests.** `create` and `update` copy stratvm into each VM, where it runs directly on the system Python. Guests need no virtual environment, no package download, and no native builds.
+- **Fewer security vulnerabilities.** stratvm handles secrets and runs as root in guests. Without third-party packages there is less code to trust, less exposure to compromised or abandoned dependencies, and fewer advisories to track and patch.
+- **No version conflicts.** stratvm cannot clash with packages that other tools on the host or in the guest need.
+- **Long-term stability.** The standard library changes slowly and keeps backward compatibility, so stratvm needs fewer maintenance releases.
+
 ## Requirements
 
 - Python 3.12 or newer on the host and in each guest. Debian 13 ships it
@@ -123,6 +133,14 @@ Only `schema_version`, `tailscale.tailnet`, and each VM's `name` are required. E
 Tailscale hostnames are `{name_prefix}-{vm}`. Tags are `tag:{name_prefix}-{role}`, one tag per role. VM names, roles, host names, and `name_prefix` use lowercase letters, digits, and hyphens.
 
 `stratvm validate` checks the file without writing anything or using the network. It exits 1 on errors and 0 when there are only warnings. stratvm rejects unknown keys and reports every problem at once.
+
+For completion and inline checks in an editor, put this line at the top of `vm/inventory.toml`. [Taplo](https://taplo.tamasfe.dev) and the Even Better TOML extension for VS Code read the JSON Schema it names:
+
+```toml
+#:schema https://pyt3r.com/stratvm/inventory.schema.json
+```
+
+The schema covers keys, types, and allowed values. Rules that span several keys, such as a VM naming an existing host, are checked only by `stratvm validate`. The schema is generated from the field declarations in `stratvm-package/src/stratvm/inventory.py`. After changing them, run `make schema`.
 
 ### Inventory reference
 

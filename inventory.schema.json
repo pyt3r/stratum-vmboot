@@ -1,0 +1,341 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://pyt3r.com/stratvm/inventory.schema.json",
+  "title": "stratvm inventory",
+  "description": "vm/inventory.toml. `stratvm validate` also checks rules across keys.",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "type": "integer",
+      "enum": [
+        0
+      ],
+      "description": "Must be `0`"
+    },
+    "lab": {
+      "type": "object",
+      "properties": {
+        "core_vm": {
+          "type": "string",
+          "description": "VM that runs Komodo and Dozzle"
+        },
+        "registry_vm": {
+          "type": "string",
+          "description": "VM that runs the private registry"
+        },
+        "title": {
+          "type": "string",
+          "description": "Name shown by `stratvm status` and Komodo",
+          "default": "stratvm"
+        }
+      },
+      "additionalProperties": false
+    },
+    "guest": {
+      "type": "object",
+      "properties": {
+        "slug": {
+          "type": "string",
+          "description": "Name used in paths inside the guest",
+          "pattern": "^(?:[a-z0-9][a-z0-9_-]*)?$",
+          "default": "stratvm"
+        },
+        "work_dir": {
+          "type": "string",
+          "description": "Where guest files live inside the VM",
+          "pattern": "^(?:/[A-Za-z0-9_./-]*)?$"
+        },
+        "compose_project": {
+          "type": "string",
+          "description": "Compose project. Its network is `<compose_project>_default`",
+          "pattern": "^(?:[a-z0-9][a-z0-9_-]*)?$"
+        }
+      },
+      "additionalProperties": false
+    },
+    "tailscale": {
+      "type": "object",
+      "properties": {
+        "tailnet": {
+          "type": "string",
+          "description": "Tailnet name without `.ts.net`",
+          "pattern": "^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$"
+        },
+        "name_prefix": {
+          "type": "string",
+          "description": "Prefix for hostnames and tags",
+          "pattern": "^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)?$",
+          "default": "stratvm"
+        },
+        "provision_tag": {
+          "type": "string",
+          "description": "Tag that owns the guest tags created by `stratvm tailscale-client`",
+          "pattern": "^(?:tag:[A-Za-z0-9][A-Za-z0-9-]*)?$",
+          "default": "tag:cli-provisioned"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "tailnet"
+      ]
+    },
+    "registry": {
+      "type": "object",
+      "properties": {
+        "source": {
+          "type": "string",
+          "description": "Where `[[images]]` come from: `public` or `registry`",
+          "enum": [
+            "public",
+            "registry",
+            ""
+          ],
+          "default": "public"
+        },
+        "ghcr_domain": {
+          "type": "string",
+          "description": "Registry for the authenticated login",
+          "pattern": "^(?:[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::[0-9]+)?)?$",
+          "default": "ghcr.io"
+        },
+        "ghcr_user": {
+          "type": "string",
+          "description": "Username for that login. Required when a token exists"
+        },
+        "ghcr_token": {
+          "type": "string",
+          "description": "Path to the token file",
+          "default": "secrets/ghcr-token"
+        },
+        "namespace": {
+          "type": "string",
+          "description": "Path for images on the private registry",
+          "pattern": "^(?:[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*(?:/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)*)?$",
+          "default": "stratvm"
+        }
+      },
+      "additionalProperties": false
+    },
+    "boxes": {
+      "type": "object",
+      "properties": {
+        "default": {
+          "type": "string",
+          "description": "Box for VMs that name none, and the parent for box builds",
+          "pattern": "^(?:[A-Za-z0-9_][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_][A-Za-z0-9_.-]*)+)?$",
+          "default": "debian/trixie64"
+        },
+        "version": {
+          "type": "string",
+          "description": "Pinned version of the default box. Without one, the box floats to the latest catalog version",
+          "pattern": "^(?:[A-Za-z0-9][A-Za-z0-9_.+-]*)?$"
+        },
+        "namespace": {
+          "type": "string",
+          "description": "Namespace of the boxes this lab builds and tracks",
+          "pattern": "^(?:[A-Za-z0-9_][A-Za-z0-9_.-]*)?$",
+          "default": "stratvm"
+        },
+        "url": {
+          "type": "string",
+          "description": "Fallback catalog URL for the default box",
+          "pattern": "^(?:https?://[^\\s/]+\\S*)?$"
+        },
+        "catalog": {
+          "type": "string",
+          "description": "Public catalog base URL. `\"\"` turns it off",
+          "pattern": "^(?:https?://[^\\s/]+\\S*)?$",
+          "default": "https://pyt3r.com/stratvm/boxes"
+        }
+      },
+      "additionalProperties": false
+    },
+    "hosts": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "platform": {
+            "type": "string",
+            "description": "`darwin` or `linux`. Required when there are several hosts",
+            "enum": [
+              "darwin",
+              "linux",
+              "auto",
+              ""
+            ],
+            "default": "auto"
+          },
+          "ssh": {
+            "type": "string",
+            "description": "SSH destination for commands sent to that host"
+          },
+          "repo": {
+            "type": "string",
+            "description": "Path of the lab checkout on that host"
+          },
+          "relay": {
+            "type": "string",
+            "description": "SSH destination the core VM uses to reach that host"
+          },
+          "hostname": {
+            "type": "string",
+            "description": "Machine hostname. Required when two hosts share a platform"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "vms": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Unique VM name",
+            "pattern": "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$"
+          },
+          "role": {
+            "type": "string",
+            "description": "Label used in the Tailscale tag",
+            "pattern": "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$"
+          },
+          "host": {
+            "type": "string",
+            "description": "Host that runs the VM. Required when there are several hosts"
+          },
+          "order": {
+            "type": "integer",
+            "description": "Start order. Lower numbers start first"
+          },
+          "sync": {
+            "type": "string",
+            "description": "`copy` rsyncs files. `mount` shares them with the guest",
+            "enum": [
+              "copy",
+              "mount",
+              ""
+            ],
+            "default": "copy"
+          },
+          "urls": {
+            "type": "array",
+            "description": "Browser URLs. An entry such as `\"/notes/\"` is expanded to this VM's address, and `[]` turns URLs off",
+            "items": {
+              "type": "string",
+              "pattern": "^(?:/[\\s\\S]*|https?://[^\\s/]+\\S*)$"
+            }
+          },
+          "box": {
+            "type": "string",
+            "description": "Box for this VM",
+            "pattern": "^(?:[A-Za-z0-9_][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_][A-Za-z0-9_.-]*)+)?$"
+          },
+          "box_version": {
+            "type": "string",
+            "description": "Pinned version. Without one, the default box uses `boxes.version` and any other box floats",
+            "pattern": "^(?:[A-Za-z0-9][A-Za-z0-9_.+-]*)?$"
+          },
+          "cpus": {
+            "type": "integer",
+            "description": "Virtual CPUs",
+            "minimum": 1,
+            "default": 2
+          },
+          "memory": {
+            "type": "integer",
+            "description": "Memory in MiB",
+            "minimum": 1,
+            "default": 2048
+          },
+          "secrets_dir": {
+            "type": "string",
+            "description": "Directory of this VM's secrets"
+          },
+          "release": {
+            "type": "boolean",
+            "description": "Allows `host release` and `host refresh`. Needs a registry VM on the same host",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "name"
+        ]
+      }
+    },
+    "python": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Name of a Python package to publish",
+            "minLength": 1
+          },
+          "path": {
+            "type": "string",
+            "description": "Directory of that package"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "name"
+        ]
+      }
+    },
+    "images": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Image name. Guests read its reference from `STRATVM_IMAGE_<NAME>`",
+            "pattern": "^[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*(?:/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)*$"
+          },
+          "context": {
+            "type": "string",
+            "description": "Docker build context",
+            "minLength": 1
+          },
+          "package": {
+            "type": "string",
+            "description": "The `[[python]]` entry this image installs",
+            "minLength": 1
+          },
+          "dockerfile": {
+            "type": "string",
+            "description": "Dockerfile inside the context"
+          },
+          "ghcr": {
+            "type": "string",
+            "description": "Public image repository. Required when `registry.source` is `public`",
+            "pattern": "^(?:(?:[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::[0-9]+)?/)?[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*(?:/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)*(?::[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(?:@[A-Za-z0-9_+.-]+:[A-Fa-f0-9]{32,})?)?$"
+          },
+          "refresh": {
+            "type": "boolean",
+            "description": "Include this image in `host refresh`",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "context",
+          "package"
+        ]
+      }
+    }
+  },
+  "required": [
+    "schema_version",
+    "tailscale"
+  ],
+  "additionalProperties": false
+}

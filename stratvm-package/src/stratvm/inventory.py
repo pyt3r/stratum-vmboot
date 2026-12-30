@@ -3,21 +3,11 @@
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 from stratvm import schema
 from stratvm.errors import StratvmError
-
-DEFAULT_PREFIX = "stratvm"
-DEFAULT_TITLE = "stratvm"
-DEFAULT_BOX_NAMESPACE = "stratvm"
-DEFAULT_IMAGE_NAMESPACE = "stratvm"
-DEFAULT_GUEST_SLUG = "stratvm"
-DEFAULT_WORK_DIR = "/work/stratvm"
-DEFAULT_COMPOSE_PROJECT = "stratvm"
-DEFAULT_PROVISION_TAG = "tag:cli-provisioned"
-DEFAULT_GHCR_TOKEN = "secrets/ghcr-token"
-DEFAULT_CPUS = 2
-DEFAULT_MEMORY = 2048
+from stratvm.schema import DEFAULT_NAME, setting
 
 
 def resolve_path(root, value):
@@ -30,9 +20,21 @@ def resolve_path(root, value):
 
 @dataclass(frozen=True)
 class GuestLayout:
-    slug: str = DEFAULT_GUEST_SLUG
-    work_dir: str = DEFAULT_WORK_DIR
-    compose_project: str = DEFAULT_COMPOSE_PROJECT
+    slug: str = setting(
+        DEFAULT_NAME, pattern=schema.SLUG, doc="Name used in paths inside the guest"
+    )
+    work_dir: str = setting(
+        f"/work/{DEFAULT_NAME}",
+        pattern=schema.WORK_DIR,
+        required=False,
+        doc="Where guest files live inside the VM",
+    )
+    compose_project: str = setting(
+        DEFAULT_NAME,
+        pattern=schema.COMPOSE_PROJECT,
+        required=False,
+        doc="Compose project. Its network is `<compose_project>_default`",
+    )
 
     @property
     def generated(self):
@@ -75,23 +77,80 @@ class GuestLayout:
 
 @dataclass(frozen=True)
 class LabInfo:
-    tailnet: str
-    image_source: str
-    box: str
-    box_version: str
-    ghcr_domain: str
-    ghcr_user: str
-    core_vm: str
-    registry_vm: str
-    name_prefix: str = DEFAULT_PREFIX
-    ghcr_token: str = DEFAULT_GHCR_TOKEN
-    title: str = DEFAULT_TITLE
-    box_namespace: str = DEFAULT_BOX_NAMESPACE
-    image_namespace: str = DEFAULT_IMAGE_NAMESPACE
+    tailnet: str = setting(
+        key="tailscale.tailnet", pattern=schema.TAILNET, doc="Tailnet name without `.ts.net`"
+    )
+    image_source: Literal["public", "registry"] = setting(
+        key="registry.source",
+        fallback="public",
+        doc="Where `[[images]]` come from: `public` or `registry`",
+    )
+    box: str = setting(
+        key="boxes.default",
+        pattern=schema.BOX,
+        fallback=schema.DEFAULT_BOX,
+        doc="Box for VMs that name none, and the parent for box builds",
+    )
+    box_version: str = setting(
+        key="boxes.version",
+        pattern=schema.BOX_VERSION,
+        required=False,
+        doc="Pinned version of the default box. Without one, the box floats to the latest "
+        "catalog version",
+    )
+    ghcr_domain: str = setting(
+        key="registry.ghcr_domain",
+        pattern=schema.REGISTRY_DOMAIN,
+        fallback=schema.DEFAULT_GHCR_DOMAIN,
+        doc="Registry for the authenticated login",
+    )
+    ghcr_user: str = setting(
+        key="registry.ghcr_user",
+        fallback="",
+        doc="Username for that login. Required when a token exists",
+    )
+    core_vm: str = setting(fallback="", doc="VM that runs Komodo and Dozzle")
+    registry_vm: str = setting(fallback="", doc="VM that runs the private registry")
+    name_prefix: str = setting(
+        DEFAULT_NAME,
+        key="tailscale.name_prefix",
+        pattern=schema.DNS_LABEL,
+        doc="Prefix for hostnames and tags",
+    )
+    ghcr_token: str = setting(
+        schema.DEFAULT_GHCR_TOKEN, key="registry.ghcr_token", doc="Path to the token file"
+    )
+    title: str = setting(DEFAULT_NAME, doc="Name shown by `stratvm status` and Komodo")
+    box_namespace: str = setting(
+        DEFAULT_NAME,
+        key="boxes.namespace",
+        pattern=schema.BOX_NAMESPACE,
+        doc="Namespace of the boxes this lab builds and tracks",
+    )
+    image_namespace: str = setting(
+        DEFAULT_NAME,
+        key="registry.namespace",
+        pattern=schema.IMAGE_NAMESPACE,
+        doc="Path for images on the private registry",
+    )
     guest: GuestLayout = GuestLayout()
-    provision_tag: str = DEFAULT_PROVISION_TAG
-    box_url: str = ""
-    public_boxes: str = ""
+    provision_tag: str = setting(
+        schema.DEFAULT_PROVISION_TAG,
+        key="tailscale.provision_tag",
+        pattern=schema.TAG,
+        doc="Tag that owns the guest tags created by `stratvm tailscale-client`",
+    )
+    box_url: str = setting(
+        "", key="boxes.url", pattern=schema.HTTP_URL, doc="Fallback catalog URL for the default box"
+    )
+    public_boxes: str = setting(
+        "",
+        key="boxes.catalog",
+        pattern=schema.HTTP_URL,
+        fallback=schema.DEFAULT_CATALOG,
+        keep_empty=True,
+        doc='Public catalog base URL. `""` turns it off',
+    )
     schema_version: int = schema.SCHEMA_VERSION
 
     @property
@@ -158,11 +217,16 @@ class LabInfo:
 @dataclass(frozen=True)
 class Host:
     name: str
-    platform: str
-    ssh: str = ""
-    repo: str = ""
-    relay: str = ""
-    hostname: str = ""
+    platform: Literal["darwin", "linux"] = setting(
+        fallback=schema.AUTO_PLATFORM,
+        doc="`darwin` or `linux`. Required when there are several hosts",
+    )
+    ssh: str = setting("", doc="SSH destination for commands sent to that host")
+    repo: str = setting("", doc="Path of the lab checkout on that host")
+    relay: str = setting(
+        "", required=False, doc="SSH destination the core VM uses to reach that host"
+    )
+    hostname: str = setting("", doc="Machine hostname. Required when two hosts share a platform")
 
 
 def _clone_sibling(relative, lab_name):
@@ -174,35 +238,64 @@ def _clone_sibling(relative, lab_name):
 
 @dataclass(frozen=True)
 class PythonPackage:
-    name: str
-    path: str
+    name: str = setting(doc="Name of a Python package to publish")
+    path: str = setting(required=False, doc="Directory of that package")
 
 
 @dataclass(frozen=True)
 class ImageBuild:
-    name: str
-    context: str
-    package: str
-    dockerfile: str = ""
-    ghcr: str = ""
-    refresh: bool = False
+    name: str = setting(
+        pattern=schema.IMAGE_NAME,
+        doc="Image name. Guests read its reference from `STRATVM_IMAGE_<NAME>`",
+    )
+    context: str = setting(doc="Docker build context")
+    package: str = setting(doc="The `[[python]]` entry this image installs")
+    dockerfile: str = setting("", doc="Dockerfile inside the context")
+    ghcr: str = setting(
+        "",
+        pattern=schema.IMAGE,
+        doc="Public image repository. Required when `registry.source` is `public`",
+    )
+    refresh: bool = setting(False, doc="Include this image in `host refresh`")
 
 
 @dataclass(frozen=True)
 class Vm:
-    name: str
-    role: str
-    host: str
-    order: int
-    sync: str
-    urls: tuple = ()
-    box: str = ""
-    box_version: str = ""
-    cpus: int = DEFAULT_CPUS
-    memory: int = DEFAULT_MEMORY
-    secrets_dir: str = ""
-    release: bool = False
-    name_prefix: str = DEFAULT_PREFIX
+    name: str = setting(pattern=schema.DNS_LABEL, doc="Unique VM name")
+    role: str = setting(
+        pattern=schema.DNS_LABEL,
+        required=False,
+        nonempty=True,
+        doc="Label used in the Tailscale tag",
+    )
+    host: str = setting(
+        required=False, doc="Host that runs the VM. Required when there are several hosts"
+    )
+    order: int = setting(required=False, doc="Start order. Lower numbers start first")
+    sync: Literal["copy", "mount"] = setting(
+        fallback="copy", doc="`copy` rsyncs files. `mount` shares them with the guest"
+    )
+    urls: tuple[str, ...] = setting(
+        (),
+        pattern=schema.VM_URL,
+        required=False,
+        doc='Browser URLs. An entry such as `"/notes/"` is expanded to this VM\'s address, '
+        "and `[]` turns URLs off",
+    )
+    box: str = setting("", pattern=schema.BOX, doc="Box for this VM")
+    box_version: str = setting(
+        "",
+        pattern=schema.BOX_VERSION,
+        doc="Pinned version. Without one, the default box uses `boxes.version` and any other "
+        "box floats",
+    )
+    cpus: int = setting(2, minimum=1, doc="Virtual CPUs")
+    memory: int = setting(2048, minimum=1, doc="Memory in MiB")
+    secrets_dir: str = setting("", required=False, doc="Directory of this VM's secrets")
+    release: bool = setting(
+        False, doc="Allows `host release` and `host refresh`. Needs a registry VM on the same host"
+    )
+    name_prefix: str = DEFAULT_NAME
     derive_urls: bool = False
 
     @property
@@ -346,55 +439,32 @@ def parse_inventory(text):
     return build_inventory(raw)
 
 
+# The dataclass behind each TOML section. LabInfo keys can name another section.
+_MODELS = {
+    "lab": LabInfo,
+    "guest": GuestLayout,
+    "hosts": Host,
+    "vms": Vm,
+    "python": PythonPackage,
+    "images": ImageBuild,
+}
+
+
 def build_inventory(raw):
     """Build the inventory. schema.parse has already checked and filled every setting."""
-    data = schema.parse(raw)
-    lab = LabInfo(
-        **data["lab"],
-        guest=GuestLayout(**data["guest"]),
-        provision_tag=data["tailscale"]["provision_tag"],
-        schema_version=schema.SCHEMA_VERSION,
-    )
-    hosts = {}
-    for name, entry in data["hosts"].items():
-        ssh = entry.get("ssh", "")
-        hosts[name] = Host(
-            name=name,
-            platform=entry["platform"],
-            ssh=ssh,
-            repo=entry.get("repo", ""),
-            relay=entry.get("relay") or ssh,
-            hostname=entry.get("hostname", ""),
-        )
-    vms = tuple(
-        Vm(
-            name=entry["name"],
-            role=entry["role"],
-            host=entry["host"],
-            order=entry["order"],
-            sync=entry["sync"],
-            urls=tuple(entry.get("urls", ())),
-            box=entry.get("box", ""),
-            box_version=entry.get("box_version", ""),
-            cpus=entry.get("cpus", DEFAULT_CPUS),
-            memory=entry.get("memory", DEFAULT_MEMORY),
-            secrets_dir=entry.get("secrets_dir") or f"secrets/vms/{entry['name']}",
-            release=entry.get("release", False),
-            name_prefix=lab.name_prefix,
-            derive_urls="urls" not in entry,
-        )
-        for entry in data["vms"]
-    )
+    data = schema.parse(raw, _MODELS)
     return Inventory(
-        lab=lab,
-        hosts=hosts,
-        vms=vms,
-        python=tuple(
-            PythonPackage(name=entry["name"], path=entry.get("path") or entry["name"])
-            for entry in data["python"]
-        ),
+        lab=LabInfo(**data["lab"], guest=GuestLayout(**data["guest"])),
+        hosts={name: Host(**entry) for name, entry in data["hosts"].items()},
+        vms=tuple(Vm(**entry) for entry in data["vms"]),
+        python=tuple(PythonPackage(**entry) for entry in data["python"]),
         images=tuple(ImageBuild(**entry) for entry in data["images"]),
     )
+
+
+def inventory_schema():
+    """The JSON Schema of the inventory file."""
+    return schema.json_schema(_MODELS)
 
 
 def _locate(root, relative):
