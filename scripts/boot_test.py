@@ -11,7 +11,7 @@ import tarfile
 import tempfile
 from pathlib import Path
 
-from vmboot.host.boxes import file_catalog
+from stratvm.host.boxes import file_catalog
 
 NAMES = ("one", "two")
 VAGRANTFILE = """
@@ -71,8 +71,8 @@ def problems(role, one, two):
     for facts in (one, two):
         found.extend(f"The box ships {path}." for path in sorted(facts["secret"]))
     images = one["image"]
-    if not any(name.endswith("/vmboot") for name in images):
-        found.append("The box has no vmboot image.")
+    if not any(name.endswith("/stratvm") for name in images):
+        found.append("The box has no stratvm image.")
     if role == "agent":
         if not any(name.endswith("/komodo-periphery") for name in images):
             found.append("The agent box has no Periphery image.")
@@ -94,7 +94,7 @@ def main(argv=None):
         return 2
     role, version, box = args
     found = [f"The box file contains {name}." for name in private_files(box)]
-    name = f"stratum/{role}"
+    name = f"stratvm/{role}"
     with tempfile.TemporaryDirectory(prefix="boot-test-") as tmp:
         catalog = Path(tmp).resolve() / "catalog.json"
         catalog.write_text(json.dumps(file_catalog(name, version, box)))

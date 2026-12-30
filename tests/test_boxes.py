@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 import pytest
-from vmboot.inventory import load_inventory
+from stratvm.inventory import load_inventory
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -24,7 +24,7 @@ def release(version, *, draft=False, prerelease=False, digest="sha256:abc"):
     tag = f"v{version}"
     assets = [
         {
-            "name": f"stratum-{role}-{version}.box",
+            "name": f"stratvm-{role}-{version}.box",
             "digest": digest,
             "browser_download_url": f"https://example.test/{tag}/{role}.box",
         }
@@ -60,7 +60,7 @@ def test_catalog_lists_stamped_releases_newest_first():
             parent(),
         ],
     )
-    assert found["name"] == "stratum/agent"
+    assert found["name"] == "stratvm/agent"
     assert [item["version"] for item in found["versions"]] == [
         "0.10.20261223120000",
         "0.0.20261223080000",
@@ -75,7 +75,7 @@ def test_catalog_needs_a_digest_and_an_asset():
         box_catalog.catalog("base", [release("0.0.20261223080000", digest=None)])
     empty = release("0.0.20261223080000")
     empty["assets"] = []
-    with pytest.raises(ValueError, match="exactly one stratum/base"):
+    with pytest.raises(ValueError, match="exactly one stratvm/base"):
         box_catalog.catalog("base", [empty])
 
 
@@ -99,7 +99,7 @@ def test_catalog_main_writes_both_files(tmp_path, monkeypatch):
     monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(pages)))
     assert box_catalog.main([str(tmp_path)]) == 0
     for role in ("base", "agent"):
-        data = json.loads((tmp_path / "boxes" / "stratum" / f"{role}.json").read_text())
+        data = json.loads((tmp_path / "boxes" / "stratvm" / f"{role}.json").read_text())
         assert len(data["versions"]) == 2
     parent_data = json.loads((tmp_path / "boxes" / "debian" / "trixie64.json").read_text())
     assert parent_data["name"] == "debian/trixie64"
@@ -110,7 +110,7 @@ def facts(suffix, *images):
     return boot_test.parse_facts(text + "".join(f"image {name}\n" for name in images))
 
 
-GOOD = ("ghcr.io/x/vmboot", "ghcr.io/moghtech/komodo-periphery")
+GOOD = ("ghcr.io/x/stratvm", "ghcr.io/moghtech/komodo-periphery")
 
 
 def test_boot_test_accepts_distinct_vms():
@@ -129,6 +129,6 @@ def test_boot_test_reports_shared_identity_and_extra_images():
 
 def test_ci_inventory_builds_the_public_boxes_without_a_registry():
     inventory = load_inventory(ROOT / "ci" / "vm" / "inventory.toml")
-    assert inventory.lab.box_name("agent") == "stratum/agent"
+    assert inventory.lab.box_name("agent") == "stratvm/agent"
     assert inventory.lab.registry_vm == ""
     assert inventory.vms == ()

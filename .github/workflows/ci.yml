@@ -33,12 +33,12 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  vmboot-image:
+  stratvm-image:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      - run: docker build -t vmboot:ci vmboot-package
-      - run: docker run --rm vmboot:ci --help
+      - run: docker build -t stratvm:ci stratvm-package
+      - run: docker run --rm stratvm:ci --help
 
   pages:
     needs: python

@@ -53,8 +53,8 @@ jobs:
           PUBLIC_RELEASE: ${{ vars.PUBLIC_RELEASE }}
         run: |
           stamp="$(date -u +%Y%m%d%H%M%S)"
-          version="$(python3 scripts/stage.py vmboot-package "$stamp")"
-          image="ghcr.io/${GITHUB_REPOSITORY,,}/vmboot"
+          version="$(python3 scripts/stage.py stratvm-package "$stamp")"
+          image="ghcr.io/${GITHUB_REPOSITORY,,}/stratvm"
           publish=false
           if [ "$GITHUB_REF" = refs/heads/master ]; then
             if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/master; then
@@ -87,13 +87,13 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
-      - run: python3 scripts/stage.py vmboot-package "${{ needs.plan.outputs.stamp }}"
-      - run: uv build --out-dir dist build/stage/vmboot-package
+      - run: python3 scripts/stage.py stratvm-package "${{ needs.plan.outputs.stamp }}"
+      - run: uv build --out-dir dist build/stage/stratvm-package
       - name: Install the wheel in a clean environment
         run: |
           uv venv --python 3.12 "$RUNNER_TEMP/clean"
           uv pip install --python "$RUNNER_TEMP/clean/bin/python" dist/*.whl
-          "$RUNNER_TEMP/clean/bin/vmboot" --help
+          "$RUNNER_TEMP/clean/bin/stratvm" --help
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: dist
@@ -109,7 +109,7 @@ jobs:
     runs-on: ubuntu-24.04
     environment:
       name: pypi
-      url: https://pypi.org/project/vmboot/
+      url: https://pypi.org/project/stratvm/
     permissions:
       id-token: write
     steps:
@@ -134,7 +134,7 @@ jobs:
       VERSION: ${{ needs.plan.outputs.version }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      - run: python3 scripts/stage.py vmboot-package "${{ needs.plan.outputs.stamp }}"
+      - run: python3 scripts/stage.py stratvm-package "${{ needs.plan.outputs.stamp }}"
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           registry: ghcr.io
@@ -146,22 +146,22 @@ jobs:
           password: ${{ secrets.DOCKERHUB_TOKEN }}
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
-          context: build/stage/vmboot-package
+          context: build/stage/stratvm-package
           load: true
           tags: |
             ${{ env.GHCR_IMAGE }}:${{ env.VERSION }}
-            docker.io/pyt3r/vmboot:${{ env.VERSION }}
-            docker.io/pyt3r/vmboot:latest
+            docker.io/pyt3r/stratvm:${{ env.VERSION }}
+            docker.io/pyt3r/stratvm:latest
           labels: |
             org.opencontainers.image.version=${{ env.VERSION }}
-            org.opencontainers.image.title=vmboot
+            org.opencontainers.image.title=stratvm
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.licenses=MIT
             org.opencontainers.image.revision=${{ github.sha }}
       - name: Push image
         run: |
           scripts/push_image.sh "$GHCR_IMAGE:$VERSION" \
-            "docker.io/pyt3r/vmboot:$VERSION" docker.io/pyt3r/vmboot:latest
+            "docker.io/pyt3r/stratvm:$VERSION" docker.io/pyt3r/stratvm:latest
 
   boxes:
     needs: [plan, dist, image]
@@ -175,7 +175,7 @@ jobs:
       packages: read
     env:
       VERSION: ${{ needs.plan.outputs.version }}
-      IMAGE: ${{ needs.plan.outputs.publish == 'true' && format('pyt3r/vmboot:{0}', needs.plan.outputs.version) || format('{0}:latest', needs.plan.outputs.image) }}
+      IMAGE: ${{ needs.plan.outputs.publish == 'true' && format('pyt3r/stratvm:{0}', needs.plan.outputs.version) || format('{0}:latest', needs.plan.outputs.image) }}
       VAGRANT_DEFAULT_PROVIDER: libvirt
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -216,11 +216,11 @@ jobs:
       - name: Boot each box twice
         run: |
           for role in base agent; do
-            sg libvirt -c ".venv/bin/python scripts/boot_test.py $role $VERSION boxes/stratum-$role-$VERSION.box"
+            sg libvirt -c ".venv/bin/python scripts/boot_test.py $role $VERSION boxes/stratvm-$role-$VERSION.box"
           done
       - name: Report sizes
         run: |
-          (cd boxes && sha256sum stratum-*.box && ls -l stratum-*.box) | tee -a "$GITHUB_STEP_SUMMARY"
+          (cd boxes && sha256sum stratvm-*.box && ls -l stratvm-*.box) | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Create the GitHub release
         if: needs.plan.outputs.publish == 'true'
         env:
@@ -229,7 +229,7 @@ jobs:
           # Assets upload to a draft, so the release never appears without its boxes.
           tag="v$VERSION"
           gh release create "$tag" --draft --target "$GITHUB_SHA" --generate-notes --title "$tag"
-          gh release upload "$tag" boxes/stratum-base-"$VERSION".box boxes/stratum-agent-"$VERSION".box
+          gh release upload "$tag" boxes/stratvm-base-"$VERSION".box boxes/stratvm-agent-"$VERSION".box
           gh release edit "$tag" --draft=false --latest
 
   pages:
