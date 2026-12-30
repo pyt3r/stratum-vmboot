@@ -153,7 +153,7 @@ fi
 if [[ "${STRATVM_SOURCE}" == "mount" ]]; then
   docker build -t "${STRATVM_IMAGE}" /opt/stratvm-src
 else
-  if [[ "${STRATVM_SOURCE}" == "ghcr" && -s "${STRATVM_GHCR_TOKEN}" ]]; then
+  if [[ "${STRATVM_SOURCE}" == "ghcr" && -s "${STRATVM_GHCR_TOKEN}" && -n "${GHCR_USER:-}" ]]; then
     tr -d '[:space:]' < "${STRATVM_GHCR_TOKEN}" \
       | docker login "${GHCR_DOMAIN}" -u "${GHCR_USER}" --password-stdin >/dev/null
   fi

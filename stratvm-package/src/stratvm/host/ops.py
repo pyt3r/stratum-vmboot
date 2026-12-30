@@ -24,6 +24,7 @@ from stratvm.inventory import load_inventory, machine_dir
 from stratvm.profile import write_builder, write_machine
 from stratvm.run import Runner
 from stratvm.secrets import has_token, prepare
+from stratvm.urls import vm_urls
 
 FORWARD = {"create", "update", "start"}
 GATE_ACTIONS = {
@@ -59,7 +60,8 @@ def image_script(inventory):
         'if [ "$STRATVM_SOURCE" = mount ]; then '
         'docker build -t "$STRATVM_IMAGE" /opt/stratvm-src; '
         "else "
-        f'if [ "$STRATVM_SOURCE" = ghcr ] && [ -s {guest.ghcr_token} ]; then '
+        f'if [ "$STRATVM_SOURCE" = ghcr ] && [ -s {guest.ghcr_token} ] '
+        '&& [ -n "${GHCR_USER:-}" ]; then '
         f"tr -d '[:space:]' < {guest.ghcr_token} | "
         'docker login "$GHCR_DOMAIN" -u "$GHCR_USER" --password-stdin >/dev/null; '
         "fi; "
@@ -181,6 +183,7 @@ class Lab:
         vm = self.inventory.vm(name)
         if not self.is_local(vm):
             return self._remote_action(vm, "create", onboarding_key, sync)
+        self.require_ghcr_user(vm)
         vg = self.vagrant_for(vm)
         if vg.status() != "not_created":
             raise StratvmError(
@@ -238,6 +241,7 @@ class Lab:
         vm = self.inventory.vm(name)
         if not self.is_local(vm):
             return self._remote_action(vm, "update", onboarding_key, sync)
+        self.require_ghcr_user(vm)
         self.prepare(vm)
         vg = self.vagrant_for(vm)
         if vg.status() == "not_created":
@@ -527,9 +531,10 @@ class Lab:
 
     def open_browser(self, name):
         vm = self.inventory.vm(name)
-        if not vm.urls:
+        urls = vm_urls(self.root, self.inventory, vm)
+        if not urls:
             raise StratvmError(f"No URLs for {vm.name}.")
-        for url in vm.urls:
+        for url in urls:
             print(url)
             self._open_url(url)
         return 0
@@ -596,6 +601,7 @@ class Lab:
         current = self.current_host()
         rows = []
         apps = []
+        urls = []
         peers = self._tailnet_peers()
         for vm in self.inventory.vms:
             if current is None or vm.host != current.name:
@@ -608,6 +614,7 @@ class Lab:
             if state == "running":
                 tailscale = "connected" if _on_tailnet(peers, vm.hostname) else "--"
                 apps.extend(self._guest_apps(vm))
+                urls.extend((vm.name, url) for url in vm_urls(self.root, self.inventory, vm))
             rows.append((vm.name, state, tailscale))
         print(self.inventory.lab.title)
         print()
@@ -616,6 +623,12 @@ class Lab:
         print("APPLICATIONS")
         if apps:
             _print_table(("VM", "APP", "STATE"), apps, header=False)
+        else:
+            print("--")
+        print()
+        print("URLS")
+        if urls:
+            _print_table(("VM", "URL"), urls, header=False)
         else:
             print("--")
         return 0
@@ -777,6 +790,17 @@ class Lab:
         path = admin.secret_dir(self.root) / "komodo.env"
         return load(path).get("KOMODO_ONBOARDING_KEY", "")
 
+    def require_ghcr_user(self, vm):
+        lab = self.inventory.lab
+        source, _image = lab.stratvm_for(vm)
+        if source != "ghcr" or lab.ghcr_user:
+            return
+        token = lab.token_path(self.root)
+        if has_token(token):
+            raise StratvmError(
+                f"{token} holds a token, so set {lab.key('ghcr_user')} in vm/inventory.toml."
+            )
+
     def _upload_pat(self, vm, vg):
         source, _image = self.inventory.lab.stratvm_for(vm)
         if source != "ghcr":
@@ -816,7 +840,7 @@ class Lab:
             raise StratvmError(result.detail("Could not install the guest stratvm wrapper."))
 
     def _refresh_floating_box(self, vm):
-        box = _floating_lab_box(self.inventory, vm)
+        box = self.inventory.floating_lab_box(vm)
         if box:
             update_local_box(self, vm, box)
 
@@ -949,14 +973,6 @@ class Lab:
             self.runner.run(["open", url], check=True)
             return
         self.runner.run(["xdg-open", url], check=True)
-
-
-def _floating_lab_box(inventory, vm):
-    """Unpinned namespaced box this VM boots. Empty when the box stays pinned."""
-    box = vm.box or inventory.lab.box
-    if vm.box_version or box == inventory.lab.box or not inventory.lab.owns_box(box):
-        return ""
-    return box
 
 
 def _qcow_backing(image):

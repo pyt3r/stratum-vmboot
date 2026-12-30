@@ -4,6 +4,7 @@ import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
+from stratvm import schema
 from stratvm.errors import StratvmError
 
 SYNCS = {"copy", "mount"}
@@ -96,6 +97,11 @@ class LabInfo:
     provision_tag: str = DEFAULT_PROVISION_TAG
     box_url: str = ""
     public_boxes: str = ""
+    schema_version: int = 1
+
+    def key(self, flat):
+        """The inventory key for a setting, in the schema this lab uses."""
+        return schema.key_name(flat, self.schema_version)
 
     @property
     def registry_host(self):
@@ -219,6 +225,7 @@ class Vm:
     secrets_dir: str = ""
     release: bool = False
     name_prefix: str = DEFAULT_PREFIX
+    derive_urls: bool = False
 
     @property
     def hostname(self):
@@ -266,7 +273,11 @@ class Inventory:
         return self.vm(self.lab.registry_vm)
 
     def host_for_platform(self, platform, hostname=""):
-        matches = [host for host in self.hosts.values() if host.platform == platform]
+        matches = [
+            host
+            for host in self.hosts.values()
+            if host.platform in {platform, schema.AUTO_PLATFORM}
+        ]
         if hostname:
             named = [
                 host for host in matches if host.hostname and _same_host(host.hostname, hostname)
@@ -276,6 +287,29 @@ class Inventory:
         if len(matches) == 1:
             return matches[0]
         return None
+
+    def box_pin(self, vm):
+        """The box a VM boots and its pinned version. The version is empty when it floats."""
+        box = vm.box or self.lab.box
+        if vm.box_version:
+            return box, vm.box_version
+        if box == self.lab.box:
+            return box, self.lab.box_version
+        return box, ""
+
+    def box_floats(self, vm):
+        box, version = self.box_pin(vm)
+        if version:
+            return False
+        # A legacy lab box with an empty version stays unpinned without update checks.
+        return box != self.lab.box or self.lab.schema_version >= 2
+
+    def floating_lab_box(self, vm):
+        """The namespaced box this VM floats on, or empty."""
+        box = vm.box or self.lab.box
+        if self.box_floats(vm) and self.lab.owns_box(box):
+            return box
+        return ""
 
     def group(self, name):
         if name not in self.hosts:
@@ -319,11 +353,40 @@ def _same_host(left, right):
 
 
 def load_inventory(path):
+    return check_inventory(path)[0]
+
+
+def read_inventory(path):
+    """Parsed TOML from an inventory file."""
     path = Path(path)
     if not path.is_file():
         raise StratvmError(f"Missing {path}.")
-    with path.open("rb") as handle:
-        data = tomllib.load(handle)
+    try:
+        with path.open("rb") as handle:
+            return tomllib.load(handle)
+    except (tomllib.TOMLDecodeError, UnicodeDecodeError) as exc:
+        raise StratvmError(f"{path} is not valid TOML: {exc}.") from exc
+
+
+def check_inventory(path):
+    """The inventory and the warnings found while reading it."""
+    return build_inventory(read_inventory(path))
+
+
+def parse_inventory(text):
+    try:
+        raw = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as exc:
+        raise StratvmError(f"The inventory is not valid TOML: {exc}.") from exc
+    return build_inventory(raw)[0]
+
+
+def build_inventory(raw):
+    parsed = schema.parse(raw)
+    return _build(parsed.data, parsed.version), parsed.warnings
+
+
+def _build(data, version):
     raw_lab = data.get("lab") or {}
     raw_guest = data.get("guest") or {}
     raw_tailscale = data.get("tailscale") or {}
@@ -354,6 +417,7 @@ def load_inventory(path):
             image_namespace=raw_lab.get("image_namespace") or DEFAULT_IMAGE_NAMESPACE,
             guest=guest,
             provision_tag=raw_tailscale.get("provision_tag") or DEFAULT_PROVISION_TAG,
+            schema_version=version,
         )
     except KeyError as exc:
         raise StratvmError(f"inventory lab is missing {exc.args[0]}.") from exc
@@ -397,6 +461,7 @@ def load_inventory(path):
                 secrets_dir=raw.get("secrets_dir") or f"secrets/vms/{raw['name']}",
                 release=bool(raw.get("release")),
                 name_prefix=lab.name_prefix,
+                derive_urls=version >= 2 and "urls" not in raw,
             )
         except KeyError as exc:
             raise StratvmError(f"inventory vms is missing {exc.args[0]}.") from exc
@@ -444,9 +509,7 @@ def _require_hostnames(hosts):
 
 def _require_registry_setup(lab, vms):
     boxes = [(vm.box or lab.box) for vm in vms]
-    owned_without_public_catalog = not lab.public_boxes and any(
-        lab.owns_box(box) for box in boxes
-    )
+    owned_without_public_catalog = not lab.public_boxes and any(lab.owns_box(box) for box in boxes)
     needs_registry = (
         lab.image_source == "registry"
         or lab.stratvm_source == "registry"
@@ -556,3 +619,38 @@ def locate_root(start=None):
         return find_root(start)
     except StratvmError:
         return None
+
+
+def inventory_warnings(root, inventory, warnings=()):
+    """Problems that do not stop the inventory from loading."""
+    from stratvm.urls import stale_urls, vm_host
+
+    found = list(warnings)
+    lab = inventory.lab
+    key = lab.key("tailnet")
+    if lab.tailnet == schema.TAILNET_PLACEHOLDER:
+        found.append(f"{key} is still {schema.TAILNET_PLACEHOLDER}. Set your tailnet name.")
+    if lab.tailnet.lower().endswith(".ts.net"):
+        found.append(f"{key} ends in .ts.net. Use {lab.tailnet[: -len('.ts.net')]} instead.")
+    for vm in inventory.vms:
+        for url in stale_urls(inventory, vm):
+            found.append(f"{vm.name} URL {url} does not point at {vm_host(inventory, vm)}.")
+        overlay = machine_dir(root, vm.name) / "overlay"
+        if vm.sync == "mount" and overlay.is_dir():
+            found.append(
+                f'{vm.name} uses sync = "mount" and has {overlay.relative_to(root)}. '
+                "Vagrant refuses that combination."
+            )
+    return found
+
+
+def validate_lab(root):
+    """Report inventory problems without writing files or using the network."""
+    path = Path(root) / "vm" / "inventory.toml"
+    inventory, warnings = check_inventory(path)
+    for warning in inventory_warnings(root, inventory, warnings):
+        print(f"Warning: {warning}")
+    count = len(inventory.vms)
+    noun = "VM" if count == 1 else "VMs"
+    print(f"{path} is valid (schema version {inventory.lab.schema_version}, {count} {noun}).")
+    return 0

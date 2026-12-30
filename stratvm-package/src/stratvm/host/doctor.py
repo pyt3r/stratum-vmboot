@@ -177,7 +177,9 @@ def doctor(
         try:
             inventory = load_inventory(root / "vm" / "inventory.toml")
         except (StratvmError, OSError) as exc:
+            failed = True
             lines.append(_line(False, f"Could not read the inventory: {exc}"))
+            hints.append("Fix vm/inventory.toml, then run: stratvm validate")
         else:
             missing = []
             for vm in inventory.vms:

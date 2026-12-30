@@ -42,6 +42,14 @@ def _require_version(version):
         raise StratvmError(f"Invalid box version {version}.")
 
 
+def _require_base_version(lab):
+    if not lab.box_version:
+        raise StratvmError(
+            f"Set {lab.key('box_version')} in vm/inventory.toml to pin {lab.box} for this command."
+        )
+    _require_version(lab.box_version)
+
+
 def _version_key(version):
     parts = []
     for part in version.split("."):
@@ -232,7 +240,7 @@ class Boxes:
     def mirror_base(self):
         lab = self.lab.inventory.lab
         _require_name(lab.box)
-        _require_version(lab.box_version)
+        _require_base_version(lab)
         self.lab.inventory.require_registry()
         self.lab.registry()
         out_dir = self.lab.root / "build" / "boxes"
@@ -308,6 +316,8 @@ class Boxes:
 
     def package(self, role, stamp=""):
         name, parent, build_layer = self._role(role)
+        if build_layer == "base":
+            _require_base_version(self.lab.inventory.lab)
         self.lab.inventory.require_registry()
         registry = self.lab.registry()
         parent_version = self._parent_version(build_layer, self._read_catalog(registry, parent))
