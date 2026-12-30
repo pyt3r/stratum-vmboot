@@ -75,8 +75,32 @@ def test_catalog_needs_a_digest_and_an_asset():
         box_catalog.catalog("base", [release("0.0.20261223080000", digest=None)])
     empty = release("0.0.20261223080000")
     empty["assets"] = []
-    with pytest.raises(ValueError, match="exactly one stratvm/base"):
-        box_catalog.catalog("base", [empty])
+    assert box_catalog.catalog("base", [empty])["versions"] == []
+    missing_role = release("0.0.20261223080000")
+    missing_role["assets"] = [missing_role["assets"][0]]
+    with pytest.raises(ValueError, match="exactly one stratvm/agent"):
+        box_catalog.catalog("agent", [missing_role])
+
+
+def test_catalog_skips_releases_from_before_the_rename():
+    legacy = release("0.0.20261223080000")
+    legacy["assets"] = [
+        {
+            "name": "stratum-base-0.0.20261223080000.box",
+            "digest": "sha256:abc",
+            "browser_download_url": "https://example.test/legacy-base.box",
+        },
+        {
+            "name": "stratum-agent-0.0.20261223080000.box",
+            "digest": "sha256:abc",
+            "browser_download_url": "https://example.test/legacy-agent.box",
+        },
+    ]
+    found = box_catalog.catalog(
+        "base",
+        [legacy, release("0.0.20261230033950")],
+    )
+    assert [item["version"] for item in found["versions"]] == ["0.0.20261230033950"]
 
 
 def test_parent_catalog_uses_the_saved_box():

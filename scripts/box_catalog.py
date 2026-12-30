@@ -52,10 +52,15 @@ def catalog(role, releases):
         if not TAG.match(release["tag_name"]) or release["draft"] or release["prerelease"]:
             continue
         found = []
+        has_stratvm_box = False
         for asset in release["assets"]:
             match = STAMPED.match(asset["name"])
-            if match and match.group(1) == role:
-                found.append((match.group(2), asset))
+            if match:
+                has_stratvm_box = True
+                if match.group(1) == role:
+                    found.append((match.group(2), asset))
+        if not has_stratvm_box:
+            continue
         if len(found) != 1:
             raise ValueError(
                 f"Release {release['tag_name']} needs exactly one {NAMESPACE}/{role} box."
@@ -69,8 +74,6 @@ def catalog(role, releases):
         versions.append(
             (key, {"version": version, "providers": [_provider(asset, _digest(asset))]})
         )
-    if not versions:
-        raise ValueError(f"No release has a {NAMESPACE}/{role} box.")
     versions.sort(key=lambda item: item[0], reverse=True)
     return {
         "name": f"{NAMESPACE}/{role}",
