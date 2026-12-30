@@ -51,15 +51,9 @@ def install_stack_files(work, komodo_root, vm_env):
     return names
 
 
-def profiles_for(role, vm_env=None):
-    raw = None if vm_env is None else vm_env.get("STRATVM_PROFILES")
-    if raw is not None:
-        return tuple(item.strip() for item in raw.split(",") if item.strip())
-    if role == "admin":
-        return ("hub", "managed")
-    if role == "registry":
-        return ("registry", "managed")
-    return ("managed",)
+def profiles_for(vm_env):
+    raw = vm_env.get("STRATVM_PROFILES") or ""
+    return tuple(item.strip() for item in raw.split(",") if item.strip())
 
 
 def services_from_config(config):

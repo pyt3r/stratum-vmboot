@@ -1,12 +1,18 @@
 #!/bin/bash
-# Install pinned Docker, fetch the stratvm image, and install the guest wrapper.
-# Run by Vagrant once. Later updates call the wrapper, not this file.
+# Install pinned Docker and the tools the guest CLI needs.
+# Run by Vagrant once. The host installs stratvm after this file finishes.
 set -euo pipefail
 
 DOCKER_VERSION=29.10.0
 COMPOSE_VERSION=5.7.1
 
 missing=()
+if [[ ! -x /usr/bin/python3 ]]; then
+  missing+=(python3)
+fi
+if ! command -v ssh >/dev/null 2>&1; then
+  missing+=(openssh-client)
+fi
 if ! command -v curl >/dev/null 2>&1; then
   missing+=(curl)
 fi
@@ -19,6 +25,12 @@ fi
 if ((${#missing[@]} > 0)); then
   apt-get update
   apt-get install -y --no-install-recommends "${missing[@]}"
+fi
+
+if ! /usr/bin/python3 -c 'import sys; sys.exit(sys.version_info < (3, 12))'; then
+  found="$(/usr/bin/python3 -V 2>&1)"
+  echo "stratvm needs Python 3.12 or newer in the guest. This box has ${found}." >&2
+  exit 1
 fi
 
 if ! command -v curl >/dev/null 2>&1 || ! command -v sha256sum >/dev/null 2>&1; then
@@ -140,74 +152,5 @@ slug="${STRATVM_GENERATED#/opt/}"
 slug="${slug%-generated}"
 STRATVM_WORK="${STRATVM_WORK:-/work/${slug}}"
 STRATVM_SECRETS="${STRATVM_SECRETS:-/opt/${slug}-secrets}"
-STRATVM_OVERLAY="${STRATVM_OVERLAY:-/opt/${slug}-overlay}"
-STRATVM_GHCR_TOKEN="${STRATVM_GHCR_TOKEN:-/opt/${slug}-ghcr-token}"
 
 mkdir -p "${STRATVM_GENERATED}" "${STRATVM_SECRETS}" /etc/komodo /root/.docker "${STRATVM_WORK}"
-
-if [[ -z "${STRATVM_SOURCE:-}" || -z "${STRATVM_IMAGE:-}" ]]; then
-  echo "STRATVM_SOURCE and STRATVM_IMAGE must be set by the Vagrant provisioner." >&2
-  exit 1
-fi
-
-if [[ "${STRATVM_SOURCE}" == "mount" ]]; then
-  docker build -t "${STRATVM_IMAGE}" /opt/stratvm-src
-else
-  if [[ "${STRATVM_SOURCE}" == "ghcr" && -s "${STRATVM_GHCR_TOKEN}" && -n "${GHCR_USER:-}" ]]; then
-    tr -d '[:space:]' < "${STRATVM_GHCR_TOKEN}" \
-      | docker login "${GHCR_DOMAIN}" -u "${GHCR_USER}" --password-stdin >/dev/null
-  fi
-  if ! docker pull "${STRATVM_IMAGE}"; then
-    if [[ -z "${STRATVM_FALLBACK_IMAGE:-}" ]]; then
-      echo "Could not pull ${STRATVM_IMAGE}." >&2
-      exit 1
-    fi
-    echo "Falling back to ${STRATVM_FALLBACK_IMAGE}."
-    docker pull "${STRATVM_FALLBACK_IMAGE}"
-    docker tag "${STRATVM_FALLBACK_IMAGE}" "${STRATVM_IMAGE}"
-  fi
-fi
-
-install_wrapper() {
-  cat > /usr/local/bin/stratvm <<EOF
-#!/bin/sh
-set -eu
-set -a
-. ${STRATVM_GENERATED}/bootstrap.env
-set +a
-if [ -d ${STRATVM_OVERLAY} ] && [ -n "\$(ls -A ${STRATVM_OVERLAY} 2>/dev/null)" ]; then
-  cp -a ${STRATVM_OVERLAY}/. ${STRATVM_WORK}/
-fi
-run() {
-  exec docker run --rm -i \\
-    -e STRATVM_IMAGE \\
-    -e STRATVM_FALLBACK_IMAGE \\
-    -e STRATVM_SOURCE \\
-    -e GHCR_DOMAIN \\
-    -e GHCR_USER \\
-    -e STRATVM_WORK \\
-    -e STRATVM_GENERATED \\
-    -e STRATVM_SECRETS \\
-    -e STRATVM_OVERLAY \\
-    -e STRATVM_GHCR_TOKEN \\
-    -e STRATVM_SLUG \\
-    -e COMPOSE_PROJECT_NAME \\
-    -v /var/run/docker.sock:/var/run/docker.sock \\
-    -v ${STRATVM_WORK}:${STRATVM_WORK} \\
-    -v ${STRATVM_GENERATED}:${STRATVM_GENERATED}:ro \\
-    -v ${STRATVM_SECRETS}:${STRATVM_SECRETS} \\
-    -v /etc/komodo:/etc/komodo \\
-    -v /run:/run \\
-    -v /root/.docker:/root/.docker \\
-    -w ${STRATVM_WORK} \\
-    "\$@"
-}
-if [ -f ${STRATVM_GHCR_TOKEN} ]; then
-  run -v ${STRATVM_GHCR_TOKEN}:${STRATVM_GHCR_TOKEN}:ro "\$STRATVM_IMAGE" "\$@"
-fi
-run "\$STRATVM_IMAGE" "\$@"
-EOF
-  chmod 755 /usr/local/bin/stratvm
-}
-
-install_wrapper

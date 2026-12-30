@@ -6,7 +6,6 @@ import re
 import shlex
 import tarfile
 import tempfile
-from dataclasses import replace
 from pathlib import Path
 
 from stratvm.artifacts import STAMPED_TAG, split_channels
@@ -45,7 +44,7 @@ def _require_version(version):
 def _require_base_version(lab):
     if not lab.box_version:
         raise StratvmError(
-            f"Set {lab.key('box_version')} in vm/inventory.toml to pin {lab.box} for this command."
+            f"Set boxes.version in vm/inventory.toml to pin {lab.box} for this command."
         )
     _require_version(lab.box_version)
 
@@ -271,7 +270,7 @@ class Boxes:
         _require_name(found[0])
         return found
 
-    def build(self, role, version, output, *, parent_file="", image="", parent_version=""):
+    def build(self, role, version, output, *, parent_file="", parent_version=""):
         """Build one box file without a registry VM.
 
         `parent_file` is the parent .box on disk. The agent needs the base box of
@@ -287,9 +286,6 @@ class Boxes:
         inventory = self.lab.inventory
         if not parent_version:
             parent_version = version if role == "agent" else inventory.lab.box_version
-        if image:
-            lab = replace(inventory.lab, stratvm_image=image, stratvm_source="ghcr")
-            inventory = replace(inventory, lab=lab)
         print(f"Building {name} {version} from {parent} {parent_version}.")
         with tempfile.TemporaryDirectory() as tmp:
             url = ""
@@ -305,7 +301,7 @@ class Boxes:
                 "STRATVM_BUILD_PARENT_VERSION": parent_version,
                 "STRATVM_BUILD_LAYER": build_layer,
             }
-            self._build(env, output, inventory)
+            self._build(env, output)
         size = output.stat().st_size
         if size >= MAX_BOX_BYTES:
             raise StratvmError(
@@ -564,12 +560,12 @@ class Boxes:
             return self.lab.inventory.lab.box_version
         return max(versions, key=_version_key)
 
-    def _build(self, env, output, inventory=None):
+    def _build(self, env, output):
         output = Path(output)
         output.parent.mkdir(parents=True, exist_ok=True)
         from stratvm.profile import write_builder
 
-        write_builder(self.lab.root, inventory or self.lab.inventory)
+        write_builder(self.lab.root, self.lab.inventory)
         builder = Vagrant(self.lab.runner, self.lab.root / "vm" / "builder", env=env)
         builder.destroy()
         try:

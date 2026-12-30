@@ -1,16 +1,15 @@
-"""Copy the last public stratvm releases onto the lab registry."""
+"""Copy the boxes and wheels of the last public stratvm releases onto the lab registry."""
 
 import json
 import shlex
 import urllib.error
 import urllib.request
 
-from stratvm.artifacts import PUBLIC_TAG, stamped_versions
+from stratvm.artifacts import stamped_versions
 from stratvm.errors import StratvmError
 from stratvm.host.boxes import KEEP_BOX_VERSIONS, Boxes
 from stratvm.host.publish import _DIST_VERSION
 
-PUBLIC_IMAGE = "pyt3r/stratvm"
 PUBLIC_PACKAGE = "stratvm"
 
 
@@ -26,10 +25,9 @@ class Backup:
         inventory.require_registry()
         lab = inventory.lab
         if not lab.public_boxes:
-            raise StratvmError("public_boxes is empty, so there is no public catalog to copy.")
+            raise StratvmError("boxes.catalog is empty, so there is no public catalog to copy.")
         self.lab.registry()
         self._boxes()
-        self._images()
         self._wheels()
         print("Backed up the public stratvm releases.")
         return 0
@@ -58,25 +56,6 @@ class Backup:
                 print(f"Copying {name} {version}.")
                 self.boxes._download(url, dest)
                 self.boxes.push(name, version, dest, _parent_text(lab, name, version))
-
-    def _images(self):
-        lab = self.lab.inventory.lab
-        versions = self._hub_versions()
-        if not versions:
-            raise StratvmError(f"Docker Hub has no stamped {PUBLIC_IMAGE} tags.")
-        host = lab.registry_host
-        repo = lab.image_repo("stratvm")
-        for version in versions:
-            source = f"{PUBLIC_IMAGE}:{version}"
-            tag = f"{host}/{repo}:{version}"
-            print(f"Copying {source}.")
-            self._docker(["pull", source])
-            self._docker(["tag", source, tag])
-            self._docker(["push", tag])
-        newest = f"{host}/{repo}:latest"
-        self._docker(["tag", f"{PUBLIC_IMAGE}:{versions[-1]}", newest])
-        self._docker(["push", newest])
-        self._prune_public_image_tags()
 
     def _wheels(self):
         versions = self._pypi_versions()
@@ -127,19 +106,6 @@ class Backup:
             raise StratvmError(f"{url} is not valid JSON.")
         return data
 
-    def _hub_versions(self):
-        url = f"https://hub.docker.com/v2/repositories/{PUBLIC_IMAGE}/tags?page_size=100"
-        status, body = self.fetch(url)
-        if status != 200:
-            raise StratvmError(f"Could not read {url}.")
-        payload = _json(body, "Docker Hub")
-        tags = [
-            str(item.get("name") or "")
-            for item in payload.get("results") or []
-            if PUBLIC_TAG.fullmatch(str(item.get("name") or ""))
-        ]
-        return list(stamped_versions(tags)[-self.keep :])
-
     def _pypi_versions(self):
         url = f"https://pypi.org/pypi/{PUBLIC_PACKAGE}/json"
         status, body = self.fetch(url)
@@ -163,34 +129,6 @@ class Backup:
         if not files:
             raise StratvmError(f"PyPI has no files for {PUBLIC_PACKAGE} {version}.")
         return files
-
-    def _prune_public_image_tags(self):
-        vg = self.lab.registry()
-        guest = self.lab.inventory.lab.guest
-        namespace = self.lab.inventory.lab.image_namespace
-        tags_dir = (
-            f"{guest.images}/docker/registry/v2/repositories/{namespace}/stratvm/_manifests/tags"
-        )
-        listed = vg.ssh(f"ls -1 {shlex.quote(tags_dir)}", check=False)
-        if listed.code != 0:
-            raise StratvmError(listed.detail("Could not list tags for stratvm."))
-        public = [
-            line.strip() for line in listed.out.splitlines() if PUBLIC_TAG.fullmatch(line.strip())
-        ]
-        ordered = stamped_versions(public)
-        stale = list(ordered[: -self.keep]) if len(ordered) > self.keep else []
-        if not stale:
-            return
-        targets = " ".join(shlex.quote(f"{tags_dir}/{tag}") for tag in stale)
-        removed = vg.ssh(f"sudo rm -rf -- {targets}", check=False)
-        if removed.code != 0:
-            raise StratvmError(removed.detail("Could not prune stratvm."))
-        print(f"Pruned stratvm: removed {len(stale)} old public tags.")
-
-    def _docker(self, args):
-        result = self.lab.runner.run(["docker", *args], check=False, stream=True)
-        if result.code != 0:
-            raise StratvmError(result.detail(f"docker {args[0]} failed."))
 
 
 def _parent_text(lab, name, version):

@@ -7,8 +7,6 @@ from pathlib import Path
 from stratvm import schema
 from stratvm.errors import StratvmError
 
-SYNCS = {"copy", "mount"}
-IMAGE_SOURCES = {"ghcr", "registry"}
 DEFAULT_PREFIX = "stratvm"
 DEFAULT_TITLE = "stratvm"
 DEFAULT_BOX_NAMESPACE = "stratvm"
@@ -78,9 +76,6 @@ class GuestLayout:
 @dataclass(frozen=True)
 class LabInfo:
     tailnet: str
-    stratvm_image: str
-    stratvm_source: str
-    stratvm_registry_image: str
     image_source: str
     box: str
     box_version: str
@@ -97,11 +92,7 @@ class LabInfo:
     provision_tag: str = DEFAULT_PROVISION_TAG
     box_url: str = ""
     public_boxes: str = ""
-    schema_version: int = 1
-
-    def key(self, flat):
-        """The inventory key for a setting, in the schema this lab uses."""
-        return schema.key_name(flat, self.schema_version)
+    schema_version: int = schema.SCHEMA_VERSION
 
     @property
     def registry_host(self):
@@ -127,21 +118,6 @@ class LabInfo:
             return ""
         return f"{self.registry_url}/pypi/simple/"
 
-    def stratvm_for(self, vm):
-        if self.stratvm_source == "registry" and vm.name == self.registry_vm:
-            return "ghcr", self.stratvm_image
-        if self.stratvm_source == "registry":
-            return "registry", self.stratvm_registry_image
-        return self.stratvm_source, self.stratvm_image
-
-    def stratvm_fallback(self, vm):
-        source, image = self.stratvm_for(vm)
-        if source != "ghcr" or not self.stratvm_registry_image:
-            return ""
-        if self.stratvm_registry_image == image:
-            return ""
-        return self.stratvm_registry_image
-
     def public_catalog_url(self, box):
         if not self.public_boxes or not box:
             return ""
@@ -153,15 +129,17 @@ class LabInfo:
         return f"{self.boxes_url}/{box}/catalog.json"
 
     def image_ref(self, spec):
-        if self.image_source == "ghcr":
+        if self.image_source == "public":
             if not spec.ghcr:
-                raise StratvmError(f"Image {spec.name} needs a ghcr ref when image_source is ghcr.")
+                raise StratvmError(
+                    f"Image {spec.name} needs a ghcr ref when registry.source is public."
+                )
             image = spec.ghcr
             if image.endswith(":latest"):
                 return image
             return f"{image}:latest"
         if not self.registry_host:
-            raise StratvmError("image_source is registry, so registry_vm is required.")
+            raise StratvmError("registry.source is registry, so lab.registry_vm is required.")
         return f"{self.registry_host}/{self.image_namespace}/{spec.name}:latest"
 
     def token_path(self, root):
@@ -298,11 +276,8 @@ class Inventory:
         return box, ""
 
     def box_floats(self, vm):
-        box, version = self.box_pin(vm)
-        if version:
-            return False
-        # A legacy lab box with an empty version stays unpinned without update checks.
-        return box != self.lab.box or self.lab.schema_version >= 2
+        _box, version = self.box_pin(vm)
+        return not version
 
     def floating_lab_box(self, vm):
         """The namespaced box this VM floats on, or empty."""
@@ -338,12 +313,6 @@ class Inventory:
     def refresh_images(self):
         return tuple(item for item in self.images if item.refresh)
 
-    def stratvm_src(self, root):
-        for item in self.python:
-            if item.name == "stratvm":
-                return resolve_path(root, item.path)
-        return Path(root).parent / "stratvm" / "stratvm-package"
-
 
 def _same_host(left, right):
     def short(value):
@@ -353,10 +322,11 @@ def _same_host(left, right):
 
 
 def load_inventory(path):
-    return check_inventory(path)[0]
+    """The inventory in a TOML file."""
+    return build_inventory(_read_inventory(path))
 
 
-def read_inventory(path):
+def _read_inventory(path):
     """Parsed TOML from an inventory file."""
     path = Path(path)
     if not path.is_file():
@@ -368,184 +338,63 @@ def read_inventory(path):
         raise StratvmError(f"{path} is not valid TOML: {exc}.") from exc
 
 
-def check_inventory(path):
-    """The inventory and the warnings found while reading it."""
-    return build_inventory(read_inventory(path))
-
-
 def parse_inventory(text):
     try:
         raw = tomllib.loads(text)
     except tomllib.TOMLDecodeError as exc:
         raise StratvmError(f"The inventory is not valid TOML: {exc}.") from exc
-    return build_inventory(raw)[0]
+    return build_inventory(raw)
 
 
 def build_inventory(raw):
-    parsed = schema.parse(raw)
-    return _build(parsed.data, parsed.version), parsed.warnings
-
-
-def _build(data, version):
-    raw_lab = data.get("lab") or {}
-    raw_guest = data.get("guest") or {}
-    raw_tailscale = data.get("tailscale") or {}
-    try:
-        guest = GuestLayout(
-            slug=raw_guest.get("slug") or DEFAULT_GUEST_SLUG,
-            work_dir=raw_guest.get("work_dir") or DEFAULT_WORK_DIR,
-            compose_project=raw_guest.get("compose_project") or DEFAULT_COMPOSE_PROJECT,
-        )
-        lab = LabInfo(
-            tailnet=raw_lab["tailnet"],
-            stratvm_image=raw_lab["stratvm_image"],
-            stratvm_source=raw_lab["stratvm_source"],
-            stratvm_registry_image=raw_lab.get("stratvm_registry_image") or "",
-            image_source=raw_lab.get("image_source") or "registry",
-            box=raw_lab["box"],
-            box_version=raw_lab["box_version"],
-            box_url=raw_lab.get("box_url") or "",
-            public_boxes=raw_lab.get("public_boxes") or "",
-            ghcr_domain=raw_lab["ghcr_domain"],
-            ghcr_user=raw_lab["ghcr_user"],
-            core_vm=raw_lab.get("core_vm") or "",
-            registry_vm=raw_lab.get("registry_vm") or "",
-            name_prefix=raw_lab.get("name_prefix") or DEFAULT_PREFIX,
-            ghcr_token=raw_lab.get("ghcr_token") or DEFAULT_GHCR_TOKEN,
-            title=raw_lab.get("title") or DEFAULT_TITLE,
-            box_namespace=raw_lab.get("box_namespace") or DEFAULT_BOX_NAMESPACE,
-            image_namespace=raw_lab.get("image_namespace") or DEFAULT_IMAGE_NAMESPACE,
-            guest=guest,
-            provision_tag=raw_tailscale.get("provision_tag") or DEFAULT_PROVISION_TAG,
-            schema_version=version,
-        )
-    except KeyError as exc:
-        raise StratvmError(f"inventory lab is missing {exc.args[0]}.") from exc
-    if lab.stratvm_source not in {"ghcr", "mount", "registry"}:
-        raise StratvmError("stratvm_source must be ghcr, mount, or registry.")
-    if lab.stratvm_source == "registry" and not lab.stratvm_registry_image:
-        raise StratvmError("stratvm_registry_image is required when stratvm_source is registry.")
-    if lab.image_source not in IMAGE_SOURCES:
-        raise StratvmError("image_source must be ghcr or registry.")
-    if not lab.guest.slug or "/" in lab.guest.slug:
-        raise StratvmError("guest slug must be a single path segment.")
-    if not lab.guest.work_dir.startswith("/"):
-        raise StratvmError("guest work_dir must be an absolute path.")
-    if not lab.guest.compose_project:
-        raise StratvmError("guest compose_project is empty.")
+    """Build the inventory. schema.parse has already checked and filled every setting."""
+    data = schema.parse(raw)
+    lab = LabInfo(
+        **data["lab"],
+        guest=GuestLayout(**data["guest"]),
+        provision_tag=data["tailscale"]["provision_tag"],
+        schema_version=schema.SCHEMA_VERSION,
+    )
     hosts = {}
-    for name, raw in (data.get("hosts") or {}).items():
-        ssh = raw.get("ssh", "")
+    for name, entry in data["hosts"].items():
+        ssh = entry.get("ssh", "")
         hosts[name] = Host(
             name=name,
-            platform=raw["platform"],
+            platform=entry["platform"],
             ssh=ssh,
-            repo=raw.get("repo", ""),
-            relay=raw.get("relay") or ssh,
-            hostname=raw.get("hostname") or "",
+            repo=entry.get("repo", ""),
+            relay=entry.get("relay") or ssh,
+            hostname=entry.get("hostname", ""),
         )
-    vms = []
-    for raw in data.get("vms") or []:
-        try:
-            vm = Vm(
-                name=raw["name"],
-                role=raw["role"],
-                host=raw["host"],
-                order=int(raw["order"]),
-                sync=raw["sync"],
-                urls=tuple(raw.get("urls") or ()),
-                box=raw.get("box") or "",
-                box_version=raw.get("box_version") or "",
-                cpus=int(raw["cpus"]) if "cpus" in raw else DEFAULT_CPUS,
-                memory=int(raw["memory"]) if "memory" in raw else DEFAULT_MEMORY,
-                secrets_dir=raw.get("secrets_dir") or f"secrets/vms/{raw['name']}",
-                release=bool(raw.get("release")),
-                name_prefix=lab.name_prefix,
-                derive_urls=version >= 2 and "urls" not in raw,
-            )
-        except KeyError as exc:
-            raise StratvmError(f"inventory vms is missing {exc.args[0]}.") from exc
-        if not vm.role:
-            raise StratvmError(f"{vm.name} has an empty role.")
-        if vm.sync not in SYNCS:
-            raise StratvmError(f"{vm.name} has unknown sync {vm.sync}.")
-        if vm.host not in hosts:
-            raise StratvmError(f"{vm.name} is on unknown host {vm.host}.")
-        if vm.cpus < 1:
-            raise StratvmError(f"{vm.name} needs cpus of at least 1.")
-        if vm.memory < 1:
-            raise StratvmError(f"{vm.name} needs memory of at least 1.")
-        vms.append(vm)
-    names = [item.name for item in vms]
-    if len(names) != len(set(names)):
-        raise StratvmError("VM names must be unique.")
-    if lab.core_vm and lab.core_vm not in names:
-        raise StratvmError(f"core_vm {lab.core_vm} is not a VM.")
-    if lab.registry_vm and lab.registry_vm not in names:
-        raise StratvmError(f"registry_vm {lab.registry_vm} is not a VM.")
-    _require_hostnames(hosts)
-    _require_registry_setup(lab, vms)
+    vms = tuple(
+        Vm(
+            name=entry["name"],
+            role=entry["role"],
+            host=entry["host"],
+            order=entry["order"],
+            sync=entry["sync"],
+            urls=tuple(entry.get("urls", ())),
+            box=entry.get("box", ""),
+            box_version=entry.get("box_version", ""),
+            cpus=entry.get("cpus", DEFAULT_CPUS),
+            memory=entry.get("memory", DEFAULT_MEMORY),
+            secrets_dir=entry.get("secrets_dir") or f"secrets/vms/{entry['name']}",
+            release=entry.get("release", False),
+            name_prefix=lab.name_prefix,
+            derive_urls="urls" not in entry,
+        )
+        for entry in data["vms"]
+    )
     return Inventory(
         lab=lab,
         hosts=hosts,
-        vms=tuple(vms),
-        python=_load_python(data),
-        images=_load_images(data),
+        vms=vms,
+        python=tuple(
+            PythonPackage(name=entry["name"], path=entry.get("path") or entry["name"])
+            for entry in data["python"]
+        ),
+        images=tuple(ImageBuild(**entry) for entry in data["images"]),
     )
-
-
-def _require_hostnames(hosts):
-    by_platform = {}
-    for host in hosts.values():
-        by_platform.setdefault(host.platform, []).append(host)
-    for platform, group in by_platform.items():
-        if len(group) < 2:
-            continue
-        missing = [host.name for host in group if not host.hostname]
-        if missing:
-            names = ", ".join(missing)
-            raise StratvmError(f"Hosts {names} share platform {platform}, so each needs hostname.")
-
-
-def _require_registry_setup(lab, vms):
-    boxes = [(vm.box or lab.box) for vm in vms]
-    owned_without_public_catalog = not lab.public_boxes and any(lab.owns_box(box) for box in boxes)
-    needs_registry = (
-        lab.image_source == "registry"
-        or lab.stratvm_source == "registry"
-        or owned_without_public_catalog
-        or any(vm.release for vm in vms)
-    )
-    if needs_registry and not lab.registry_vm:
-        raise StratvmError("This inventory needs registry_vm.")
-    if not lab.registry_vm:
-        return
-    registry_host = next(vm.host for vm in vms if vm.name == lab.registry_vm)
-    for vm in vms:
-        if vm.release and vm.host != registry_host:
-            raise StratvmError(f"{vm.name} has release = true, so it must be on the registry host.")
-
-
-def _load_named(data, key):
-    rows = []
-    seen = set()
-    for raw in data.get(key) or []:
-        try:
-            name = raw["name"]
-        except KeyError as exc:
-            raise StratvmError(f"inventory {key} is missing name.") from exc
-        if not name or name in seen:
-            raise StratvmError(f"Invalid {key} entry {name}.")
-        seen.add(name)
-        rows.append(raw)
-    return rows
-
-
-def _load_python(data):
-    rows = []
-    for raw in _load_named(data, "python"):
-        rows.append(PythonPackage(name=raw["name"], path=raw.get("path") or raw["name"]))
-    return tuple(rows)
 
 
 def _locate(root, relative):
@@ -571,37 +420,6 @@ def _require_tree(root, relative, *, package):
     raise StratvmError(f"Missing {missing}.")
 
 
-def _load_images(data):
-    rows = []
-    for raw in _load_named(data, "images"):
-        try:
-            context = raw["context"]
-            package = raw["package"]
-        except KeyError as exc:
-            raise StratvmError(f"inventory images is missing {exc.args[0]}.") from exc
-        if not context or not package:
-            raise StratvmError(f"Image {raw['name']} needs a context and a package.")
-        rows.append(
-            ImageBuild(
-                name=raw["name"],
-                context=context,
-                package=package,
-                dockerfile=raw.get("dockerfile") or "",
-                ghcr=raw.get("ghcr") or "",
-                refresh=bool(raw.get("refresh")),
-            )
-        )
-    images = tuple(rows)
-    lab = data.get("lab") or {}
-    if (lab.get("image_source") or "registry") == "ghcr":
-        missing = [item.name for item in images if not item.ghcr]
-        if missing:
-            raise StratvmError(
-                "image_source is ghcr, so each image needs a ghcr ref: " + ", ".join(missing) + "."
-            )
-    return images
-
-
 def machine_dir(root, name):
     return Path(root) / "vm" / "machines" / name
 
@@ -621,13 +439,13 @@ def locate_root(start=None):
         return None
 
 
-def inventory_warnings(root, inventory, warnings=()):
+def inventory_warnings(root, inventory):
     """Problems that do not stop the inventory from loading."""
     from stratvm.urls import stale_urls, vm_host
 
-    found = list(warnings)
+    found = []
     lab = inventory.lab
-    key = lab.key("tailnet")
+    key = "tailscale.tailnet"
     if lab.tailnet == schema.TAILNET_PLACEHOLDER:
         found.append(f"{key} is still {schema.TAILNET_PLACEHOLDER}. Set your tailnet name.")
     if lab.tailnet.lower().endswith(".ts.net"):
@@ -647,8 +465,8 @@ def inventory_warnings(root, inventory, warnings=()):
 def validate_lab(root):
     """Report inventory problems without writing files or using the network."""
     path = Path(root) / "vm" / "inventory.toml"
-    inventory, warnings = check_inventory(path)
-    for warning in inventory_warnings(root, inventory, warnings):
+    inventory = load_inventory(path)
+    for warning in inventory_warnings(root, inventory):
         print(f"Warning: {warning}")
     count = len(inventory.vms)
     noun = "VM" if count == 1 else "VMs"

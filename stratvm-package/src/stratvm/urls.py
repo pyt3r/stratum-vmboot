@@ -123,8 +123,6 @@ def derived_urls(root, inventory, vm):
 def vm_urls(root, inventory, vm):
     if vm.derive_urls:
         return derived_urls(root, inventory, vm)
-    if inventory.lab.schema_version < 2:
-        return vm.urls
     base = base_url(inventory, vm)
     return tuple(base + url if url.startswith("/") else url for url in vm.urls)
 

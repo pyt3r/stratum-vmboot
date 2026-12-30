@@ -52,14 +52,10 @@ def render_vm_env(inventory, vm):
     return dump(values)
 
 
-def render_bootstrap_env(inventory, vm):
-    source, image = inventory.lab.stratvm_for(vm)
+def render_bootstrap_env(inventory):
     guest = inventory.lab.guest
     return dump(
         {
-            "STRATVM_SOURCE": source,
-            "STRATVM_IMAGE": image,
-            "STRATVM_FALLBACK_IMAGE": inventory.lab.stratvm_fallback(vm),
             "GHCR_DOMAIN": inventory.lab.ghcr_domain,
             "GHCR_USER": inventory.lab.ghcr_user,
             "STRATVM_WORK": guest.work_dir,
@@ -77,5 +73,5 @@ def write_generated(root, inventory, vm):
     dest = machine_dir(root, vm.name) / ".generated"
     dest.mkdir(parents=True, exist_ok=True)
     (dest / "vm.env").write_text(render_vm_env(inventory, vm))
-    (dest / "bootstrap.env").write_text(render_bootstrap_env(inventory, vm))
+    (dest / "bootstrap.env").write_text(render_bootstrap_env(inventory))
     return dest

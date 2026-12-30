@@ -2,33 +2,25 @@ from pathlib import Path
 
 import pytest
 from stratvm.artifacts import _box_rows
-from stratvm.assets import bootstrap_sh
 from stratvm.cli import main
 from stratvm.errors import StratvmError
 from stratvm.host.boxes import Boxes
 from stratvm.host.doctor import doctor
-from stratvm.host.ops import Lab, image_script
+from stratvm.host.ops import Lab
 from stratvm.host.tasks import render_tasks, write_tasks
-from stratvm.inventory import (
-    check_inventory,
-    inventory_warnings,
-    load_inventory,
-    parse_inventory,
-    read_inventory,
-)
+from stratvm.inventory import inventory_warnings, load_inventory, parse_inventory
 from stratvm.profile import init_lab, machine_profile
 from stratvm.run import Result
-from stratvm.schema import MOVED
 from stratvm.urls import route_paths, routes_file, vm_urls
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
-HEAD = 'schema_version = 2\n[tailscale]\ntailnet = "labnet-01"\n'
+HEAD = 'schema_version = 0\n[tailscale]\ntailnet = "labnet-01"\n'
 DEV = '[[vms]]\nname = "dev"\n'
 BASE = "https://stratvm-dev.labnet-01.ts.net"
-LEGACY = (FIXTURES / "inventory.toml").read_text()
+IMAGE = '[[python]]\nname = "p"\n[[images]]\nname = "a"\ncontext = "."\npackage = "p"\n'
 
 
-def v2(extra="", vms=DEV):
+def lab_with(extra="", vms=DEV):
     return parse_inventory(HEAD + extra + vms)
 
 
@@ -57,12 +49,11 @@ class Runner:
 
 
 def test_minimal_inventory_uses_defaults():
-    inventory = v2()
+    inventory = lab_with()
     lab = inventory.lab
-    assert lab.schema_version == 2
+    assert lab.schema_version == 0
     assert lab.title == lab.name_prefix == lab.box_namespace == lab.image_namespace == "stratvm"
-    assert lab.stratvm_image == "pyt3r/stratvm:latest"
-    assert lab.image_source == lab.stratvm_source == "ghcr"
+    assert lab.image_source == "public"
     assert (lab.ghcr_domain, lab.ghcr_user) == ("ghcr.io", "")
     assert (lab.box, lab.box_version) == ("debian/trixie64", "13.20260519.1")
     assert lab.public_boxes == "https://pyt3r.github.io/stratvm/boxes"
@@ -75,58 +66,31 @@ def test_minimal_inventory_uses_defaults():
 
 
 def test_derived_defaults():
-    inventory = v2('[guest]\nslug = "acme"\n[hosts.desk]\n', DEV + '[[vms]]\nname = "two"\n')
+    inventory = lab_with('[guest]\nslug = "acme"\n[hosts.desk]\n', DEV + '[[vms]]\nname = "two"\n')
     assert inventory.lab.guest.work_dir == "/work/acme"
     assert inventory.lab.guest.compose_project == "acme"
     assert [vm.host for vm in inventory.vms] == ["desk", "desk"]
     assert [vm.order for vm in inventory.vms] == [10, 20]
-    assert v2('[boxes]\ncatalog = ""\n').lab.public_boxes == ""
+    assert lab_with('[boxes]\ncatalog = ""\n').lab.public_boxes == ""
 
 
-def test_public_is_stored_as_ghcr(tmp_path):
-    inventory = v2('[registry]\nsource = "public"\nstratvm_source = "public"\n')
-    profile = machine_profile(tmp_path, inventory, inventory.vm("dev"))
-    assert inventory.lab.image_source == "ghcr"
-    assert profile["bootstrap"]["STRATVM_SOURCE"] == "ghcr"
-    legacy = parse_inventory(LEGACY.replace('image_source = "registry"', 'image_source = "public"'))
-    assert legacy.lab.image_source == "ghcr"
+def test_public_source_is_kept():
+    assert lab_with('[registry]\nsource = "public"\n').lab.image_source == "public"
 
 
-def test_legacy_schema_keeps_its_rules():
-    assert parse_inventory("schema_version = 1\n" + LEGACY) == parse_inventory(LEGACY)
-    with pytest.raises(StratvmError, match="inventory lab is missing stratvm_image"):
-        parse_inventory('[lab]\ntailnet = "labnet-01"\n')
-    legacy = parse_inventory(LEGACY)
-    assert legacy.lab.public_boxes == ""
-    assert not any(vm.derive_urls for vm in legacy.vms)
+def test_schema_version_is_required():
+    with pytest.raises(StratvmError) as caught:
+        parse_inventory('[tailscale]\ntailnet = "labnet-01"\n')
+    assert str(caught.value) == (
+        "schema_version is required. This stratvm supports schema_version = 0."
+    )
 
 
-@pytest.mark.parametrize(
-    ("value", "message"),
-    [("3", "Upgrade stratvm"), ("0", "must be 1 or 2"), ('"2"', "integer"), ("true", "integer")],
-)
-def test_unsupported_schema_versions(value, message):
-    with pytest.raises(StratvmError, match=message):
+@pytest.mark.parametrize("value", ["1", "2", "3", "-1", '"0"', "false", "true", "0.0"])
+def test_unsupported_schema_versions(value):
+    with pytest.raises(StratvmError) as caught:
         parse_inventory(f"schema_version = {value}\n")
-
-
-def test_every_legacy_key_still_works_in_v2(tmp_path):
-    legacy = load_inventory(FIXTURES / "inventory.toml")
-    path = tmp_path / "inventory.toml"
-    path.write_text("schema_version = 2\n" + LEGACY)
-    moved, warnings = check_inventory(path)
-    present = [key for key in MOVED.values() if key in read_inventory(path)["lab"]]
-    assert len(warnings) == len(present)
-    assert "lab.image_source is deprecated. Use registry.source." in warnings
-    for key in present:
-        assert getattr(moved.lab, key) == getattr(legacy.lab, key)
-
-
-def test_alias_conflicts():
-    same = v2('[lab]\nimage_source = "ghcr"\n[registry]\nsource = "public"\n')
-    assert same.lab.image_source == "ghcr"
-    with pytest.raises(StratvmError, match="lab.box and boxes.default have different values"):
-        v2('[lab]\nbox = "a/b"\n[boxes]\ndefault = "c/d"\n')
+    assert str(caught.value).endswith("This stratvm supports schema_version = 0.")
 
 
 @pytest.mark.parametrize("platform", ["darwin", "linux"])
@@ -139,17 +103,17 @@ def test_auto_platform_matches_this_machine(tmp_path, platform):
 def test_several_hosts_need_explicit_settings():
     hosts = '[hosts.a]\nplatform = "darwin"\n[hosts.b]\n'
     with pytest.raises(StratvmError) as caught:
-        v2(hosts)
+        lab_with(hosts)
     assert "hosts.b.platform must be darwin or linux" in str(caught.value)
     assert "vms.dev.host is required" in str(caught.value)
     with pytest.raises(StratvmError, match="each needs hostname"):
-        v2(hosts + 'platform = "darwin"\n', DEV + 'host = "a"\n')
+        lab_with(hosts + 'platform = "darwin"\n', DEV + 'host = "a"\n')
     with pytest.raises(StratvmError, match="must be darwin or linux"):
-        v2('[hosts.a]\nplatform = "windows"\n')
+        lab_with('[hosts.a]\nplatform = "windows"\n')
 
 
 def test_other_default_box_floats(tmp_path):
-    inventory = v2('[boxes]\ndefault = "stratvm/agent"\n')
+    inventory = lab_with('[boxes]\ndefault = "stratvm/agent"\n')
     vm = inventory.vm("dev")
     assert inventory.box_pin(vm) == ("stratvm/agent", "")
     assert inventory.floating_lab_box(vm) == "stratvm/agent"
@@ -160,9 +124,9 @@ def test_other_default_box_floats(tmp_path):
     row = _box_rows(inventory, registry, vm, {"box": "stratvm/agent", "version": old})[0]
     assert row.latest == new
 
-    pinned = v2('[boxes]\ndefault = "stratvm/agent"\n', DEV + f'box_version = "{old}"\n')
+    pinned = lab_with('[boxes]\ndefault = "stratvm/agent"\n', DEV + f'box_version = "{old}"\n')
     assert not pinned.box_floats(pinned.vm("dev"))
-    assert not v2().box_floats(v2().vm("dev"))
+    assert not lab_with().box_floats(lab_with().vm("dev"))
 
 
 def test_box_builds_ask_for_a_version(tmp_path):
@@ -184,12 +148,7 @@ def test_token_needs_ghcr_user(tmp_path, action):
         getattr(lab, action)("dev")
     assert runner.calls == []
     write(tmp_path / "secrets" / "ghcr-token", "replace-with-github-token\n")
-    lab.require_ghcr_user(lab.inventory.vm("dev"))
-
-
-def test_login_is_skipped_without_a_user():
-    assert '[ -n "${GHCR_USER:-}" ]' in image_script(v2())
-    assert '-n "${GHCR_USER:-}"' in bootstrap_sh().read_text()
+    lab.require_ghcr_user()
 
 
 # URLs
@@ -227,7 +186,7 @@ def test_route_paths():
 
 
 def test_urls_follow_the_served_routes(tmp_path):
-    inventory = v2()
+    inventory = lab_with()
     vm = inventory.vm("dev")
     assert vm_urls(tmp_path, inventory, vm) == ()
     write(tmp_path / "vm/guest/docker-admin/routes.Caddyfile", APP_ROUTES)
@@ -239,7 +198,9 @@ def test_urls_follow_the_served_routes(tmp_path):
 
 
 def test_core_and_registry_urls(tmp_path):
-    inventory = v2('[lab]\ncore_vm = "dev"\nregistry_vm = "reg"\n', DEV + '[[vms]]\nname = "reg"\n')
+    inventory = lab_with(
+        '[lab]\ncore_vm = "dev"\nregistry_vm = "reg"\n', DEV + '[[vms]]\nname = "reg"\n'
+    )
     assert vm_urls(tmp_path, inventory, inventory.vm("dev")) == (BASE + "/", BASE + "/dozzle")
     reg = "https://stratvm-reg.labnet-01.ts.net"
     assert vm_urls(tmp_path, inventory, inventory.vm("reg")) == (
@@ -251,12 +212,12 @@ def test_core_and_registry_urls(tmp_path):
 
 
 def test_explicit_urls_override(tmp_path):
-    inventory = v2(vms=DEV + 'urls = ["/x/", "https://example.com/"]\n')
+    inventory = lab_with(vms=DEV + 'urls = ["/x/", "https://example.com/"]\n')
     assert vm_urls(tmp_path, inventory, inventory.vm("dev")) == (
         BASE + "/x/",
         "https://example.com/",
     )
-    off = v2('[lab]\ncore_vm = "dev"\n', DEV + "urls = []\n")
+    off = lab_with('[lab]\ncore_vm = "dev"\n', DEV + "urls = []\n")
     assert vm_urls(tmp_path, off, off.vm("dev")) == ()
 
 
@@ -277,7 +238,7 @@ def test_status_browser_and_tasks_use_derived_urls(tmp_path, capsys, monkeypatch
     assert BASE not in capsys.readouterr().out
     tasks = write_tasks(tmp_path, inventory).read_text()
     assert "Open Browser dev" in tasks and "Open Browser app" in tasks
-    labels = [task["label"] for task in render_tasks(v2(), tmp_path)["tasks"]]
+    labels = [task["label"] for task in render_tasks(lab_with(), tmp_path)["tasks"]]
     assert "Open Browser dev" not in labels
 
 
@@ -305,10 +266,12 @@ def test_status_browser_and_tasks_use_derived_urls(tmp_path, capsys, monkeypatch
         ('provision_tag = "admin"\n', DEV, "tag:name"),
         ('[boxes]\ndefault = "debian"\n', DEV, "not a box name"),
         ("", DEV + 'box_version = "a b"\n', "not a box version"),
-        ('[registry]\nstratvm_image = "Not An Image"\n', DEV, "not an image reference"),
+        ("", DEV + IMAGE + 'ghcr = "Not An Image"\n', "not an image reference"),
+        ('[registry]\nsource = "ghcr"\n', DEV, "must be public or registry"),
+        ('[registry]\nstratvm_image = "o/a"\n', DEV, "Unknown key registry.stratvm_image"),
+        ('[lab]\ntailnet = "x"\n', DEV, "Unknown key lab.tailnet"),
+        ('[lab]\nimage_source = "public"\n', DEV, "Unknown key lab.image_source"),
         ('[registry]\nsource = "s3"\n', DEV, "must be public or registry"),
-        ('[registry]\nstratvm_source = "s3"\n', DEV, "public, registry, or mount"),
-        ('[registry]\nstratvm_source = "registry"\n', DEV, "stratvm_registry_image is required"),
         ('[registry]\nsource = "registry"\n', DEV, "lab.registry_vm is required"),
         ('[boxes]\ndefault = "stratvm/agent"\ncatalog = ""\n', DEV, "lab.registry_vm is required"),
         ('[lab]\ncore_vm = "gone"\n', DEV, "lab.core_vm gone is not a VM"),
@@ -327,14 +290,14 @@ def test_status_browser_and_tasks_use_derived_urls(tmp_path, capsys, monkeypatch
         ),
     ],
 )
-def test_v2_errors(extra, vms, message):
+def test_schema_errors(extra, vms, message):
     with pytest.raises(StratvmError, match=message):
-        v2(extra, vms)
+        lab_with(extra, vms)
 
 
-def test_v2_reports_all_problems():
+def test_schema_reports_all_problems():
     with pytest.raises(StratvmError) as caught:
-        parse_inventory('schema_version = 2\n[[vms]]\nname = "dev"\ncpus = 0\nsync = "x"\n')
+        parse_inventory('schema_version = 0\n[[vms]]\nname = "dev"\ncpus = 0\nsync = "x"\n')
     text = str(caught.value)
     assert "3 problems" in text and "tailscale.tailnet is required" in text
 
@@ -342,22 +305,22 @@ def test_v2_reports_all_problems():
 def test_valid_image_references():
     digest = "sha256:" + "a" * 64
     for ref in ("stratvm", "localhost:5000/a/b:1.2", f"ghcr.io/o/app@{digest}"):
-        assert v2(f'[registry]\nstratvm_image = "{ref}"\n').lab.stratvm_image == ref
+        assert lab_with(vms=DEV + IMAGE + f'ghcr = "{ref}"\n').images[0].ghcr == ref
 
 
 @pytest.mark.parametrize(
     ("text", "message"),
     [
         ("[lab\n", "not valid TOML"),
-        ('lab = "x"\n', "lab must be a table"),
-        ("[hosts.a]\n", "hosts.a is missing platform"),
-        (LEGACY.replace("order = 10", 'order = "ten"', 1), "order must be an integer"),
-        (LEGACY.replace('tailnet = "labnet-01"', "tailnet = 5"), "lab.tailnet must be a string"),
-        (LEGACY.replace("order = 10", 'order = 10\nurls = "x"', 1), "list of strings"),
-        ('[vms]\nname = "dev"\n', "list of tables"),
+        ('schema_version = 0\nlab = "x"\n', "lab must be a table"),
+        ('schema_version = 0\nhosts = "x"\n', "hosts must be a table"),
+        ("schema_version = 0\n[tailscale]\ntailnet = 5\n", "tailscale.tailnet must be a string"),
+        ('schema_version = 0\n[tailscale]\ntailnet = ""\n', "tailscale.tailnet is empty"),
+        (HEAD + DEV + 'urls = "x"\n', "must be a list"),
+        (HEAD + DEV + '[[python]]\nname = "p"\n[[python]]\nname = "p"\n', "more than once"),
     ],
 )
-def test_legacy_parse_errors_are_readable(tmp_path, text, message):
+def test_parse_errors_are_readable(tmp_path, text, message):
     path = tmp_path / "inventory.toml"
     path.write_text(text)
     with pytest.raises(StratvmError, match=message):
@@ -365,9 +328,7 @@ def test_legacy_parse_errors_are_readable(tmp_path, text, message):
 
 
 def _warnings(root, text):
-    lab_dir(root, text)
-    inventory, warnings = check_inventory(root / "vm" / "inventory.toml")
-    return "\n".join(inventory_warnings(root, inventory, warnings))
+    return "\n".join(inventory_warnings(root, lab_dir(root, text)))
 
 
 def test_warnings(tmp_path):
@@ -381,8 +342,6 @@ def test_warnings(tmp_path):
     assert "old.ts.net" in found and "example.com" not in found
     (tmp_path / "vm/machines/dev/overlay").mkdir(parents=True)
     assert 'sync = "mount"' in _warnings(tmp_path, HEAD + DEV + 'sync = "mount"\n')
-    found = _warnings(tmp_path, LEGACY.replace("[lab]\n", "[lab]\ntypo = 1\n") + "[boxes]\n")
-    assert "Unknown key lab.typo" in found and "schema_version = 2" in found
 
 
 @pytest.mark.parametrize("command", [["validate"], ["host", "validate"]])
@@ -393,7 +352,7 @@ def test_validate_command(tmp_path, monkeypatch, capsys, command):
     write(path, HEAD.replace("labnet-01", "replace-with-tailnet") + DEV)
     assert main(command) == 0
     out = capsys.readouterr().out
-    assert "Warning:" in out and "is valid" in out
+    assert "Warning:" in out and "is valid (schema version 0, 1 VM)" in out
     assert sorted(item.name for item in tmp_path.rglob("*")) == ["inventory.toml", "vm"]
     path.write_text(HEAD + DEV + "cpus = 0\n")
     assert main(command) == 1
@@ -401,7 +360,7 @@ def test_validate_command(tmp_path, monkeypatch, capsys, command):
 
 
 def test_doctor_fails_on_invalid_inventory(tmp_path, capsys):
-    write(tmp_path / "vm" / "inventory.toml", "schema_version = 2\n")
+    write(tmp_path / "vm" / "inventory.toml", "schema_version = 0\n")
     code = doctor(
         Runner(),
         lambda name: f"/usr/bin/{name}",
@@ -421,7 +380,7 @@ def test_doctor_fails_on_invalid_inventory(tmp_path, capsys):
 def test_starter_is_minimal(tmp_path):
     assert init_lab(tmp_path).read_text() == (
         "# Tailscale hostname is stratvm-dev. The tag is tag:stratvm-dev.\n"
-        "schema_version = 2\n\n"
+        "schema_version = 0\n\n"
         '[lab]\ntitle = "stratvm"\n\n'
         '[tailscale]\ntailnet = "replace-with-tailnet"\n\n'
         '[[vms]]\nname = "dev"\n'

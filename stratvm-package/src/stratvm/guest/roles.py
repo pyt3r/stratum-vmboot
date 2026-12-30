@@ -9,7 +9,7 @@ from pathlib import Path
 from stratvm.artifacts import VERSION_LABEL, gather_report, render_json, render_table
 from stratvm.envfile import load, normalize_authkey, upsert
 from stratvm.errors import StratvmError
-from stratvm.guest.komodo import DockerNetworkTransport, KomodoClient
+from stratvm.guest.komodo import KomodoClient, NetnsTransport, netns_prefix
 from stratvm.guest.stack import (
     HELD_BACK,
     Compose,
@@ -22,7 +22,7 @@ from stratvm.guest.stack import (
     stack_images,
 )
 from stratvm.inventory import GuestLayout, load_inventory
-from stratvm.run import Runner
+from stratvm.secrets import has_token
 
 
 def _opt_dir(suffix):
@@ -60,6 +60,8 @@ class GuestPaths:
     secrets: Path = None
     ghcr_token: Path = None
     komodo: Path = Path("/etc/komodo")
+    # Prefix for the absolute /srv and /var paths. Tests point it at a temp dir.
+    root: Path = Path("/")
     stage_key: Path = Path("/run/komodo-onboarding-key")
     return_key: Path = Path("/run/komodo-onboarding-key.return")
     slug: str = ""
@@ -81,6 +83,7 @@ class GuestPaths:
         self.secrets = Path(self.secrets)
         self.ghcr_token = Path(self.ghcr_token)
         self.komodo = Path(self.komodo)
+        self.root = Path(self.root)
         self.stage_key = Path(self.stage_key)
         self.return_key = Path(self.return_key)
 
@@ -124,33 +127,21 @@ def guest_layout(paths, vm_env=None):
     return GuestLayout(slug=slug, work_dir=work, compose_project=project)
 
 
-def _periphery_has_key(runner, image, paths, vm_env=None):
-    key = guest_layout(paths, vm_env).volume_key()
-    result = runner.run(
-        [
-            "docker",
-            "run",
-            "--rm",
-            "-v",
-            f"{key}:/periphery.key:ro",
-            image,
-            "internal",
-            "nonempty",
-            "/periphery.key",
-        ]
-    )
-    return result.code == 0
+def _rooted(paths, absolute):
+    return paths.root / absolute.lstrip("/")
+
+
+def _periphery_has_key(paths, vm_env=None):
+    key = _rooted(paths, guest_layout(paths, vm_env).volume_key())
+    try:
+        return key.is_file() and key.stat().st_size > 0
+    except OSError:
+        return False
 
 
 def _ghcr_login(runner, domain, user, pat_file):
     path = Path(pat_file)
-    if not path.is_file() or path.stat().st_size == 0:
-        print(f"Missing {path}, so the guest did not log in to GHCR.")
-        return ""
     token = "".join(path.read_text().split())
-    if not token or token == "replace-with-github-token":
-        print("secrets/ghcr-token is empty, so the guest did not log in to GHCR.")
-        return ""
     _chmod(path)
     result = runner.run(
         ["docker", "login", domain, "-u", user, "--password-stdin"],
@@ -181,7 +172,7 @@ def _pull_images(runner, work, vm_env):
 
 
 def _guest_profiles(vm_env):
-    return profiles_for(vm_env.get("STRATVM_ROLE", ""), vm_env)
+    return profiles_for(vm_env)
 
 
 def _has_profile(vm_env, name):
@@ -210,10 +201,7 @@ def _name_prefix(vm_env):
 
 def _client(runner, container_id, transport, sleep, attempts, vm_env=None):
     if transport is None:
-        image = os.environ.get("STRATVM_IMAGE", "")
-        if not image:
-            raise StratvmError("STRATVM_IMAGE is empty.")
-        transport = DockerNetworkTransport(runner, image, container_id)
+        transport = NetnsTransport(runner, container_id)
     client = KomodoClient(
         transport,
         domain=os.environ.get("GHCR_DOMAIN", "ghcr.io"),
@@ -261,36 +249,21 @@ def _publish_key(paths, key):
     _chmod(paths.return_key)
 
 
-def _onboarding_for_periphery(paths, runner, image, vm_env=None):
+def _onboarding_for_periphery(paths, vm_env=None):
     staged = _read_staged(paths.stage_key)
     if staged:
         return staged
-    if image and _periphery_has_key(runner, image, paths, vm_env):
+    if _periphery_has_key(paths, vm_env):
         print("Periphery already has a key. This run will not send the onboarding key.")
     return ""
 
 
-def _ensure_stores(runner, image, paths, vm_env=None):
-    if not image:
-        raise StratvmError("STRATVM_IMAGE is empty.")
-    stores = guest_layout(paths, vm_env).stores
-    result = runner.run(
-        [
-            "docker",
-            "run",
-            "--rm",
-            "-v",
-            "/srv:/srv",
-            "--entrypoint",
-            "mkdir",
-            image,
-            "-p",
-            *stores,
-        ],
-        check=False,
-    )
-    if result.code != 0:
-        raise StratvmError(result.detail("Could not create the registry stores."))
+def _ensure_stores(paths, vm_env=None):
+    for store in guest_layout(paths, vm_env).stores:
+        try:
+            _rooted(paths, store).mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise StratvmError(f"Could not create {store}. {exc}") from exc
 
 
 def _guests(vm_env):
@@ -300,11 +273,7 @@ def _guests(vm_env):
 
 
 def _ghcr_account(paths):
-    path = Path(paths.ghcr_token)
-    if not path.is_file():
-        return False
-    token = "".join(path.read_text().split())
-    return bool(token) and token != "replace-with-github-token"
+    return has_token(paths.ghcr_token)
 
 
 def _core_stack_servers(vm_env):
@@ -364,7 +333,6 @@ def update_guest(paths, runner, *, expect_vm="", transport=None, sleep=None, att
     if expect_vm and vm_env["STRATVM_VM"] != expect_vm:
         raise StratvmError(f"This guest is {vm_env['STRATVM_VM']}, not {expect_vm}.")
     domain = os.environ.get("GHCR_DOMAIN", "ghcr.io")
-    image = os.environ.get("STRATVM_IMAGE", "")
     extra = {"TS_AUTHKEY": auth, "PERIPHERY_ONBOARDING_KEY": ""}
     managed = _has_profile(vm_env, "managed")
     hub = _has_profile(vm_env, "hub")
@@ -382,7 +350,7 @@ def update_guest(paths, runner, *, expect_vm="", transport=None, sleep=None, att
     if hub:
         hub_client = _admin_hub(paths, runner, vm_env, names, stack, transport, sleep, attempts)
     elif managed:
-        staged = _onboarding_for_periphery(paths, runner, image, vm_env)
+        staged = _onboarding_for_periphery(paths, vm_env)
         stack.extra["PERIPHERY_ONBOARDING_KEY"] = staged
     if managed:
         stack.run(["up", "-d", "--force-recreate", "--no-deps", "periphery"])
@@ -402,7 +370,7 @@ def update_guest(paths, runner, *, expect_vm="", transport=None, sleep=None, att
             "Paste a reusable key that includes that tag, then run this again."
         )
     if registry:
-        _ensure_stores(runner, image, paths, vm_env)
+        _ensure_stores(paths, vm_env)
         stack.run(
             [
                 "up",
@@ -515,30 +483,10 @@ def _relay_env_key(host_name):
     return "RELAY_SSH_" + host_name.upper().replace("-", "_")
 
 
-def _guest_pulls_ghcr(paths):
-    if os.environ.get("STRATVM_SOURCE", "") == "ghcr":
-        return True
-    vm_env_path = paths.generated / "vm.env"
-    if not vm_env_path.is_file():
-        return False
-    domain = os.environ.get("GHCR_DOMAIN", "ghcr.io")
-    prefix = domain + "/"
-    return any(
-        value.startswith(prefix)
-        for key, value in load(vm_env_path).items()
-        if key.startswith("STRATVM_IMAGE_")
-    )
-
-
 def _login_for_pull(paths, runner):
-    if not _guest_pulls_ghcr(paths):
-        return
-    domain = os.environ.get("GHCR_DOMAIN", "ghcr.io")
     user = os.environ.get("GHCR_USER", "")
-    if not user:
-        print("GHCR_USER is empty, so the guest did not log in to GHCR.")
-        return
-    _ghcr_login(runner, domain, user, paths.ghcr_token)
+    if user and has_token(paths.ghcr_token):
+        _ghcr_login(runner, os.environ.get("GHCR_DOMAIN", "ghcr.io"), user, paths.ghcr_token)
 
 
 def _collect_images(paths, runner):
@@ -550,7 +498,7 @@ def _collect_images(paths, runner):
     if not role:
         raise StratvmError(f"STRATVM_ROLE is empty in {vm_env_path}.")
     stack = _compose(runner, paths, {}, vm_env)
-    profiles = profiles_for(role, vm_env)
+    profiles = profiles_for(vm_env)
     images = []
     seen = set()
     _add_images(images, seen, stack.config_images(profiles))
@@ -566,14 +514,6 @@ def _collect_images(paths, runner):
         projects.append((name, run_dir))
     expanded = [_expand_image(line, vm_env) for line in listed_lines(paths.work / "images")]
     _add_images(images, seen, expanded)
-    source = os.environ.get("STRATVM_SOURCE", "")
-    stratvm_image = os.environ.get("STRATVM_IMAGE", "")
-    if source == "mount":
-        pass
-    elif source in {"ghcr", "registry"} and not stratvm_image:
-        raise StratvmError("STRATVM_IMAGE is empty.")
-    elif stratvm_image:
-        _add_images(images, seen, [stratvm_image])
     return stack, images, stack.config_services(profiles), projects
 
 
@@ -616,18 +556,7 @@ def _pull_listed(runner, images):
         print(f"Pulling {image}.")
         result = runner.run(["docker", "pull", image], check=False)
         if result.code != 0:
-            fallback = os.environ.get("STRATVM_FALLBACK_IMAGE", "")
-            stratvm_image = os.environ.get("STRATVM_IMAGE", "")
-            if image == stratvm_image and fallback:
-                print(f"Falling back to {fallback}.")
-                pulled = runner.run(["docker", "pull", fallback], check=False)
-                if pulled.code != 0:
-                    raise StratvmError(pulled.detail(f"Could not pull {fallback}."))
-                tagged = runner.run(["docker", "tag", fallback, image], check=False)
-                if tagged.code != 0:
-                    raise StratvmError(tagged.detail(f"Could not tag {image}."))
-            else:
-                raise StratvmError(result.detail(f"Could not pull {image}."))
+            raise StratvmError(result.detail(f"Could not pull {image}."))
         after = _label_version(runner, image)
         after_text = _shown_version(image, after, present=True)
         print(f"Pulled {image}. {before_text} -> {after_text}")
@@ -719,10 +648,7 @@ def _registry_fetch(paths, runner):
     container_id = stack.service_id("tailscale")
     if not container_id:
         raise StratvmError("The tailscale container is not running.")
-    image = os.environ.get("STRATVM_IMAGE", "")
-    if not image:
-        raise StratvmError("STRATVM_IMAGE is empty.")
-    transport = DockerNetworkTransport(runner, image, container_id)
+    transport = NetnsTransport(runner, container_id)
     inventory = load_inventory(Path(paths.work) / "vm" / "inventory.toml")
     inventory.require_registry()
     base = inventory.lab.registry_url
@@ -787,9 +713,6 @@ def relay(paths, runner, args, *, capture=False):
     target = vm_env.get(key_name, "")
     if not target:
         raise StratvmError(f"{key_name} is empty in vm.env.")
-    image = os.environ.get("STRATVM_IMAGE", "")
-    if not image:
-        raise StratvmError("STRATVM_IMAGE is empty.")
     stdin = None
     if command[0] in {"create", "update"}:
         key = load(paths.secrets / "komodo.env").get("KOMODO_ONBOARDING_KEY", "").strip()
@@ -801,20 +724,22 @@ def relay(paths, runner, args, *, capture=False):
     container_id = stack.service_id("tailscale")
     if not container_id:
         raise StratvmError("The tailscale container is not running.")
+    keys = paths.secrets / "komodo-relay"
+    private = keys / "id_ed25519"
+    _chmod(private)
     result = runner.run(
         [
-            "docker",
-            "run",
-            "--rm",
-            "-i",
-            f"--network=container:{container_id}",
-            "-v",
-            f"{paths.secrets}/komodo-relay:/opt/komodo-relay:ro",
-            "-e",
-            f"RELAY_SSH={target}",
-            image,
-            "internal",
+            *netns_prefix(runner, container_id),
             "ssh",
+            "-i",
+            str(private),
+            "-o",
+            f"UserKnownHostsFile={keys / 'known_hosts'}",
+            "-o",
+            "StrictHostKeyChecking=yes",
+            "-o",
+            "BatchMode=yes",
+            target,
             *command,
         ],
         input=stdin,
@@ -822,34 +747,4 @@ def relay(paths, runner, args, *, capture=False):
     )
     if capture:
         return result
-    return result.code
-
-
-def ssh_relay(args, runner=None, environ=None):
-    args = list(args)
-    if args[:1] == ["--"]:
-        args = args[1:]
-    runner = runner or Runner()
-    environ = os.environ if environ is None else environ
-    target = environ.get("RELAY_SSH", "")
-    if not target:
-        raise StratvmError("RELAY_SSH is empty.")
-    if not args:
-        raise StratvmError("Name a host command to run.")
-    result = runner.run(
-        [
-            "ssh",
-            "-i",
-            "/opt/komodo-relay/id_ed25519",
-            "-o",
-            "UserKnownHostsFile=/opt/komodo-relay/known_hosts",
-            "-o",
-            "StrictHostKeyChecking=yes",
-            "-o",
-            "BatchMode=yes",
-            target,
-            *args,
-        ],
-        stream=True,
-    )
     return result.code

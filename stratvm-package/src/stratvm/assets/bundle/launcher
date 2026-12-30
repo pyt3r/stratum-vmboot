@@ -1,0 +1,13 @@
+#!/bin/sh
+# Guest launcher. Installed as /usr/local/bin/stratvm.
+# The clean environment keeps the caller's variables out of Docker Compose.
+set -eu
+if [ "$(id -u)" -ne 0 ]; then
+  echo "Run stratvm as root in the guest: sudo stratvm $*" >&2
+  exit 1
+fi
+exec env -i \
+  PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+  HOME=/root \
+  LANG=C.UTF-8 \
+  /usr/bin/python3 -I -u /usr/local/lib/stratvm/current/entry.py "$@"

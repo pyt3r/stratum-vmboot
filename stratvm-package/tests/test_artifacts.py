@@ -61,8 +61,7 @@ def test_action_rules_for_boxes_images_containers_and_wheels():
     assert box.action == "stratvm-create-and-wait-uat (rebuilds VM)"
     assert rows[("dev", "box", "lab/agent")].action == "-"
     assert rows[("admin", "box", "debian/trixie64")].action == "Create VM admin"
-    assert rows[("registry", "package", "stratvm")].current == "ghcr, not compared"
-    assert rows[("dev", "image", "stratvm:latest")].action == "stratvm-pull-images-dev"
+    assert rows[("dev", "image", "tool:latest")].action == "stratvm-pull-images-dev"
     container = rows[("uat", "container", "app-app-1")]
     assert container.behind == "1"
     assert container.action == "stratvm-update-containers-uat"
@@ -76,8 +75,7 @@ def test_action_rules_for_boxes_images_containers_and_wheels():
     assert refresh.current == MID
     assert refresh.latest == WHEEL
     assert refresh.action == "stratvm-refresh-and-wait-uat"
-    publish = rows[("-", "package", "stratvm")]
-    assert publish.action == "Package & Push Images (all)"
+    assert all(row.vm != "-" for row in rows.values())
     scoped = report_rows(inventory, _registry(), _guests(), vm="dev")
     assert all(row.vm == "dev" for row in scoped)
 
@@ -86,23 +84,36 @@ def test_gather_matches_digests_and_reports_a_refused_host():
     inventory = load_inventory(ROOT / "inventory.toml")
     rows = gather_report(inventory, _fetch, _read, _box_status)
     by_key = {(row.vm, row.kind, row.artifact): row for row in rows}
-    image = by_key[("dev", "image", "stratvm:latest")]
+    image = by_key[("dev", "image", "tool:latest")]
     assert image.current == OLD
     assert image.behind == "1"
     assert image.action == "stratvm-pull-images-dev"
     assert by_key[("uat-linux", "box", "lab/agent")].current == "host refused box-status"
     assert by_key[("uat", "vm", "-")].current == "stopped"
-    assert by_key[("registry", "package", "stratvm")].current == "ghcr, not compared"
+    same = by_key[("admin", "package", "stratvm")]
+    assert (same.current, same.latest, same.behind, same.action) == (NEW, NEW, "0", "-")
+    stale = by_key[("dev", "package", "stratvm")]
+    assert (stale.current, stale.latest, stale.behind) == (OLD, NEW, "1")
+    assert stale.action == "stratvm-update-and-wait-dev"
+    missing = by_key[("registry", "package", "stratvm")]
+    assert (missing.current, missing.action) == ("unknown", "stratvm-update-and-wait-registry")
 
 
-def test_ghcr_mode_skips_wheel_rows_and_does_not_compare_images(tmp_path):
+def test_cli_row_shows_digests_when_versions_match():
+    inventory = load_inventory(ROOT / "inventory.toml")
+    guests = _guests()
+    guests["admin"]["cli"] = {"version": "0.0.0", "digest": "a" * 64}
+    guests["admin"]["host_cli"] = {"version": "0.0.0", "digest": "b" * 64}
+    rows = report_rows(inventory, _registry(), guests, vm="admin")
+    row = next(row for row in rows if row.artifact == "stratvm")
+    assert (row.current, row.latest) == ("0.0.0+aaaaaaaa", "0.0.0+bbbbbbbb")
+    assert row.action == "Update VM admin"
+
+
+def test_public_mode_skips_wheel_rows_and_does_not_compare_images(tmp_path):
     path = tmp_path / "inventory.toml"
     text = (ROOT / "inventory.toml").read_text()
-    path.write_text(
-        text.replace('stratvm_source = "registry"', 'stratvm_source = "ghcr"').replace(
-            'image_source = "registry"', 'image_source = "ghcr"'
-        )
-    )
+    path.write_text(text.replace('source = "registry"', 'source = "public"'))
     inventory = load_inventory(path)
     guests = _guests()
     guests["uat"]["images"] = [
@@ -116,12 +127,11 @@ def test_ghcr_mode_skips_wheel_rows_and_does_not_compare_images(tmp_path):
     rows = {
         (row.vm, row.kind, row.artifact): row for row in report_rows(inventory, _registry(), guests)
     }
-    assert rows[("dev", "package", "stratvm")].current == "ghcr, not compared"
-    assert rows[("uat", "image", "app:latest")].current == "ghcr, not compared"
+    assert rows[("uat", "image", "app:latest")].current == "public, not compared"
     assert ("uat", "package", "app-package") not in rows
     assert ("-", "package", "stratvm") not in rows
     container = rows[("uat", "container", "app-app-1")]
-    assert container.current == "ghcr, not compared"
+    assert container.current == "public, not compared"
     assert container.action == "stratvm-update-containers-uat"
 
 
@@ -149,13 +159,13 @@ def _registry():
         "boxes": {"lab/agent": [OLD, NEW], "debian/trixie64": [PIN]},
         "wheels": {
             "app-package": [MID, WHEEL],
-            "stratvm": [MID, NEW],
+            "tool": [MID, NEW],
         },
         "images": {
-            "stratvm": {
+            "tool": {
                 "tags": [OLD, NEW, "latest"],
                 "version": NEW,
-                "packages": {"stratvm": MID},
+                "packages": {"tool": MID},
                 "digests": {f"sha256:{OLD}": OLD, f"sha256:{NEW}": NEW},
             },
             "app": {
@@ -169,9 +179,9 @@ def _registry():
 
 
 def _guests():
-    stratvm = {
-        "name": "stratvm",
-        "reference": "registry.example/lab/stratvm:latest",
+    tool = {
+        "name": "tool",
+        "reference": "registry.example/lab/tool:latest",
         "id": "sha256:local",
         "version": OLD,
     }
@@ -187,11 +197,11 @@ def _guests():
             "box": "debian/trixie64",
             "version": "13.20260519.0",
             "inspected": True,
-            "images": [stratvm],
+            "images": [tool],
             "containers": [
                 {
                     "name": "lab-komodo-1",
-                    "image": "stratvm",
+                    "image": "tool",
                     "version": OLD,
                     "image_id": "sha256:local",
                     "local_id": "sha256:local",
@@ -212,7 +222,7 @@ def _guests():
             "box": "lab/agent",
             "version": NEW,
             "inspected": True,
-            "images": [stratvm],
+            "images": [tool],
             "containers": [],
         },
         "uat": {
@@ -220,7 +230,7 @@ def _guests():
             "box": "lab/agent",
             "version": OLD,
             "inspected": True,
-            "images": [stratvm, hello],
+            "images": [tool, hello],
             "containers": [
                 {
                     "name": "app-app-1",
@@ -247,15 +257,15 @@ def _fetch(path, headers=None):
         return 200, {}, json.dumps({"versions": [{"version": OLD}, {"version": NEW}]})
     if path == "/boxes/debian/trixie64/catalog.json":
         return 200, {}, json.dumps({"versions": [{"version": PIN}]})
-    if path == "/pypi/simple/stratvm/":
-        return 200, {}, f'<a href="stratvm-{MID}-py3-none-any.whl">x</a>'
+    if path == "/pypi/simple/tool/":
+        return 200, {}, f'<a href="tool-{MID}-py3-none-any.whl">x</a>'
     if path == "/pypi/simple/app-package/":
         return 200, {}, f'<a href="app_package-{WHEEL}-py3-none-any.whl">x</a>'
-    if path == "/v2/lab/stratvm/tags/list":
+    if path == "/v2/lab/tool/tags/list":
         return 200, {}, json.dumps({"tags": ["latest", OLD, NEW]})
     if path == "/v2/lab/app/tags/list":
         return 200, {}, json.dumps({"tags": ["latest", NEW]})
-    if path.startswith("/v2/lab/stratvm/manifests/"):
+    if path.startswith("/v2/lab/tool/manifests/"):
         tag = path.rsplit("/", 1)[-1]
         digest = f"sha256:{OLD}" if tag == OLD else f"sha256:{NEW}"
         body = json.dumps({"config": {"digest": "sha256:config"}})
@@ -279,9 +289,9 @@ def _read(method, params):
         return [
             {
                 "id": "sha256:local",
-                "name": "stratvm:latest",
-                "tags": ["registry.example/lab/stratvm:latest"],
-                "digests": [f"registry.example/lab/stratvm@sha256:{OLD}"],
+                "name": "tool:latest",
+                "tags": ["registry.example/lab/tool:latest"],
+                "digests": [f"registry.example/lab/tool@sha256:{OLD}"],
             }
         ]
     if method == "InspectDockerImage":
@@ -298,9 +308,11 @@ def _box_status(host):
         0,
         json.dumps(
             {
+                "cli": {"version": NEW, "digest": "b" * 64},
                 "vms": [
                     {
                         "name": "admin",
+                        "cli": {"version": NEW, "digest": "b" * 64},
                         "state": "running",
                         "box": "debian/trixie64",
                         "version": PIN,
@@ -313,6 +325,7 @@ def _box_status(host):
                     },
                     {
                         "name": "dev",
+                        "cli": {"version": OLD, "digest": "a" * 64},
                         "state": "running",
                         "box": "lab/agent",
                         "version": NEW,
@@ -323,7 +336,7 @@ def _box_status(host):
                         "box": "lab/agent",
                         "version": OLD,
                     },
-                ]
+                ],
             }
         ),
     )

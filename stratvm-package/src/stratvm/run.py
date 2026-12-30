@@ -40,3 +40,16 @@ class Runner:
         if check and result.code != 0:
             raise StratvmError(result.detail(f"{args[0]} failed"))
         return result
+
+    def lines(self, args, emit):
+        """Pass each line of combined output to `emit` and return the exit code."""
+        with subprocess.Popen(
+            args,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+        ) as process:
+            for line in process.stdout:
+                emit(line if line.endswith(b"\n") else line + b"\n")
+            code = process.wait()
+        return 128 - code if code < 0 else code

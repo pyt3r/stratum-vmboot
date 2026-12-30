@@ -101,9 +101,9 @@ def test_common_rb_reads_the_profile():
     assert ':discard => "unmap"' in common
     assert "qe.ssh_auto_correct = true" in common
     assert "fstrim -av" in common
-    assert "ghcr-token" in common
+    assert "ghcr" not in common
+    assert "stratvm-src" not in common
     assert "/root/.docker" in common
-    assert "docker logout ghcr.io" in common
     assert "def self.builder" in common
     assert "STRATVM_BUILD_PARENT_VERSION" in common
     assert "def self.guest_dir" in common
@@ -129,7 +129,6 @@ def test_init_then_render_has_no_lab_paths(tmp_path):
         profile,
     ]
     joined = "\n".join(texts)
-    assert inventory.lab.stratvm_image == "pyt3r/stratvm:latest"
     assert "ghcr.io/pyt3r/stratvm" not in (tmp_path / "vm" / "inventory.toml").read_text()
     assert inventory.lab.guest.slug == "stratvm"
     assert inventory.lab.guest.work_dir == "/work/stratvm"

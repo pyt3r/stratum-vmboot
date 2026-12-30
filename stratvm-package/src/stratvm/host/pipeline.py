@@ -26,10 +26,10 @@ class Pipeline:
             raise StratvmError(f"{vm.name} does not have release = true.")
         role = box_role(self.lab.inventory, vm)
         if self.lab.is_local(vm):
-            self.lab.require_ghcr_user(vm)
+            self.lab.require_ghcr_user()
         self._ensure_foundations()
         stamp = self.stamp or utc_stamp()
-        if not _ghcr_mode(self.lab.inventory.lab):
+        if not _public_mode(self.lab.inventory.lab):
             self.publisher.python("", stamp)
             self.publisher.image("", stamp)
         lab = self.lab.inventory.lab
@@ -56,9 +56,9 @@ class Pipeline:
         self._ensure_foundations()
         self._require_exists(vm)
         refresh = self.lab.inventory.refresh_images()
-        if _ghcr_mode(self.lab.inventory.lab):
+        if _public_mode(self.lab.inventory.lab):
             names = ", ".join(item.name for item in refresh) or "refresh"
-            print(f"The GHCR {names} image comes from CI.")
+            print(f"The public {names} image comes from CI.")
         else:
             stamp = self.stamp or utc_stamp()
             packages = []
@@ -87,8 +87,8 @@ class Pipeline:
         update_local_box(self.lab, vm, self.lab.inventory.lab.box_name(role))
 
 
-def _ghcr_mode(lab):
-    return lab.image_source == "ghcr" and lab.stratvm_source == "ghcr"
+def _public_mode(lab):
+    return lab.image_source == "public"
 
 
 def update_local_box(lab, vm, box):

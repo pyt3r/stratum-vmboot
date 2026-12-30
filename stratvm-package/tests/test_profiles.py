@@ -15,16 +15,22 @@ from stratvm.secrets import prepare
 ROOT = Path(__file__).resolve().parent / "fixtures"
 
 PLAIN = """
+schema_version = 0
+
 [lab]
+
+[tailscale]
 tailnet = "labnet-01"
-stratvm_image = "ghcr.io/example/stratvm:latest"
-stratvm_source = "ghcr"
-image_source = "ghcr"
-box = "debian/trixie64"
-box_version = "13.20260519.1"
-ghcr_domain = "ghcr.io"
-ghcr_user = "example"
 name_prefix = "lab"
+
+[registry]
+source = "public"
+ghcr_user = "example"
+
+[boxes]
+default = "debian/trixie64"
+version = "13.20260519.1"
+catalog = ""
 
 [hosts.macbook]
 platform = "darwin"
@@ -73,7 +79,7 @@ def json_actions_empty(inventory):
 
 
 def test_admin_without_registry(tmp_path):
-    text = PLAIN.replace('name_prefix = "lab"\n', 'name_prefix = "lab"\ncore_vm = "admin"\n')
+    text = PLAIN.replace("[lab]\n", '[lab]\ncore_vm = "admin"\n')
     text += """
 [[vms]]
 name = "admin"
@@ -109,8 +115,8 @@ def test_backup_procedure_relays_to_the_registry_host():
 
 
 def test_registry_without_admin(tmp_path):
-    text = PLAIN.replace('box = "debian/trixie64"', 'box = "lab/agent"')
-    text = text.replace('name_prefix = "lab"\n', 'name_prefix = "lab"\nregistry_vm = "registry"\n')
+    text = PLAIN.replace('default = "debian/trixie64"', 'default = "lab/agent"')
+    text = text.replace("[lab]\n", '[lab]\nregistry_vm = "registry"\n')
     text += """
 [[vms]]
 name = "registry"
@@ -150,8 +156,8 @@ def test_secrets_outside_the_repo(tmp_path):
     token = outside / "token"
     secrets = outside / "solo"
     text = PLAIN.replace(
-        'name_prefix = "lab"\n',
-        f'name_prefix = "lab"\nghcr_token = "{token}"\n',
+        "[registry]\n",
+        f'[registry]\nghcr_token = "{token}"\n',
     )
     text = text.replace(
         "memory = 2048\n",
@@ -171,7 +177,7 @@ def test_secrets_outside_the_repo(tmp_path):
     assert not (root / "secrets").exists()
     profile = machine_profile(root, inventory, inventory.vm("solo"))
     assert profile["secrets_dir"] == str(secrets.resolve())
-    assert profile["ghcr_token"] == str(token.resolve())
+    assert inventory.lab.token_path(root) == token
     assert "token-value" not in str(profile)
 
 
@@ -201,15 +207,15 @@ hostname = "mac-b"
 
 
 def test_stratvm_box_without_registry_is_rejected(tmp_path):
-    text = PLAIN.replace('box = "debian/trixie64"', 'box = "stratvm/agent"')
+    text = PLAIN.replace('default = "debian/trixie64"', 'default = "stratvm/agent"')
     with pytest.raises(StratvmError, match="registry_vm"):
         _write(tmp_path, text)
 
 
 def test_public_catalog_stratvm_box_needs_no_registry(tmp_path):
-    text = PLAIN.replace(
-        'box = "debian/trixie64"\n',
-        'box = "stratvm/agent"\npublic_boxes = "https://example.test/boxes"\n',
+    text = PLAIN.replace('default = "debian/trixie64"', 'default = "stratvm/agent"').replace(
+        'catalog = ""\n',
+        'catalog = "https://example.test/boxes"\n',
     )
     inventory = _write(tmp_path, text)
     assert inventory.lab.registry_vm == ""
@@ -217,7 +223,7 @@ def test_public_catalog_stratvm_box_needs_no_registry(tmp_path):
     assert inventory.lab.box == "stratvm/agent"
 
 
-def test_old_guest_env_still_starts_periphery(tmp_path):
+def test_guest_env_without_profiles_starts_no_periphery(tmp_path):
     paths = GuestPaths(
         work=tmp_path / "work",
         generated=tmp_path / "generated",
@@ -253,7 +259,7 @@ def test_old_guest_env_still_starts_periphery(tmp_path):
 
     runner = FakeRunner()
     assert update_guest(paths, runner, attempts=1) == 0
-    assert any(call["args"][-1] == "periphery" for call in runner.calls)
+    assert not any(call["args"][-1] == "periphery" for call in runner.calls)
 
 
 def test_plain_guest_starts_listed_stacks(tmp_path):
@@ -307,8 +313,8 @@ def test_plain_guest_starts_listed_stacks(tmp_path):
 def test_public_catalog_is_preferred_and_registry_is_the_fallback(tmp_path):
     text = (ROOT / "inventory.toml").read_text()
     text = text.replace(
-        'box = "debian/trixie64"\n',
-        'box = "debian/trixie64"\npublic_boxes = "https://example.test/boxes"\n',
+        'catalog = ""\n',
+        'catalog = "https://example.test/boxes"\n',
     )
     inventory = _write(tmp_path, text)
     dev = inventory.vm("dev")
@@ -324,14 +330,6 @@ def test_public_catalog_is_preferred_and_registry_is_the_fallback(tmp_path):
     )
     fallback = machine_profile(tmp_path, inventory, dev, probe=lambda _url: 0)
     assert fallback["box_url"] == f"{inventory.lab.boxes_url}/lab/agent/catalog.json"
-    source, image = inventory.lab.stratvm_for(dev)
-    assert source == "registry"
-    assert inventory.lab.stratvm_fallback(dev) == ""
-    ghcr = _write(
-        tmp_path,
-        text.replace('stratvm_source = "registry"', 'stratvm_source = "ghcr"'),
-    )
-    assert ghcr.lab.stratvm_fallback(ghcr.vm("dev")) == ghcr.lab.stratvm_registry_image
 
 
 def test_init_refuses_to_overwrite(tmp_path):
@@ -340,7 +338,6 @@ def test_init_refuses_to_overwrite(tmp_path):
     inventory = load_inventory(path)
     assert len(inventory.vms) == 1
     assert inventory.lab.core_vm == ""
-    assert inventory.lab.stratvm_image == "pyt3r/stratvm:latest"
     assert inventory.lab.box == "debian/trixie64"
     catalog = inventory.lab.public_catalog_url(inventory.lab.box)
     assert catalog.endswith("/boxes/debian/trixie64.json")
@@ -379,7 +376,7 @@ def test_render_writes_profiles_and_vagrantfiles(tmp_path):
 
 
 def test_one_core_vm_is_its_own_stack_server(tmp_path):
-    text = PLAIN.replace('name_prefix = "lab"\n', 'name_prefix = "lab"\ncore_vm = "solo"\n')
+    text = PLAIN.replace("[lab]\n", '[lab]\ncore_vm = "solo"\n')
     inventory = _write(tmp_path, text)
     env = render_vm_env(inventory, inventory.vm("solo"))
     assert "STRATVM_PROFILES=hub,managed" in env
@@ -390,18 +387,15 @@ def test_core_and_registry_still_use_the_core_as_the_stack_server(tmp_path):
     inventory = _write(
         tmp_path,
         """
+schema_version = 0
+
 [lab]
-tailnet = "labnet-01"
-stratvm_image = "ghcr.io/example/stratvm:latest"
-stratvm_source = "ghcr"
-image_source = "ghcr"
-box = "debian/trixie64"
-box_version = "13.20260519.1"
-ghcr_domain = "ghcr.io"
-ghcr_user = "example"
-name_prefix = "lab"
 core_vm = "admin"
 registry_vm = "registry"
+
+[tailscale]
+tailnet = "labnet-01"
+name_prefix = "lab"
 
 [hosts.macbook]
 platform = "darwin"
