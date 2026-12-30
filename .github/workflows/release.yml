@@ -2,8 +2,9 @@
 # the images, both boxes, and the Vagrant catalog, in that order. Every artifact
 # uses MAJOR.MINOR.<UTC stamp>. People set MAJOR.MINOR in pyproject.toml with
 # patch 0. The workflow creates the matching vMAJOR.MINOR.<stamp> tag.
-# CI in this workflow does not deploy Pages. The pages job writes the catalogs
-# and coverage.json after the new release exists, so that run has one Pages artifact.
+# CI in this workflow does not deploy Pages. The pages job writes the catalogs,
+# coverage.json, and the HTML coverage report after the new release exists, so
+# that run has one Pages artifact.
 #
 # Nothing is published unless the run is on master and the repository variable
 # PUBLIC_RELEASE is 'true'. Every other run builds and boot-tests everything and
@@ -251,7 +252,12 @@ jobs:
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           name: coverage
-          path: site
+          path: coverage-artifact
+      - name: Assemble coverage on the Pages site
+        run: |
+          mkdir -p site/coverage
+          cp coverage-artifact/coverage.json site/coverage.json
+          cp -a coverage-artifact/htmlcov/. site/coverage/
       - name: Write the Vagrant catalogs
         env:
           GH_TOKEN: ${{ github.token }}
