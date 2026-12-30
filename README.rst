@@ -96,17 +96,15 @@ Requirements
 Quick start
 -----------
 
-Install the CLI with pipx or uv. On Linux you can also run ``bash scripts/install.sh`` from this repository.
+On macOS, install the CLI with Homebrew. ``pipx install vmboot`` and ``uv tool install vmboot`` are the Python install paths. On Linux you can also run ``bash scripts/install.sh`` from this repository. Do not use a global ``pip install``.
 
 .. code-block:: bash
 
-    pipx install vmboot
+    brew install pyt3r/tap/vmboot
     vmboot setup
     vmboot doctor
     mkdir my-lab && cd my-lab
     vmboot init
-
-``uv tool install vmboot`` is the same CLI install. Do not use a global ``pip install``.
 
 ``vmboot init`` asks for the tailnet, host platform, VM name, and whether this lab has a Komodo core. It writes ``vm/inventory.toml``. The same fields are flags: ``--tailnet``, ``--platform``, ``--vm``, ``--core`` or ``--no-core``, and ``--yes`` to skip the prompts. ``vmboot host init`` is the same command. ``ghcr_user`` is the GitHub username for a GHCR login. The starter pulls public images, so that placeholder can stay until you add ``secrets/ghcr-token`` for a private image.
 
