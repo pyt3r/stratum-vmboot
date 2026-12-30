@@ -1,16 +1,16 @@
-"""stratvm host, guest, and the in-network HTTP helper."""
+"""stratvm host, guest, and the internal helpers."""
 
 import argparse
 import sys
 
 from stratvm.errors import StratvmError
-from stratvm.guest.komodo import file_nonempty, serve_http
+from stratvm.guest.bridge import serve_stdio
+from stratvm.guest.komodo import serve_http
 from stratvm.guest.roles import (
     GuestPaths,
     guest_artifacts,
     pull_images,
     relay,
-    ssh_relay,
     sync_guest_stacks,
     update_containers,
     update_guest,
@@ -261,7 +261,6 @@ def _add_lab_host_commands(commands):
     build.add_argument("--version", required=True)
     build.add_argument("--output", required=True)
     build.add_argument("--parent", default="", help="Parent .box file. The agent requires it.")
-    build.add_argument("--image", default="", help="stratvm image to pull into the box.")
 
 
 def _build_parser():
@@ -309,10 +308,7 @@ def _build_parser():
     internal = commands.add_parser("internal", help=argparse.SUPPRESS)
     internal_commands = internal.add_subparsers(dest="internal_command", required=True)
     internal_commands.add_parser("http")
-    ssh = internal_commands.add_parser("ssh")
-    ssh.add_argument("ssh_args", nargs=argparse.REMAINDER)
-    nonempty = internal_commands.add_parser("nonempty")
-    nonempty.add_argument("path")
+    internal_commands.add_parser("bridge")
     return parser
 
 
@@ -353,9 +349,7 @@ def _dispatch(args):
     if args.command == "internal":
         if args.internal_command == "http":
             return serve_http(sys.stdin.read())
-        if args.internal_command == "ssh":
-            return ssh_relay(args.ssh_args)
-        return file_nonempty(args.path)
+        return serve_stdio()
     if args.command == "guest":
         paths = GuestPaths()
         runner = Runner()
@@ -466,7 +460,6 @@ def _dispatch(args):
                 args.version,
                 args.output,
                 parent_file=args.parent,
-                image=args.image,
             )
         raise StratvmError(f"Unknown box command {args.box_command}.")
     raise StratvmError(f"Unknown command {command or args.command}.")

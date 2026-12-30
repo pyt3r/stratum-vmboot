@@ -6,6 +6,7 @@ import shlex
 import socket
 import struct
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -14,6 +15,13 @@ from pathlib import Path
 from stratvm.envfile import load, upsert
 from stratvm.errors import StratvmError
 from stratvm.host.actions import release_names
+from stratvm.host.bundle import (
+    forget_install,
+    host_bundle,
+    install_script,
+    installed,
+    record_install,
+)
 from stratvm.host.hook import tailscale_cli
 from stratvm.host.pipeline import update_local_box
 from stratvm.host.registry_store import restore, snapshot
@@ -50,75 +58,6 @@ def registry_containers(inventory):
         guest.container(name)
         for name in ("tailscale", "routes", "boxes", "pypi", "images", "catalog")
     )
-
-
-def image_script(inventory):
-    guest = inventory.lab.guest
-    return (
-        "set -eu; "
-        f". {guest.generated}/bootstrap.env; "
-        'if [ "$STRATVM_SOURCE" = mount ]; then '
-        'docker build -t "$STRATVM_IMAGE" /opt/stratvm-src; '
-        "else "
-        f'if [ "$STRATVM_SOURCE" = ghcr ] && [ -s {guest.ghcr_token} ] '
-        '&& [ -n "${GHCR_USER:-}" ]; then '
-        f"tr -d '[:space:]' < {guest.ghcr_token} | "
-        'docker login "$GHCR_DOMAIN" -u "$GHCR_USER" --password-stdin >/dev/null; '
-        "fi; "
-        'if ! docker pull "$STRATVM_IMAGE"; then '
-        'if [ -z "${STRATVM_FALLBACK_IMAGE:-}" ]; then exit 1; fi; '
-        'echo "Falling back to $STRATVM_FALLBACK_IMAGE."; '
-        'docker pull "$STRATVM_FALLBACK_IMAGE"; '
-        'docker tag "$STRATVM_FALLBACK_IMAGE" "$STRATVM_IMAGE"; '
-        "fi; "
-        "fi"
-    )
-
-
-def wrapper_script(inventory):
-    guest = inventory.lab.guest
-    return f"""#!/bin/sh
-set -eu
-set -a
-. {guest.generated}/bootstrap.env
-set +a
-if [ -d {guest.overlay} ] && [ -n "$(ls -A {guest.overlay} 2>/dev/null)" ]; then
-  cp -a {guest.overlay}/. {guest.work_dir}/
-fi
-run() {{
-  exec docker run --rm -i \\
-    -e STRATVM_IMAGE \\
-    -e STRATVM_FALLBACK_IMAGE \\
-    -e STRATVM_SOURCE \\
-    -e GHCR_DOMAIN \\
-    -e GHCR_USER \\
-    -e STRATVM_WORK \\
-    -e STRATVM_GENERATED \\
-    -e STRATVM_SECRETS \\
-    -e STRATVM_OVERLAY \\
-    -e STRATVM_GHCR_TOKEN \\
-    -e STRATVM_SLUG \\
-    -e COMPOSE_PROJECT_NAME \\
-    -v /var/run/docker.sock:/var/run/docker.sock \\
-    -v {guest.work_dir}:{guest.work_dir} \\
-    -v {guest.generated}:{guest.generated}:ro \\
-    -v {guest.secrets}:{guest.secrets} \\
-    -v /etc/komodo:/etc/komodo \\
-    -v /run:/run \\
-    -v /root/.docker:/root/.docker \\
-    -w {guest.work_dir} \\
-    "$@"
-}}
-if [ -f {guest.ghcr_token} ]; then
-  run -v {guest.ghcr_token}:{guest.ghcr_token}:ro "$STRATVM_IMAGE" "$@"
-fi
-run "$STRATVM_IMAGE" "$@"
-"""
-
-
-def _guest_lacks_server_flag(result):
-    text = f"{result.out}\n{result.err}"
-    return "unrecognized arguments" in text and "--server" in text
 
 
 def ordered(inventory, vms, action):
@@ -183,7 +122,7 @@ class Lab:
         vm = self.inventory.vm(name)
         if not self.is_local(vm):
             return self._remote_action(vm, "create", onboarding_key, sync)
-        self.require_ghcr_user(vm)
+        self.require_ghcr_user()
         vg = self.vagrant_for(vm)
         if vg.status() != "not_created":
             raise StratvmError(
@@ -201,6 +140,7 @@ class Lab:
         if self.inventory.is_core(vm):
             self._install_inventory(vg)
         vg.provision("bootstrap")
+        self._install_cli(vm, vg)
         if self.inventory.is_registry(vm):
             restore(self, vm, vg)
         self._stage_if_needed(vm, vg, onboarding_key)
@@ -241,7 +181,7 @@ class Lab:
         vm = self.inventory.vm(name)
         if not self.is_local(vm):
             return self._remote_action(vm, "update", onboarding_key, sync)
-        self.require_ghcr_user(vm)
+        self.require_ghcr_user()
         self.prepare(vm)
         vg = self.vagrant_for(vm)
         if vg.status() == "not_created":
@@ -254,8 +194,7 @@ class Lab:
         self._upload_pat(vm, vg)
         if self.inventory.is_core(vm):
             self._install_inventory(vg)
-        self._ensure_image(vg)
-        self._install_wrapper(vg)
+        self._install_cli(vm, vg)
         self._stage_if_needed(vm, vg, onboarding_key)
         vg.provision("stratvm")
         self._tailnet(vm, drop_connected=False)
@@ -504,9 +443,6 @@ class Lab:
         if redeploy:
             command += " --redeploy"
         result = vg.ssh(command)
-        if server and result.code != 0 and _guest_lacks_server_flag(result):
-            print("The guest stratvm has no --server flag, so every stack server was synced.")
-            result = vg.ssh("sudo stratvm guest sync-stacks")
         if result.code != 0:
             raise StratvmError(result.detail("Komodo stack sync failed."))
         return 0
@@ -547,16 +483,20 @@ class Lab:
         for vm in self.inventory.vms:
             if vm.host != current.name:
                 continue
-            meta = _read_box_meta(machine_dir(self.root, vm.name))
+            machine = machine_dir(self.root, vm.name)
+            meta = _read_box_meta(machine)
+            state = self.vagrant_for(vm).status()
+            cli = {"version": "", "digest": ""} if state == "not_created" else installed(machine)
             rows.append(
                 {
                     "name": vm.name,
-                    "state": self.vagrant_for(vm).status(),
+                    "state": state,
                     "box": meta.get("name") or "",
                     "version": meta.get("version") or "",
+                    "cli": cli,
                 }
             )
-        print(json.dumps({"vms": rows}, indent=2))
+        print(json.dumps({"cli": host_bundle().identity(), "vms": rows}, indent=2))
         return 0
 
     def artifacts(self, name=""):
@@ -712,6 +652,7 @@ class Lab:
                 if self.inventory.is_registry(vm):
                     snapshot(self, vm, vg, status)
                 vg.destroy()
+            forget_install(machine_dir(self.root, vm.name))
             self._tailnet(vm, drop_connected=True)
             return 0
         if status == "not_created":
@@ -790,21 +731,17 @@ class Lab:
         path = admin.secret_dir(self.root) / "komodo.env"
         return load(path).get("KOMODO_ONBOARDING_KEY", "")
 
-    def require_ghcr_user(self, vm):
+    def require_ghcr_user(self):
         lab = self.inventory.lab
-        source, _image = lab.stratvm_for(vm)
-        if source != "ghcr" or lab.ghcr_user:
+        if lab.ghcr_user:
             return
         token = lab.token_path(self.root)
         if has_token(token):
             raise StratvmError(
-                f"{token} holds a token, so set {lab.key('ghcr_user')} in vm/inventory.toml."
+                f"{token} holds a token, so set registry.ghcr_user in vm/inventory.toml."
             )
 
     def _upload_pat(self, vm, vg):
-        source, _image = self.inventory.lab.stratvm_for(vm)
-        if source != "ghcr":
-            return
         pat = self.inventory.lab.token_path(self.root)
         if not has_token(pat):
             return
@@ -825,19 +762,24 @@ class Lab:
         if result.code != 0:
             raise StratvmError(result.detail("Could not install the inventory on the admin guest."))
 
-    def _ensure_image(self, vg):
-        result = vg.ssh("sudo bash -lc " + shlex.quote(image_script(self.inventory)))
-        if result.code != 0:
-            raise StratvmError(result.detail("Could not prepare the stratvm image."))
-
-    def _install_wrapper(self, vg):
-        script = wrapper_script(self.inventory)
-        result = vg.ssh(
-            "sudo tee /usr/local/bin/stratvm >/dev/null && sudo chmod 755 /usr/local/bin/stratvm",
-            input=script,
+    def _install_cli(self, vm, vg):
+        """Install this host's stratvm in the guest."""
+        bundle = host_bundle()
+        name = f"stratvm-{bundle.digest}.tar"
+        upload = f"/tmp/{name}"
+        print(f"Installing stratvm {bundle.version} on {vm.name}.")
+        with tempfile.TemporaryDirectory() as tmp:
+            local = Path(tmp) / name
+            local.write_bytes(bundle.data)
+            vg.upload(local, upload)
+        lab = self.inventory.lab
+        script = install_script(
+            upload, bundle.digest, lab.guest.generated, socket=bool(lab.core_vm)
         )
+        result = vg.ssh("sudo sh -s", input=script)
         if result.code != 0:
-            raise StratvmError(result.detail("Could not install the guest stratvm wrapper."))
+            raise StratvmError(result.detail(f"Could not install stratvm on {vm.name}."))
+        record_install(machine_dir(self.root, vm.name), bundle)
 
     def _refresh_floating_box(self, vm):
         box = self.inventory.floating_lab_box(vm)

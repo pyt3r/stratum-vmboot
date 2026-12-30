@@ -3,22 +3,25 @@
 # A VM with no box_version floats to the latest catalog version.
 # [[python]] and [[images]] are what host publish, release, and refresh build.
 
+schema_version = 0
+
 [lab]
 title = "Lab"
-tailnet = "labnet-01"
-stratvm_image = "ghcr.io/example/stratvm:latest"
-stratvm_source = "registry"
-image_source = "registry"
-stratvm_registry_image = "lab-registry.labnet-01.ts.net/lab/stratvm:latest"
-box = "debian/trixie64"
-box_version = "13.20260519.1"
-box_namespace = "lab"
-image_namespace = "lab"
-ghcr_domain = "ghcr.io"
-ghcr_user = "example"
 core_vm = "admin"
 registry_vm = "registry"
-name_prefix = "lab"
+
+[registry]
+source = "registry"
+namespace = "lab"
+ghcr_domain = "ghcr.io"
+ghcr_user = "example"
+
+# An empty catalog keeps these boxes on the lab registry.
+[boxes]
+default = "debian/trixie64"
+version = "13.20260519.1"
+namespace = "lab"
+catalog = ""
 
 [guest]
 slug = "lab"
@@ -26,6 +29,8 @@ work_dir = "/work/lab"
 compose_project = "lab"
 
 [tailscale]
+tailnet = "labnet-01"
+name_prefix = "lab"
 provision_tag = "tag:cli-provisioned"
 
 [hosts.macbook]
@@ -85,15 +90,15 @@ name = "app-package"
 path = "../apps/app-package"
 
 [[python]]
-name = "stratvm"
-path = "stratvm-package"
+name = "tool"
+path = "tool-package"
 
 [[images]]
-name = "stratvm"
-context = "stratvm-package"
-package = "stratvm"
-dockerfile = "Dockerfile.registry"
-ghcr = "ghcr.io/example/stratvm"
+name = "tool"
+context = "tool-package"
+package = "tool"
+dockerfile = "Dockerfile.custom"
+ghcr = "ghcr.io/example/tool"
 
 [[images]]
 name = "app"

@@ -44,12 +44,17 @@ for f in /opt/*ghcr-token /root/.docker/config.json; do
   if [ -e "$f" ]; then echo "secret $f"; fi
 done
 for _ in $(seq 1 30); do docker info >/dev/null 2>&1 && break; sleep 1; done
-docker images --format "image {{.Repository}}"
+version="$(docker version --format "{{.Server.Version}}" || true)"
+echo "docker $version"
+version="$(python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])' || true)"
+echo "python $version"
+docker images --format "image {{.Repository}}" || true
 """
 
 
 def parse_facts(text):
-    facts = {"machine": set(), "host": set(), "user": set(), "secret": set(), "image": set()}
+    kinds = ("machine", "host", "user", "secret", "image", "docker", "python")
+    facts = {kind: set() for kind in kinds}
     for line in text.splitlines():
         kind, _, value = line.strip().partition(" ")
         if kind in facts and value:
@@ -70,9 +75,14 @@ def problems(role, one, two):
             found.append(f"The VMs share the same {label}.")
     for facts in (one, two):
         found.extend(f"The box ships {path}." for path in sorted(facts["secret"]))
+    if not one["docker"]:
+        found.append("The box has no running Docker.")
+    python = next(iter(one["python"]), "")
+    if not python:
+        found.append("The box has no Python.")
+    elif tuple(int(part) for part in python.split(".")) < (3, 12):
+        found.append(f"The box has Python {python}. stratvm needs 3.12 or newer.")
     images = one["image"]
-    if not any(name.endswith("/stratvm") for name in images):
-        found.append("The box has no stratvm image.")
     if role == "agent":
         if not any(name.endswith("/komodo-periphery") for name in images):
             found.append("The agent box has no Periphery image.")

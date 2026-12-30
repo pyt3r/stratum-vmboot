@@ -14,6 +14,7 @@ from stratvm.errors import StratvmError
 from stratvm.host.actions import actions_text
 from stratvm.host.backup import _stale_public_wheels
 from stratvm.host.boxes import Boxes, box_role, recompress_box, stale_box_versions
+from stratvm.host.bundle import host_bundle, installed, record_install
 from stratvm.host.hook import install_tools, session_start, tool_report
 from stratvm.host.ops import Lab, accepted_gate, ordered
 from stratvm.host.pipeline import Pipeline
@@ -458,6 +459,8 @@ def test_create_and_delete_stream_vagrant_output(tmp_path):
         ("up", True),
         ("rsync", True),
         ("provision", True),
+        ("upload", True),
+        ("ssh", False),
         ("provision", True),
         ("status", False),
         ("ssh", False),
@@ -469,9 +472,12 @@ def test_create_and_delete_stream_vagrant_output(tmp_path):
         "stratvm",
     ]
     assert "--server lab-uat" in _argv(create[-1])
+    machine = tmp_path / "vm" / "machines" / "uat"
+    assert installed(machine) == host_bundle().identity()
     runner.calls.clear()
     phase["delete"] = True
     assert lab.delete("uat") == 0
+    assert installed(machine)["digest"] == ""
     delete = [call for call in runner.calls if call["args"][0] == "vagrant"]
     assert [(call["args"][1], call["stream"]) for call in delete] == [
         ("status", False),
@@ -798,8 +804,7 @@ def test_box_build_needs_no_registry(tmp_path):
 
     runner.handler = capture
     output = tmp_path / "out" / "base.box"
-    image = "ghcr.io/example/stratvm:0.2.0"
-    assert Boxes(lab).build("base", "0.2.0", output, parent_file=parent, image=image) == 0
+    assert Boxes(lab).build("base", "0.2.0", output, parent_file=parent) == 0
     assert output.read_bytes() == b"boxed"
     builder = _builder_calls(runner, tmp_path)
     assert [call["args"][1] for call in builder] == ["destroy", "up", "package", "destroy"]
@@ -810,7 +815,7 @@ def test_box_build_needs_no_registry(tmp_path):
     assert version["version"] == "13.20260519.1"
     assert version["providers"][0]["url"] == parent.resolve().as_uri()
     assert version["providers"][0]["checksum"] == hashlib.sha256(b"debian").hexdigest()
-    assert seen["profile"]["bootstrap"]["STRATVM_IMAGE"] == image
+    assert "STRATVM_IMAGE" not in seen["profile"]["bootstrap"]
 
 
 def test_box_build_agent_needs_the_base_file(tmp_path):
@@ -1341,13 +1346,13 @@ def test_update_copies_the_inventory_onto_admin(tmp_path):
     assert rsync < runner.calls.index(installed[0])
 
 
-def test_update_uploads_the_ghcr_token_for_a_ghcr_guest(tmp_path):
+def test_update_uploads_the_ghcr_token(tmp_path):
     copy_tree(tmp_path)
     pat = _write_pat(tmp_path)
     runner = FakeRunner(_running)
     assert Lab(tmp_path, runner=runner, platform="darwin").update("registry") == 0
     uploads = [call for call in runner.calls if call["args"][:2] == ["vagrant", "upload"]]
-    assert len(uploads) == 1
+    assert len(uploads) == 2
     assert uploads[0]["args"][2:] == [str(pat), "/tmp/lab-ghcr-token"]
     ssh = [call["args"][3] for call in runner.calls if call["args"][:3] == ["vagrant", "ssh", "-c"]]
     assert ssh[0].startswith("sudo install -m 600")
@@ -1359,39 +1364,50 @@ def test_update_skips_a_placeholder_ghcr_token(tmp_path):
     _write_pat(tmp_path).write_text("replace-with-github-token\n")
     runner = FakeRunner(_running)
     assert Lab(tmp_path, runner=runner, platform="darwin").update("registry") == 0
-    assert not [call for call in runner.calls if call["args"][:2] == ["vagrant", "upload"]]
+    uploads = [call for call in runner.calls if call["args"][:2] == ["vagrant", "upload"]]
+    assert [call["args"][3] for call in uploads] == [f"/tmp/stratvm-{host_bundle().digest}.tar"]
 
 
-def test_update_does_not_upload_the_ghcr_token_to_admin(tmp_path):
+def test_update_installs_the_cli_before_provisioning(tmp_path):
     copy_tree(tmp_path)
-    _write_pat(tmp_path)
-    runner = FakeRunner(_running)
-    assert Lab(tmp_path, runner=runner, platform="darwin").update("admin") == 0
-    assert not [call for call in runner.calls if call["args"][:2] == ["vagrant", "upload"]]
+    seen = {}
 
-
-def test_update_skips_the_ghcr_token_for_a_registry_guest(tmp_path):
-    copy_tree(tmp_path)
-    _write_pat(tmp_path)
-
-    def handler(args, _input, cwd):
-        if args[:3] == ["vagrant", "status", "--machine-readable"]:
-            return _states(cwd, {"dev": "running", "admin": "running"})
-        return Result(0, "", "")
+    def handler(args, input, cwd):
+        if args[:2] == ["vagrant", "upload"]:
+            seen["data"] = Path(args[2]).read_bytes()
+        if args[:4] == ["vagrant", "ssh", "-c", "sudo sh -s"]:
+            seen["script"] = input
+        return _running(args, input, cwd)
 
     runner = FakeRunner(handler)
-    assert Lab(tmp_path, runner=runner, platform="darwin").update("dev") == 0
-    assert not [call for call in runner.calls if call["args"][:2] == ["vagrant", "upload"]]
+    assert Lab(tmp_path, runner=runner, platform="darwin").update("registry") == 0
+    assert seen["data"] == host_bundle().data
+    assert "/opt/lab-generated/bootstrap.env" in seen["script"]
+    assert "systemctl enable --now stratvm-guest.socket" in seen["script"]
+    install = _call_at(runner.calls, lambda call: call["args"][3:4] == ["sudo sh -s"])
+    provision = _call_at(runner.calls, lambda call: call["args"][1] == "provision")
+    assert install < provision
+    assert installed(tmp_path / "vm" / "machines" / "registry") == host_bundle().identity()
 
 
-def _switch_to_ghcr(root):
+def test_failed_cli_install_is_not_recorded(tmp_path):
+    copy_tree(tmp_path)
+
+    def handler(args, input, cwd):
+        if args[:4] == ["vagrant", "ssh", "-c", "sudo sh -s"]:
+            return Result(1, "", "disk full")
+        return _running(args, input, cwd)
+
+    lab = Lab(tmp_path, runner=FakeRunner(handler), platform="darwin")
+    with pytest.raises(StratvmError, match="disk full"):
+        lab.update("registry")
+    assert installed(tmp_path / "vm" / "machines" / "registry")["digest"] == ""
+
+
+def _switch_to_public(root):
     path = Path(root) / "vm" / "inventory.toml"
     text = path.read_text()
-    path.write_text(
-        text.replace('stratvm_source = "registry"', 'stratvm_source = "ghcr"').replace(
-            'image_source = "registry"', 'image_source = "ghcr"'
-        )
-    )
+    path.write_text(text.replace('source = "registry"', 'source = "public"'))
 
 
 def test_inventory_parses_image_source_and_image_ref(tmp_path):
@@ -1401,18 +1417,17 @@ def test_inventory_parses_image_source_and_image_ref(tmp_path):
     assert hello.ghcr == "ghcr.io/example/app"
     assert inventory.lab.image_ref(hello) == (f"{REGISTRY_HOST}/lab/app:latest")
     copy_tree(tmp_path)
-    _switch_to_ghcr(tmp_path)
+    _switch_to_public(tmp_path)
     ghcr = load_inventory(tmp_path / "vm" / "inventory.toml")
     hello = next(item for item in ghcr.images if item.name == "app")
-    assert ghcr.lab.image_source == "ghcr"
+    assert ghcr.lab.image_source == "public"
     assert ghcr.lab.image_ref(hello) == "ghcr.io/example/app:latest"
     text = render_vm_env(ghcr, ghcr.vm("dev"))
     assert "STRATVM_IMAGE_APP=ghcr.io/example/app:latest" in text
 
 
-def test_update_uploads_the_ghcr_token_to_admin_and_dev_in_ghcr_mode(tmp_path):
+def test_update_uploads_the_ghcr_token_to_admin_and_dev(tmp_path):
     copy_tree(tmp_path)
-    _switch_to_ghcr(tmp_path)
     pat = _write_pat(tmp_path)
 
     def handler(args, _input, cwd):
@@ -1702,26 +1717,6 @@ def test_remote_create_syncs_stacks_on_this_machine(tmp_path):
     assert "--server lab-uat-linux" in _argv(sync[0])
 
 
-def test_sync_stacks_falls_back_when_the_guest_has_no_server_flag(tmp_path):
-    copy_tree(tmp_path)
-
-    def handler(args, _input, _cwd):
-        if args[:3] == ["vagrant", "status", "--machine-readable"]:
-            return status("running")
-        if args[:3] == ["vagrant", "ssh", "-c"] and "--server" in args[3]:
-            return Result(2, "", "unrecognized arguments: --server lab-uat")
-        return Result(0, "", "")
-
-    runner = FakeRunner(handler)
-    lab = Lab(tmp_path, runner=runner, platform="darwin")
-    assert lab.sync_stacks(server="lab-uat") == 0
-    ssh = [call["args"][3] for call in runner.calls if call["args"][:3] == ["vagrant", "ssh", "-c"]]
-    assert ssh == [
-        "sudo stratvm guest sync-stacks --server lab-uat",
-        "sudo stratvm guest sync-stacks",
-    ]
-
-
 def test_sync_stacks_parsers_accept_a_server():
     guest = _build_parser().parse_args(
         ["guest", "sync-stacks", "--server", "lab-uat", "--redeploy"]
@@ -1959,7 +1954,7 @@ def _projects(platform):
     _write_root(platform)
     _apps_package(platform, "app-package", "0.1.6")
     _apps_hello(platform)
-    _write_project(platform, "stratvm-package", "0.1.3")
+    _write_project(platform, "tool-package", "0.1.3")
 
 
 def _dist_names(dist, version):
@@ -2041,9 +2036,9 @@ def test_stale_tags_sorts_a_higher_minor_first():
 
 def _publish_python(tmp_path, versions):
     copy_tree(tmp_path)
-    _write_project(tmp_path, "stratvm-package", "0.1.3")
+    _write_project(tmp_path, "tool-package", "0.1.3")
     version = f"0.1.{STAMP}.dev"
-    listing = _listing("stratvm", versions)
+    listing = _listing("tool", versions)
 
     def handler(args, _input, cwd):
         if args[:2] == ["uv", "build"]:
@@ -2051,8 +2046,8 @@ def _publish_python(tmp_path, versions):
             assert f'version = "{version}"' in text
             out = Path(args[args.index("--out-dir") + 1])
             out.mkdir(parents=True, exist_ok=True)
-            (out / f"stratvm-{version}-py3-none-any.whl").write_bytes(b"wheel")
-            (out / f"stratvm-{version}.tar.gz").write_bytes(b"sdist")
+            (out / f"tool-{version}-py3-none-any.whl").write_bytes(b"wheel")
+            (out / f"tool-{version}.tar.gz").write_bytes(b"sdist")
             return Result(0, "", "")
         if args[:3] == ["vagrant", "status", "--machine-readable"]:
             return status("running")
@@ -2061,7 +2056,7 @@ def _publish_python(tmp_path, versions):
         return Result(0, "", "")
 
     runner = FakeRunner(handler)
-    code = Publisher(Lab(tmp_path, runner=runner, platform="darwin")).python("stratvm", STAMP)
+    code = Publisher(Lab(tmp_path, runner=runner, platform="darwin")).python("tool", STAMP)
     return runner, version, code
 
 
@@ -2079,24 +2074,24 @@ def test_publish_python_stamps_a_staged_copy(tmp_path, capsys):
     assert code == 0
     build = next(call for call in runner.calls if call["args"][:2] == ["uv", "build"])
     assert "--package" not in build["args"]
-    assert build["cwd"] == tmp_path / "build" / "stage" / "stratvm"
-    source = (tmp_path / "stratvm-package" / "pyproject.toml").read_text()
+    assert build["cwd"] == tmp_path / "build" / "stage" / "tool"
+    source = (tmp_path / "tool-package" / "pyproject.toml").read_text()
     assert 'version = "0.1.3"' in source
     assert ".dev" not in source
     uploads = [
         call["args"][3] for call in runner.calls if call["args"][:2] == ["vagrant", "upload"]
     ]
     assert uploads == [
-        f"/srv/lab-packages/stratvm/stratvm-{version}-py3-none-any.whl",
-        f"/srv/lab-packages/stratvm/stratvm-{version}.tar.gz",
+        f"/srv/lab-packages/tool/tool-{version}-py3-none-any.whl",
+        f"/srv/lab-packages/tool/tool-{version}.tar.gz",
     ]
     oldest = f"0.1.{int(STAMP) - 10}"
-    remote = "/srv/lab-packages/stratvm"
-    wheel, sdist = _dist_names("stratvm", oldest)
+    remote = "/srv/lab-packages/tool"
+    wheel, sdist = _dist_names("tool", oldest)
     assert _ssh_commands(runner, "rm ") == [f"rm -f -- {remote}/{wheel} {remote}/{sdist}"]
     printed = capsys.readouterr().out
-    assert "Pruned stratvm: removed 1 old versions." in printed
-    assert f"Published stratvm {version}." in printed
+    assert "Pruned tool: removed 1 old versions." in printed
+    assert f"Published tool {version}." in printed
 
 
 def test_publish_python_keeps_ten_or_fewer(tmp_path, capsys):
@@ -2106,7 +2101,7 @@ def test_publish_python_keeps_ten_or_fewer(tmp_path, capsys):
     assert _ssh_commands(runner, "rm ") == []
     printed = capsys.readouterr().out
     assert "Pruned" not in printed
-    assert f"Published stratvm {version}." in printed
+    assert f"Published tool {version}." in printed
 
 
 def test_publish_python_rejects_an_unknown_package(tmp_path):
@@ -2123,16 +2118,16 @@ def test_publish_image_asks_for_orbstack(tmp_path):
         Publisher(Lab(tmp_path, runner=runner, platform="darwin")).image()
 
 
-def test_publish_stratvm_installs_the_newest_published_wheel(tmp_path, capsys):
+def test_publish_tool_installs_the_newest_published_wheel(tmp_path, capsys):
     copy_tree(tmp_path)
-    _write_project(tmp_path, "stratvm-package", "0.1.3")
+    _write_project(tmp_path, "tool-package", "0.1.3")
     version = f"0.1.{STAMP}.dev"
     wheel = "0.1.20260101000000"
     listing = "\n".join(
         [
-            f"stratvm-{wheel}-py3-none-any.whl",
-            f"stratvm-{wheel}.tar.gz",
-            "stratvm-0.1.20251201000000-py3-none-any.whl",
+            f"tool-{wheel}-py3-none-any.whl",
+            f"tool-{wheel}.tar.gz",
+            "tool-0.1.20251201000000-py3-none-any.whl",
         ]
     )
 
@@ -2145,25 +2140,25 @@ def test_publish_stratvm_installs_the_newest_published_wheel(tmp_path, capsys):
 
     runner = FakeRunner(handler)
     lab = Lab(tmp_path, runner=runner, platform="darwin")
-    assert Publisher(lab).image("stratvm", STAMP) == 0
+    assert Publisher(lab).image("tool", STAMP) == 0
     build = next(call for call in runner.calls if call["args"][:2] == ["docker", "build"])
     assert build["args"][build["args"].index("--platform") + 1] == "linux/amd64"
     host = REGISTRY_HOST
-    tag = f"{host}/lab/stratvm:{version}"
-    latest = f"{host}/lab/stratvm:latest"
+    tag = f"{host}/lab/tool:{version}"
+    latest = f"{host}/lab/tool:latest"
     assert build["args"][build["args"].index("-t") + 1] == tag
     assert latest in build["args"]
-    assert build["args"][-1] == str(tmp_path / "stratvm-package")
-    assert build["args"][build["args"].index("-f") + 1].endswith("Dockerfile.registry")
+    assert build["args"][-1] == str(tmp_path / "tool-package")
+    assert build["args"][build["args"].index("-f") + 1].endswith("Dockerfile.custom")
     assert f"PACKAGE_VERSION={wheel}" in build["args"]
     assert f"IMAGE_VERSION={version}" in build["args"]
     assert f"PACKAGE_VERSION={version}" not in build["args"]
     assert f"PACKAGE_INDEX_URL={lab.inventory.lab.pypi_url}" in build["args"]
-    assert not (tmp_path / "build" / "stage" / "stratvm").exists()
+    assert not (tmp_path / "build" / "stage" / "tool").exists()
     pushes = [call["args"][2] for call in runner.calls if call["args"][:2] == ["docker", "push"]]
     assert pushes == [tag, latest]
     printed = capsys.readouterr().out
-    assert f"Using stratvm {wheel}." in printed
+    assert f"Using tool {wheel}." in printed
     assert f"Published {tag}." in printed
     assert f"Published {latest}." in printed
 
@@ -2245,7 +2240,7 @@ def test_publish_python_asks_for_the_stratvm_apps_clone(tmp_path):
 
 
 def _image_handler(listing):
-    wheel = "stratvm-0.1.20260101000000-py3-none-any.whl\n"
+    wheel = "tool-0.1.20260101000000-py3-none-any.whl\n"
 
     def handler(args, _input, _cwd):
         if args[:3] == ["vagrant", "status", "--machine-readable"]:
@@ -2267,11 +2262,11 @@ def _ssh_text(call):
 
 def test_publish_image_prunes_old_tags_then_restarts(tmp_path, capsys):
     copy_tree(tmp_path)
-    _write_project(tmp_path, "stratvm-package", "0.1.3")
+    _write_project(tmp_path, "tool-package", "0.1.3")
     tags = ["latest", "dev", *[f"0.1.{index:014d}" for index in range(1, 13)]]
     runner = FakeRunner(_image_handler("\n".join(tags) + "\n"))
     lab = Lab(tmp_path, runner=runner, platform="darwin")
-    assert Publisher(lab).image("stratvm", STAMP) == 0
+    assert Publisher(lab).image("tool", STAMP) == 0
     calls = runner.calls
     push = _call_at(calls, lambda call: call["args"][:2] == ["docker", "push"])
     listed = _call_at(
@@ -2284,24 +2279,24 @@ def test_publish_image_prunes_old_tags_then_restarts(tmp_path, capsys):
     answered = _call_at(calls, lambda call: "wget" in _ssh_text(call))
     assert push < listed < removed < collected < restarted < answered
     command = _ssh_text(calls[removed])
-    assert "/stratvm/_manifests/tags/0.1.00000000000001" in command
-    assert "/stratvm/_manifests/tags/0.1.00000000000002" in command
+    assert "/tool/_manifests/tags/0.1.00000000000001" in command
+    assert "/tool/_manifests/tags/0.1.00000000000002" in command
     assert "/tags/latest" not in command
     assert "/tags/dev" not in command
     assert "lab-images-1" in _ssh_text(calls[collected])
     assert "--delete-untagged" in _ssh_text(calls[collected])
     assert _ssh_text(calls[restarted]) == "sudo docker restart lab-images-1"
     assert "http://127.0.0.1:5000/v2/" in _ssh_text(calls[answered])
-    assert "Pruned stratvm: removed 2 old tags." in capsys.readouterr().out
+    assert "Pruned tool: removed 2 old tags." in capsys.readouterr().out
 
 
 def test_publish_image_keeps_ten_tags(tmp_path, capsys):
     copy_tree(tmp_path)
-    _write_project(tmp_path, "stratvm-package", "0.1.3")
+    _write_project(tmp_path, "tool-package", "0.1.3")
     tags = ["latest", *[f"0.1.{index:014d}" for index in range(1, 11)]]
     runner = FakeRunner(_image_handler("\n".join(tags) + "\n"))
     lab = Lab(tmp_path, runner=runner, platform="darwin")
-    assert Publisher(lab).image("stratvm", STAMP) == 0
+    assert Publisher(lab).image("tool", STAMP) == 0
     assert _ssh_commands(runner, "sudo rm") == []
     assert not any("garbage-collect" in _ssh_text(call) for call in runner.calls)
     assert "Pruned" not in capsys.readouterr().out
@@ -2312,7 +2307,7 @@ def test_dependents_follow_the_image_package(tmp_path):
     lab = Lab(tmp_path, runner=FakeRunner(lambda *_args: Result(0, "", "")), platform="darwin")
     publisher = Publisher(lab)
     assert [item.name for item in publisher.dependents("app-package")] == ["app"]
-    assert [item.name for item in publisher.dependents("stratvm")] == ["stratvm"]
+    assert [item.name for item in publisher.dependents("tool")] == ["tool"]
 
 
 def _pipeline_handler(catalogs, *, states, boxes=""):
@@ -2426,15 +2421,15 @@ def test_release_orders_start_publish_box_and_create(tmp_path, monkeypatch):
     admin = _call_at(calls, lambda call: _is_up(call, "admin"))
     registry = _call_at(calls, lambda call: _is_up(call, "registry"))
     package = _call_at(calls, lambda call: _is_build(call, "app-package"))
-    cli = _call_at(calls, lambda call: _is_build(call, "stratvm"))
-    stratvm_image = _call_at(calls, lambda call: _image_context(call, "stratvm-package"))
+    cli = _call_at(calls, lambda call: _is_build(call, "tool"))
+    tool_image = _call_at(calls, lambda call: _image_context(call, "tool-package"))
     hello = _call_at(calls, lambda call: _image_context(call, "web/app"))
     mirror = _call_at(calls, lambda call: call["args"][:3] == ["vagrant", "box", "repackage"])
     base = _call_at(calls, lambda call: _layer(call, "base"))
     packaged = _call_at(calls, lambda call: _layer(call, "vm"))
     update = _call_at(calls, lambda call: call["args"][:3] == ["vagrant", "box", "update"])
     create = _call_at(calls, lambda call: _is_up(call, "uat"))
-    assert admin < registry < package < cli < stratvm_image < hello
+    assert admin < registry < package < cli < tool_image < hello
     assert hello < mirror < base < packaged < update < create
     assert calls[update]["args"] == [
         "vagrant",
@@ -2456,10 +2451,10 @@ def test_release_orders_start_publish_box_and_create(tmp_path, monkeypatch):
     ]
     assert str(root / "build" / "boxes" / f"lab-base-{version}.box") in outputs
     assert str(root / "build" / "boxes" / f"lab-agent-{version}.box") in outputs
-    stratvm_args = calls[stratvm_image]["args"]
-    assert calls[stratvm_image]["args"][-1] == str(root / "stratvm-package")
-    assert f"PACKAGE_VERSION={version}" in stratvm_args
-    assert stratvm_args[stratvm_args.index("-f") + 1].endswith("Dockerfile.registry")
+    tool_args = calls[tool_image]["args"]
+    assert calls[tool_image]["args"][-1] == str(root / "tool-package")
+    assert f"PACKAGE_VERSION={version}" in tool_args
+    assert tool_args[tool_args.index("-f") + 1].endswith("Dockerfile.custom")
     hello_args = calls[hello]["args"]
     assert f"PACKAGE_VERSION={version}" in hello_args
     assert f"PACKAGE_INDEX_URL={FIXTURE.lab.pypi_url}" in (hello_args)
@@ -2529,17 +2524,17 @@ def test_refresh_orders_start_publish_and_redeploy(tmp_path):
         ),
     )
     assert admin < registry < wheel < hello < redeploy
-    assert not any(_is_build(call, "stratvm") for call in calls)
+    assert not any(_is_build(call, "tool") for call in calls)
     assert not any(_is_up(call, "builder") for call in calls)
     assert calls[redeploy]["args"][3] == (
         "sudo stratvm guest sync-stacks --server lab-uat --redeploy"
     )
 
 
-def test_release_and_refresh_skip_publish_in_ghcr_mode(tmp_path, monkeypatch):
+def test_release_and_refresh_skip_publish_in_public_mode(tmp_path, monkeypatch):
     root = _lab_root(tmp_path)
     _projects(root)
-    _switch_to_ghcr(root)
+    _switch_to_public(root)
     vagrant_home = tmp_path / "vagrant-home"
     box_dir = vagrant_home / "boxes" / "lab-VAGRANTSLASH-agent"
     box_dir.mkdir(parents=True)
@@ -2588,12 +2583,12 @@ def test_release_and_refresh_skip_publish_in_ghcr_mode(tmp_path, monkeypatch):
 def test_release_uses_the_public_box_when_the_catalog_is_up(tmp_path, monkeypatch):
     root = _lab_root(tmp_path)
     _projects(root)
-    _switch_to_ghcr(root)
+    _switch_to_public(root)
     inventory = root / "vm" / "inventory.toml"
     inventory.write_text(
         inventory.read_text().replace(
-            'box = "debian/trixie64"\n',
-            'box = "debian/trixie64"\npublic_boxes = "https://example.test/boxes"\n',
+            'catalog = ""\n',
+            'catalog = "https://example.test/boxes"\n',
         )
     )
     vagrant_home = tmp_path / "vagrant-home"
@@ -2707,6 +2702,7 @@ def test_box_status_prints_this_hosts_vms(tmp_path, capsys):
         return Result(0, "", "")
 
     lab = Lab(tmp_path, runner=FakeRunner(handler), platform="darwin")
+    record_install(tmp_path / "vm" / "machines" / "uat", host_bundle())
     assert lab.box_status() == 0
     payload = json.loads(capsys.readouterr().out)
     by_name = {row["name"]: row for row in payload["vms"]}
@@ -2716,6 +2712,9 @@ def test_box_status_prints_this_hosts_vms(tmp_path, capsys):
     assert by_name["uat"]["state"] == "running"
     assert by_name["dev"]["state"] == "poweroff"
     assert by_name["dev"]["version"] == ""
+    assert payload["cli"] == host_bundle().identity()
+    assert by_name["uat"]["cli"] == payload["cli"]
+    assert by_name["dev"]["cli"] == {"version": "", "digest": ""}
 
 
 def test_host_artifacts_starts_the_registry_then_asks_admin(tmp_path, capsys):

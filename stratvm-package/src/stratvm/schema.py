@@ -1,15 +1,13 @@
-"""Inventory schemas. Version 2 is flattened into the settings inventory.py reads."""
+"""The inventory schema. It flattens the sections into the settings inventory.py reads."""
 
 import difflib
 import re
-from dataclasses import dataclass, field
 
 from stratvm.errors import StratvmError
 
-LATEST = 2
+SCHEMA_VERSION = 0
 TAILNET_PLACEHOLDER = "replace-with-tailnet"
 DEFAULT_NAME = "stratvm"
-DEFAULT_STRATVM_IMAGE = "pyt3r/stratvm:latest"
 DEFAULT_GHCR_DOMAIN = "ghcr.io"
 DEFAULT_GHCR_TOKEN = "secrets/ghcr-token"
 DEFAULT_PROVISION_TAG = "tag:cli-provisioned"
@@ -21,15 +19,12 @@ AUTO_PLATFORM = "auto"
 PLATFORMS = ("darwin", "linux")
 SYNCS = ("copy", "mount")
 
-# (section, key) in version 2 -> the flat lab key.
-MOVED = {
+# (section, key) -> the flat lab key.
+SETTINGS = {
     ("tailscale", "tailnet"): "tailnet",
     ("tailscale", "name_prefix"): "name_prefix",
     ("registry", "source"): "image_source",
     ("registry", "namespace"): "image_namespace",
-    ("registry", "stratvm_source"): "stratvm_source",
-    ("registry", "stratvm_image"): "stratvm_image",
-    ("registry", "stratvm_registry_image"): "stratvm_registry_image",
     ("registry", "ghcr_domain"): "ghcr_domain",
     ("registry", "ghcr_user"): "ghcr_user",
     ("registry", "ghcr_token"): "ghcr_token",
@@ -39,8 +34,7 @@ MOVED = {
     ("boxes", "catalog"): "public_boxes",
     ("boxes", "namespace"): "box_namespace",
 }
-V2_NAMES = {flat: f"{section}.{key}" for (section, key), flat in MOVED.items()}
-SOURCE_KEYS = ("image_source", "stratvm_source")
+SOURCES = ("public", "registry")
 LAB_KEYS = ("title", "core_vm", "registry_vm")
 GUEST_KEYS = ("slug", "work_dir", "compose_project")
 HOST_KEYS = ("platform", "ssh", "repo", "relay", "hostname")
@@ -67,8 +61,7 @@ IMAGE_KEYS = {
     "ghcr": str,
     "refresh": bool,
 }
-LEGACY_SECTIONS = ("lab", "guest", "tailscale", "hosts", "vms", "python", "images")
-V2_SECTIONS = (*LEGACY_SECTIONS, "registry", "boxes")
+SECTIONS = ("lab", "guest", "tailscale", "registry", "boxes", "hosts", "vms", "python", "images")
 
 _LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
 _DNS_LABEL = re.compile(rf"^{_LABEL}$")
@@ -93,44 +86,20 @@ _HTTP_URL = re.compile(r"^https?://[^\s/]+\S*$")
 _TYPE_NAMES = {str: "a string", int: "an integer", bool: "true or false", list: "a list"}
 
 
-def key_name(flat, version):
-    """The name a person wrote for a flat lab key."""
-    if version >= 2:
-        return V2_NAMES.get(flat, f"lab.{flat}")
-    return f"lab.{flat}"
-
-
-def internal_source(value):
-    return "ghcr" if value == "public" else value
-
-
-@dataclass
-class Parsed:
-    version: int
-    data: dict
-    warnings: list = field(default_factory=list)
-
-
 def schema_version(data):
-    version = data.get("schema_version", 1)
-    if isinstance(version, bool) or not isinstance(version, int):
-        raise StratvmError(f"schema_version must be an integer, such as {LATEST}.")
-    if version > LATEST:
-        raise StratvmError(
-            f"schema_version {version} is newer than this stratvm supports ({LATEST}). "
-            "Upgrade stratvm."
-        )
-    if version < 1:
-        raise StratvmError(f"schema_version must be 1 or {LATEST}.")
+    supported = f"This stratvm supports schema_version = {SCHEMA_VERSION}."
+    if "schema_version" not in data:
+        raise StratvmError(f"schema_version is required. {supported}")
+    version = data["schema_version"]
+    if not _has_type(version, int) or version != SCHEMA_VERSION:
+        raise StratvmError(f"Unsupported schema_version {version!r}. {supported}")
     return version
 
 
 def parse(data):
-    """Check parsed TOML and return flat settings plus warnings."""
-    version = schema_version(data)
-    if version == 1:
-        return _parse_legacy(data)
-    return _V2(data).parse()
+    """Check parsed TOML and return flat settings."""
+    schema_version(data)
+    return _Parser(data).parse()
 
 
 def _strings(keys):
@@ -150,85 +119,10 @@ def _has_type(value, kind):
     return isinstance(value, kind)
 
 
-# Legacy
-
-
-def _legacy_table(value, where, known, warnings):
-    if not isinstance(value, dict):
-        raise StratvmError(f"inventory {where} must be a table.")
-    for key, item in value.items():
-        kind = known.get(key)
-        if kind is None:
-            warnings.append(f"{_unknown(where, key, known)} It is ignored.")
-        elif kind is str and not isinstance(item, str):
-            raise StratvmError(f"inventory {where}.{key} must be a string.")
-        elif kind is list and not (
-            isinstance(item, list) and all(isinstance(entry, str) for entry in item)
-        ):
-            raise StratvmError(f"inventory {where}.{key} must be a list of strings.")
-        elif kind is int:
-            try:
-                int(item)
-            except (TypeError, ValueError, OverflowError) as exc:
-                raise StratvmError(f"inventory {where}.{key} must be an integer.") from exc
-    return value
-
-
-def _legacy_rows(data, section, known, warnings):
-    rows = data.get(section) or []
-    if not isinstance(rows, list):
-        raise StratvmError(f"inventory {section} must be a list of tables, written [[{section}]].")
-    for index, row in enumerate(rows):
-        _legacy_table(row, f"{section}[{index}]", known, warnings)
-
-
-def _parse_legacy(data):
-    warnings = []
-    for key in data:
-        if key == "schema_version" or key in LEGACY_SECTIONS:
-            continue
-        if key in V2_SECTIONS:
-            warnings.append(f"[{key}] is ignored. Add schema_version = 2 to use it.")
-        else:
-            warnings.append(f"{_unknown('', key, LEGACY_SECTIONS)} It is ignored.")
-    lab = _legacy_table(
-        data.get("lab") or {}, "lab", _strings((*LAB_KEYS, *MOVED.values())), warnings
-    )
-    _legacy_table(data.get("guest") or {}, "guest", _strings(GUEST_KEYS), warnings)
-    tailscale = data.get("tailscale") or {}
-    if isinstance(tailscale, dict):
-        moved = [key for key in tailscale if ("tailscale", key) in MOVED]
-        for key in moved:
-            warnings.append(f"tailscale.{key} is ignored. Add schema_version = 2 to use it.")
-        tailscale = {key: value for key, value in tailscale.items() if key not in moved}
-    _legacy_table(tailscale, "tailscale", _strings(("provision_tag",)), warnings)
-    hosts = data.get("hosts") or {}
-    if not isinstance(hosts, dict):
-        raise StratvmError("inventory hosts must be a table.")
-    for name, host in hosts.items():
-        _legacy_table(host, f"hosts.{name}", _strings(HOST_KEYS), warnings)
-        if "platform" not in host:
-            raise StratvmError(f"inventory hosts.{name} is missing platform.")
-    _legacy_rows(data, "vms", VM_KEYS, warnings)
-    _legacy_rows(data, "python", _strings(PYTHON_KEYS), warnings)
-    _legacy_rows(data, "images", IMAGE_KEYS, warnings)
-    if any(lab.get(key) == "public" for key in SOURCE_KEYS):
-        lab = dict(lab)
-        for key in SOURCE_KEYS:
-            if key in lab:
-                lab[key] = internal_source(lab[key])
-        data = {**data, "lab": lab}
-    return Parsed(1, data, warnings)
-
-
-# Version 2
-
-
-class _V2:
+class _Parser:
     def __init__(self, data):
         self.raw = data
         self.errors = []
-        self.warnings = []
 
     def error(self, message):
         self.errors.append(message)
@@ -294,8 +188,8 @@ class _V2:
 
     def parse(self):
         for key in self.raw:
-            if key != "schema_version" and key not in V2_SECTIONS:
-                self.error(_unknown("", key, ("schema_version", *V2_SECTIONS)))
+            if key != "schema_version" and key not in SECTIONS:
+                self.error(_unknown("", key, ("schema_version", *SECTIONS)))
         lab, tailscale = self.settings()
         guest = self.guest()
         hosts = self.hosts()
@@ -320,62 +214,33 @@ class _V2:
             "python": python,
             "images": images,
         }
-        return Parsed(2, data, self.warnings)
+        return data
 
     def settings(self):
-        raw_lab = self.raw.get("lab", {})
-        old = self.table(raw_lab, "lab", _strings((*LAB_KEYS, *MOVED.values())))
+        raw_lab = self.table(self.raw.get("lab", {}), "lab", _strings(LAB_KEYS))
         sections = {}
         for section in ("tailscale", "registry", "boxes"):
-            keys = [key for (owner, key) in MOVED if owner == section]
+            keys = [key for (owner, key) in SETTINGS if owner == section]
             if section == "tailscale":
                 keys.append("provision_tag")
             sections[section] = self.table(self.raw.get(section, {}), section, _strings(keys))
-        given = {}
-        for (section, key), flat in MOVED.items():
-            new_name = f"{section}.{key}"
-            has_new = key in sections[section]
-            has_old = flat in old
-            new = sections[section].get(key)
-            legacy = old.get(flat)
-            if flat in SOURCE_KEYS:
-                new, legacy = internal_source(new), internal_source(legacy)
-            if has_old:
-                self.warnings.append(f"lab.{flat} is deprecated. Use {new_name}.")
-            if has_new and has_old and new != legacy:
-                self.error(f"lab.{flat} and {new_name} have different values. Keep {new_name}.")
-            if has_new:
-                given[flat] = new
-            elif has_old:
-                given[flat] = legacy
+        given = {
+            flat: sections[section][key]
+            for (section, key), flat in SETTINGS.items()
+            if key in sections[section]
+        }
 
         def get(flat, default=""):
             return given.get(flat) or default
 
+        self.require(sections["tailscale"], self.raw.get("tailscale", {}), "tailscale", "tailnet")
         tailnet = get("tailnet")
-        raw_tailscale = self.raw.get("tailscale", {})
-        present = (isinstance(raw_tailscale, dict) and "tailnet" in raw_tailscale) or (
-            isinstance(raw_lab, dict) and "tailnet" in raw_lab
-        )
-        if not tailnet and ("tailnet" in given or not present):
-            self.error("tailscale.tailnet is required.")
         self.match(tailnet, _DNS_NAME, "tailscale.tailnet", "a DNS-safe tailnet name")
         self.dns(get("name_prefix"), "tailscale.name_prefix")
 
-        source = get("image_source", "ghcr")
-        if source not in {"ghcr", "registry"}:
+        source = get("image_source", "public")
+        if source not in SOURCES:
             self.error(f"registry.source {source!r} must be public or registry.")
-        stratvm_source = get("stratvm_source", "ghcr")
-        if stratvm_source not in {"ghcr", "mount", "registry"}:
-            self.error(
-                f"registry.stratvm_source {stratvm_source!r} must be public, registry, or mount."
-            )
-        if stratvm_source == "registry" and not get("stratvm_registry_image"):
-            self.error(
-                "registry.stratvm_registry_image is required when stratvm_source is registry."
-            )
-        self.image(get("stratvm_image"), "registry.stratvm_image")
-        self.image(get("stratvm_registry_image"), "registry.stratvm_registry_image")
         self.match(get("image_namespace"), _IMAGE_PATH, "registry.namespace", "an image namespace")
         self.match(get("ghcr_domain"), _REGISTRY_DOMAIN, "registry.ghcr_domain", "a domain")
 
@@ -391,16 +256,13 @@ class _V2:
         self.match(tag, _TAG, "tailscale.provision_tag", "a Tailscale tag such as tag:name")
 
         lab = {
-            "title": old.get("title") or DEFAULT_NAME,
-            "core_vm": old.get("core_vm", ""),
-            "registry_vm": old.get("registry_vm", ""),
+            "title": raw_lab.get("title") or DEFAULT_NAME,
+            "core_vm": raw_lab.get("core_vm", ""),
+            "registry_vm": raw_lab.get("registry_vm", ""),
             "tailnet": tailnet,
             "name_prefix": get("name_prefix", DEFAULT_NAME),
             "image_source": source,
             "image_namespace": get("image_namespace", DEFAULT_NAME),
-            "stratvm_source": stratvm_source,
-            "stratvm_image": get("stratvm_image", DEFAULT_STRATVM_IMAGE),
-            "stratvm_registry_image": get("stratvm_registry_image"),
             "ghcr_domain": get("ghcr_domain", DEFAULT_GHCR_DOMAIN),
             "ghcr_user": get("ghcr_user"),
             "ghcr_token": get("ghcr_token", DEFAULT_GHCR_TOKEN),
@@ -510,8 +372,6 @@ class _V2:
             reasons = []
             if lab["image_source"] == "registry":
                 reasons.append('registry.source = "registry"')
-            if lab["stratvm_source"] == "registry":
-                reasons.append('registry.stratvm_source = "registry"')
             owned = lab["box_namespace"] + "/"
             if not lab["public_boxes"] and any(
                 (vm.get("box") or lab["box"]).startswith(owned) for vm in vms
@@ -549,7 +409,7 @@ class _V2:
             if self.require(row, raw, where, "package") and row["package"] not in packages:
                 self.error(f"{where}.package {row['package']} is not in [[python]].")
             self.image(row.get("ghcr"), f"{where}.ghcr")
-            if lab["image_source"] == "ghcr" and not row.get("ghcr"):
+            if lab["image_source"] == "public" and not row.get("ghcr"):
                 self.error(f'{where}.ghcr is required when registry.source is "public".')
             images.append(row)
         return images

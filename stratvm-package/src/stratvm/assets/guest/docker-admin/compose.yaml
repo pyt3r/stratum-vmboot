@@ -76,7 +76,6 @@ services:
     environment:
       STRATVM_REGISTRY: ${STRATVM_REGISTRY:-}
       KOMODO_TITLE: ${KOMODO_TITLE:-}
-      STRATVM_IMAGE_STRATVM: ${STRATVM_IMAGE_STRATVM:-}
     volumes:
       - ./${ROUTES_FILE:-routes.Caddyfile}:/etc/caddy/Caddyfile:ro
       - ./registry-home:/srv/home:ro
@@ -211,13 +210,10 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock
       - /proc:/proc
       - /etc/komodo:/etc/komodo
-      # The terminal runs the guest stratvm wrapper inside this container. The
-      # wrapper mounts the GHCR token into stratvm only when it can see
-      # the token file. That file is on the host, so /opt has to be
-      # visible here. Docker resolves the stratvm container's mounts on the host.
-      - /usr/local/bin/stratvm:/usr/local/bin/stratvm:ro
-      - /opt:/opt:ro
-      - ${STRATVM_WORK}:${STRATVM_WORK}
+      # Komodo actions run stratvm in this container. That client forwards
+      # guest commands over a Unix socket to the CLI installed in the guest.
+      - /usr/local/lib/stratvm/client:/usr/local/bin/stratvm:ro
+      - /run/stratvm:/run/stratvm:ro
 
   dozzle:
     image: amir20/dozzle:v11.4.2

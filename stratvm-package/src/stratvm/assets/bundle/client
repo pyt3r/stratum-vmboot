@@ -1,0 +1,29 @@
+#!/bin/bash
+# stratvm inside the Komodo Periphery container.
+# Forwards its arguments to the guest CLI over a Unix socket.
+# Each reply line is "|<output>" or "=<exit code>".
+set -u
+socket="${STRATVM_SOCKET:-/run/stratvm/guest.sock}"
+
+request() {
+  if [ "$#" -gt 0 ]; then
+    printf '%s\0' "$@"
+  fi
+}
+
+request "$@" | curl --silent --show-error --fail --no-buffer --noproxy '*' \
+  --unix-socket "$socket" \
+  --header 'Expect:' \
+  --header 'Content-Type: application/octet-stream' \
+  --data-binary @- \
+  http://stratvm/run |
+  {
+    while IFS= read -r line; do
+      case "$line" in
+        "|"*) printf '%s\n' "${line#|}" ;;
+        "="*) exit "${line#=}" ;;
+      esac
+    done
+    echo "The guest stratvm at $socket returned no exit code." >&2
+    exit 1
+  }

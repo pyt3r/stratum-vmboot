@@ -14,7 +14,7 @@ from pathlib import Path
 
 NAMESPACE = "stratvm"
 ROLES = {
-    "base": "Debian 13 with Docker and stratvm.",
+    "base": "Debian 13 with Docker and Python, ready for stratvm.",
     "agent": "stratvm/base with the stratvm guest images already pulled.",
 }
 TAG = re.compile(r"^v(\d+)\.(\d+)\.(\d{14})$")

@@ -2,14 +2,13 @@
 
 import json
 import os
-import re
 import urllib.error
 import urllib.request
 
 from stratvm.errors import StratvmError
+from stratvm.guest.launch import self_command
 
 KOMODO_URL = "http://127.0.0.1:9120"
-_LEGACY_ACTION = re.compile(r"^(?:start|stop|restart|update-images)-")
 
 
 def unwrap(obj):
@@ -160,7 +159,7 @@ def action_body(name, action_id, file_contents, arguments):
 def stale_action(name, wanted):
     if name in wanted:
         return False
-    return name.startswith("stratvm-") or _LEGACY_ACTION.match(name) is not None
+    return name.startswith("stratvm-")
 
 
 def procedure_body(name, procedure_id, stages):
@@ -454,12 +453,20 @@ class KomodoClient:
             print(f"Could not deploy Komodo stack {stack_name}. {failure}")
 
 
-class DockerNetworkTransport:
-    """Re-run this image on the Komodo container's network and do the HTTP there."""
+def netns_prefix(runner, container_id):
+    """Argv prefix that runs a command inside a container's network namespace."""
+    result = runner.run(["docker", "inspect", "--format", "{{.State.Pid}}", container_id])
+    pid = result.out.strip()
+    if result.code != 0 or not pid.isdigit() or int(pid) == 0:
+        raise StratvmError(result.detail(f"Container {container_id} is not running."))
+    return ["nsenter", f"--net=/proc/{pid}/ns/net"]
 
-    def __init__(self, runner, image, container_id):
+
+class NetnsTransport:
+    """Run the HTTP helper inside a container's network namespace."""
+
+    def __init__(self, runner, container_id):
         self.runner = runner
-        self.image = image
         self.container_id = container_id
 
     def request(self, method, url, body, headers):
@@ -477,17 +484,12 @@ class DockerNetworkTransport:
         }
         if response_headers:
             payload["response_headers"] = True
+        try:
+            prefix = netns_prefix(self.runner, self.container_id)
+        except StratvmError:
+            return 0, {}, ""
         result = self.runner.run(
-            [
-                "docker",
-                "run",
-                "--rm",
-                "-i",
-                f"--network=container:{self.container_id}",
-                self.image,
-                "internal",
-                "http",
-            ],
+            [*prefix, *self_command("internal", "http")],
             input=json.dumps(payload),
         )
         if result.code != 0:
@@ -534,10 +536,3 @@ def serve_http(raw):
         os.write(1, (json.dumps(header_map) + "\n").encode())
     os.write(1, body)
     return 0
-
-
-def file_nonempty(path):
-    try:
-        return 0 if os.path.getsize(path) > 0 else 1
-    except OSError:
-        return 1

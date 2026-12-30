@@ -28,17 +28,13 @@ install_cli() {
     uv tool install stratvm
     return
   fi
-  if command -v python3 >/dev/null 2>&1; then
-    python3 -m pip install --user pipx
-    python3 -m pipx ensurepath
-    export PATH="$HOME/.local/bin:$PATH"
-    pipx install stratvm
-    return
+  if ! command -v curl >/dev/null 2>&1; then
+    echo "Install curl, pipx, or uv, then run this script again."
+    exit 1
   fi
-  echo "Install pipx or uv, then run this script again."
-  echo "  python3 -m pip install --user pipx"
-  echo "  python3 -m pipx ensurepath"
-  exit 1
+  curl -LsSf https://astral.sh/uv/install.sh | sh
+  export PATH="${XDG_BIN_HOME:-$HOME/.local/bin}:$PATH"
+  uv tool install stratvm
 }
 
 install_cli

@@ -250,13 +250,7 @@ def test_ensure_actions_deletes_stale_names():
         ],
     )
     deletes = [body["id"] for url, body in transport.calls if url.endswith("/write/DeleteAction")]
-    assert set(deletes) == {
-        "stale-new",
-        "stale-old",
-        "stale-group",
-        "stale-restart",
-        "stale-images",
-    }
+    assert set(deletes) == {"stale-new"}
     assert "custom" not in deletes
     assert "keep" not in deletes
 

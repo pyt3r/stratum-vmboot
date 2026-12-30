@@ -1,21 +1,23 @@
 # Every inventory setting customized away from the stratvm defaults.
 
+schema_version = 0
+
 [lab]
 title = "Acme"
-tailnet = "acmenet"
-stratvm_image = "ghcr.io/acme/stratvm:latest"
-stratvm_source = "ghcr"
-image_source = "ghcr"
-box = "debian/trixie64"
-box_version = "13.20260519.1"
-box_namespace = "acme"
-image_namespace = "acme-lab"
-ghcr_domain = "ghcr.io"
-ghcr_user = "acme"
 core_vm = "hub"
 registry_vm = "store"
-name_prefix = "acme"
+
+[registry]
+source = "public"
+namespace = "acme-lab"
+ghcr_domain = "ghcr.io"
+ghcr_user = "acme"
 ghcr_token = "secrets/token"
+
+[boxes]
+default = "debian/trixie64"
+version = "13.20260519.1"
+namespace = "acme"
 
 [guest]
 slug = "acme"
@@ -23,6 +25,8 @@ work_dir = "/work/acme"
 compose_project = "acme-stack"
 
 [tailscale]
+tailnet = "acmenet"
+name_prefix = "acme"
 provision_tag = "tag:acme-provisioned"
 
 [hosts.macbook]

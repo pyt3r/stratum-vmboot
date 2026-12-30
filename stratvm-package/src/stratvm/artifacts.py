@@ -146,8 +146,6 @@ def report_rows(inventory, registry, guests, *, vm=""):
             continue
         guest = guests.get(item.name) or {"state": "refused"}
         rows.extend(_vm_rows(inventory, registry, item, guest))
-    if not vm:
-        rows.extend(_publish_rows(inventory, registry))
     return rows
 
 
@@ -165,9 +163,7 @@ def _vm_rows(inventory, registry, vm, guest):
     rows.extend(_refresh_rows(inventory, registry, vm.name))
     if state != "running":
         return rows
-    source, _image = inventory.lab.stratvm_for(vm)
-    if guest.get("inspected") or source == "ghcr":
-        rows.extend(_cli_rows(inventory, registry, vm, guest))
+    rows.extend(_cli_rows(inventory, vm, guest))
     if guest.get("inspected"):
         rows.extend(_image_rows(inventory, registry, vm, guest))
         rows.extend(_container_rows(inventory, registry, vm, guest))
@@ -210,27 +206,35 @@ def _box_rows(inventory, registry, vm, guest):
     return [ReportRow(vm.name, "box", expected, shown, latest, behind, action)]
 
 
-def _cli_rows(inventory, registry, vm, guest):
-    source, _image = inventory.lab.stratvm_for(vm)
-    if source == "ghcr":
-        return [ReportRow(vm.name, "package", "stratvm", "ghcr, not compared", "-", "-", "-")]
-    return [_tracked_row(inventory, registry, vm, guest, "stratvm", "package", "stratvm")]
+def _cli_rows(inventory, vm, guest):
+    """Compare the stratvm installed in the guest with the one on its host."""
+    host = guest.get("host_cli") or {}
+    if not host.get("digest"):
+        return []
+    installed = guest.get("cli") or {}
+    current = installed.get("version") or "unknown"
+    latest = host.get("version") or "unknown"
+    if same_id(installed.get("digest"), host["digest"]):
+        return [ReportRow(vm.name, "package", "stratvm", current, latest, "0", "-")]
+    if installed.get("digest") and current == latest:
+        # Edited source keeps its version, so the digests show the difference.
+        current = f"{current}+{installed['digest'][:8]}"
+        latest = f"{latest}+{host['digest'][:8]}"
+    action = _update_action(inventory, vm.name)
+    return [ReportRow(vm.name, "package", "stratvm", current, latest, "1", action)]
 
 
 def _image_rows(inventory, registry, vm, guest):
-    source, _image = inventory.lab.stratvm_for(vm)
     rows = []
     seen = set()
     for image in guest.get("images") or []:
         name = image.get("name") or ""
         if not name or name in seen:
             continue
-        if name == "stratvm" and source == "ghcr":
-            continue
         seen.add(name)
-        if inventory.lab.image_source == "ghcr":
+        if inventory.lab.image_source == "public":
             rows.append(
-                ReportRow(vm.name, "image", f"{name}:latest", "ghcr, not compared", "-", "-", "-")
+                ReportRow(vm.name, "image", f"{name}:latest", "public, not compared", "-", "-", "-")
             )
             continue
         rows.append(_tracked_row(inventory, registry, vm, guest, name, "image", f"{name}:latest"))
@@ -263,13 +267,13 @@ def _tracked_row(inventory, registry, vm, guest, name, kind, artifact):
 
 def _container_rows(inventory, registry, vm, guest):
     rows = []
-    ghcr_images = inventory.lab.image_source == "ghcr"
+    public_images = inventory.lab.image_source == "public"
     for container in guest.get("containers") or []:
         name = container.get("image") or ""
         info = (registry.get("images") or {}).get(name) or {}
         version = container.get("version") or ""
-        if ghcr_images and name:
-            current = "ghcr, not compared"
+        if public_images and name:
+            current = "public, not compared"
             latest = "-"
             behind = "-"
         elif version:
@@ -306,7 +310,7 @@ def _container_rows(inventory, registry, vm, guest):
 
 
 def _refresh_rows(inventory, registry, vm_name):
-    if inventory.lab.image_source == "ghcr":
+    if inventory.lab.image_source == "public":
         return []
     if vm_name not in release_names(inventory):
         return []
@@ -326,14 +330,6 @@ def _refresh_rows(inventory, registry, vm_name):
             )
         )
     return rows
-
-
-def _publish_rows(inventory, registry):
-    if inventory.lab.image_source == "ghcr":
-        return []
-    return [
-        _wheel_row(registry, "-", "stratvm", "stratvm", "Package & Push Images (all)"),
-    ]
 
 
 def _wheel_row(registry, vm, image, package, action_if_behind):
@@ -521,6 +517,8 @@ def _load_guests(inventory, read, box_status, vm):
                 "state": _vm_state(row.get("state") or ""),
                 "box": row.get("box") or "",
                 "version": row.get("version") or "",
+                "cli": _object(row.get("cli")),
+                "host_cli": _object(parsed.get("cli")),
                 "images": [],
                 "containers": [],
             }

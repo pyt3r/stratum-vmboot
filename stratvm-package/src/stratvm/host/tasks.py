@@ -121,10 +121,9 @@ def render_tasks(inventory, root=None):
     editor_vms = _editor_vms(inventory)
     for vm in editor_vms:
         tasks.extend(_vm_tasks(vm, vm_urls(root, inventory, vm)))
-    if inventory.lab.schema_version >= 2:
-        for vm in inventory.vms:
-            if vm not in editor_vms and vm_urls(root, inventory, vm):
-                tasks.append(_browser_task(vm))
+    for vm in inventory.vms:
+        if vm not in editor_vms and vm_urls(root, inventory, vm):
+            tasks.append(_browser_task(vm))
     registry = inventory.lab.registry_vm
     admin = inventory.lab.core_vm
     if registry and admin:

@@ -32,7 +32,7 @@ end
 """
 
 STARTER = """# Tailscale hostname is {prefix}-{vm}. The tag is tag:{prefix}-{vm}.
-schema_version = 2
+schema_version = 0
 
 [lab]
 title = "{title}"
@@ -115,7 +115,6 @@ def _guest_profile(inventory):
         "generated": guest.generated,
         "secrets": guest.secrets,
         "overlay": guest.overlay,
-        "ghcr_token": guest.ghcr_token,
         "boxes": guest.boxes,
         "packages": guest.packages,
         "images": guest.images,
@@ -123,20 +122,13 @@ def _guest_profile(inventory):
     }
 
 
-def _bootstrap_values(inventory, vm):
-    source, image = inventory.lab.stratvm_for(vm)
+def _bootstrap_values(inventory):
     guest = inventory.lab.guest
     return {
-        "STRATVM_SOURCE": source,
-        "STRATVM_IMAGE": image,
-        "STRATVM_FALLBACK_IMAGE": inventory.lab.stratvm_fallback(vm),
-        "GHCR_DOMAIN": inventory.lab.ghcr_domain,
-        "GHCR_USER": inventory.lab.ghcr_user,
         "STRATVM_WORK": guest.work_dir,
         "STRATVM_GENERATED": guest.generated,
         "STRATVM_SECRETS": guest.secrets,
         "STRATVM_OVERLAY": guest.overlay,
-        "STRATVM_GHCR_TOKEN": guest.ghcr_token,
         "STRATVM_SLUG": guest.slug,
         "COMPOSE_PROJECT_NAME": guest.compose_project,
     }
@@ -164,11 +156,9 @@ def machine_profile(root, inventory, vm, probe=None):
         "overlay_dir": str(overlay.resolve()),
         "bootstrap_path": str(bootstrap_sh().resolve()),
         "common_rb": str(common_rb().resolve()),
-        "ghcr_token": str(inventory.lab.token_path(root).resolve()),
-        "stratvm_src": str(inventory.stratvm_src(root).resolve()),
         "name_prefix": inventory.lab.name_prefix,
         "guest": _guest_profile(inventory),
-        "bootstrap": _bootstrap_values(inventory, vm),
+        "bootstrap": _bootstrap_values(inventory),
     }
 
 
@@ -180,19 +170,13 @@ def builder_profile(root, inventory):
         "guest_dir": str(guest_dir.resolve()),
         "bootstrap_path": str(bootstrap_sh().resolve()),
         "common_rb": str(common_rb().resolve()),
-        "ghcr_token": str(inventory.lab.token_path(root).resolve()),
-        "stratvm_src": str(inventory.stratvm_src(root).resolve()),
         "box_url_prefix": inventory.lab.public_boxes or inventory.lab.boxes_url,
         "parent_url": "",
         "name_prefix": inventory.lab.name_prefix,
         "guest": _guest_profile(inventory),
-        "bootstrap": _bootstrap_values(inventory, _BuilderVm()),
+        "bootstrap": _bootstrap_values(inventory),
         "compose_profiles": ["managed"],
     }
-
-
-class _BuilderVm:
-    name = "builder"
 
 
 def _write_json(path, payload):

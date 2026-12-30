@@ -41,10 +41,6 @@ module Stratvm
     guest["overlay"] || "/opt/stratvm-overlay"
   end
 
-  def self.ghcr_token_guest
-    guest["ghcr_token"] || "/opt/stratvm-ghcr-token"
-  end
-
   def self.guest_dir
     profile["guest_dir"] || File.join(root, "build", "guest")
   end
@@ -58,17 +54,6 @@ module Stratvm
     env = {}
     data.each { |key, value| env[key] = value }
     env
-  end
-
-  # nil when there is no usable token. A public image pulls without one.
-  def self.ghcr_token_path
-    path = profile["ghcr_token"]
-    return nil unless path && File.file?(path)
-
-    token = File.read(path).gsub(/\s+/, "")
-    return nil if token.empty? || token == "replace-with-github-token"
-
-    path
   end
 
   def self.configure(config)
@@ -122,8 +107,7 @@ module Stratvm
   end
 
   # Throwaway VM. stratvm sets STRATVM_BUILD_* and then packages the disk.
-  # The GHCR token, when there is one, is uploaded for the pull and removed
-  # before packaging. The box keeps Vagrant's standard key, which Vagrant
+  # The box keeps Vagrant's standard key, which Vagrant
   # replaces on first boot, and it carries no SSH host keys or machine ID.
   # No generated env or overlay.
   def self.builder(config)
@@ -146,33 +130,6 @@ module Stratvm
     config.vm.synced_folder ".", "/vagrant", disabled: true
 
     providers(config, cpus: 2, memory: 2048, shares: [])
-
-    source = (data["bootstrap"] || {})["STRATVM_SOURCE"]
-    stratvm_src = data["stratvm_src"]
-    if layer == "base" && source == "mount"
-      config.vm.synced_folder stratvm_src, "/opt/stratvm-src", type: "rsync"
-    end
-
-    token_guest = ghcr_token_guest
-    token_tmp = "/tmp/#{File.basename(token_guest)}"
-    pat = layer == "base" && source == "ghcr" ? ghcr_token_path : nil
-    if pat
-      config.vm.provision "ghcr-token",
-        type: "file",
-        source: pat,
-        destination: token_tmp
-      config.vm.provision "ghcr-token-install",
-        type: "shell",
-        env: {
-          "STRATVM_GHCR_TOKEN" => token_guest,
-          "STRATVM_GHCR_TMP" => token_tmp
-        },
-        inline: <<~'SH'
-          set -eu
-          install -m 600 -o root -g root "$STRATVM_GHCR_TMP" "$STRATVM_GHCR_TOKEN"
-          rm -f "$STRATVM_GHCR_TMP"
-        SH
-    end
 
     if layer == "base"
       config.vm.provision "bootstrap",
@@ -210,14 +167,10 @@ module Stratvm
 
     config.vm.provision "cleanup",
       type: "shell",
-      env: { "STRATVM_GHCR_TOKEN" => token_guest },
       inline: <<~'SH'
         set -eu
         apt-get clean
-        if command -v docker >/dev/null 2>&1; then
-          docker logout ghcr.io >/dev/null 2>&1 || true
-        fi
-        rm -rf /var/lib/apt/lists/* /root/.docker "$STRATVM_GHCR_TOKEN" /work /opt/stratvm-src
+        rm -rf /var/lib/apt/lists/* /root/.docker /work
         if [ -d /var/log ]; then
           find /var/log -type f -exec truncate -s 0 {} + || true
         fi
@@ -312,10 +265,6 @@ module Stratvm
         raise "#{data["name"]} uses a shared folder, so it cannot also overlay files"
       end
       entries << [overlay, overlay_guest, "overlay"]
-    end
-    source = (data["bootstrap"] || {})["STRATVM_SOURCE"]
-    if source == "mount"
-      entries << [data["stratvm_src"], "/opt/stratvm-src", "stratvm"]
     end
     entries
   end

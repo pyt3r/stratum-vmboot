@@ -36,12 +36,14 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  stratvm-image:
+  guest-bundle:
     runs-on: ubuntu-24.04
+    container: debian:trixie
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      - run: docker build -t stratvm:ci stratvm-package
-      - run: docker run --rm stratvm:ci --help
+      - run: apt-get update && apt-get install -y --no-install-recommends python3
+      - name: Run the guest bundle on system Python
+        run: /usr/bin/python3 scripts/bundle_smoke.py
 
   pages:
     needs: python

@@ -56,7 +56,11 @@ stratvm open dev
 
 `stratvm apply` renders, then creates a missing local VM or updates a running one. `--group` limits that to one host. A second `stratvm create dev` refuses if that VM already exists; use `stratvm update dev` or `stratvm apply`. `stratvm host create dev` is the same command as `stratvm create dev`.
 
-The guest image is `pyt3r/stratvm` on Docker Hub. A new lab uses `pyt3r/stratvm:latest` by default. The development build is `ghcr.io/pyt3r/stratvm/stratvm:latest`.
+## Guest runtime
+
+`create` and `update` pack the stratvm package that is running on the host and install it in the guest under `/usr/local/lib/stratvm/`. `/usr/local/bin/stratvm` runs that copy on the guest's system Python, which must be 3.12 or newer. Run it with `sudo` inside the guest. After you upgrade stratvm on the host, run `stratvm update <vm>` to bring a guest along.
+
+The guest CLI reaches Komodo, the registry, and SSH relay targets by entering the Tailscale container's network namespace with `nsenter`. In a lab with `core_vm`, `stratvm-guest.socket` listens on `/run/stratvm/guest.sock`. The `stratvm` command inside the Komodo Periphery container forwards `stratvm guest ...` commands over that socket and refuses anything else.
 
 ## How a lab is laid out
 
@@ -65,7 +69,7 @@ stratvm looks for `vm/inventory.toml` in the current directory or a parent. Host
 | Path | Role |
 |---|---|
 | `vm/inventory.toml` | Hosts, VMs, and lab settings |
-| `vm/machines/<name>/` | Generated `profile.json` and `Vagrantfile` |
+| `vm/machines/<name>/` | Generated `profile.json`, `Vagrantfile`, and `.generated/`, which records the installed guest stratvm |
 | `vm/guest/` | Optional overlay assembled into `build/guest/` and synced into each VM |
 | `vm/komodo/actions.json` | Optional lab Komodo actions, merged into the generated actions |
 | `secrets/vms/<vm>/tailscale.env` | That guest's Tailscale OAuth client secret |
@@ -79,7 +83,7 @@ stratvm looks for `vm/inventory.toml` in the current directory or a parent. Host
 
 ```toml
 # Tailscale hostname is stratvm-dev. The tag is tag:stratvm-dev.
-schema_version = 2
+schema_version = 0
 
 [lab]
 title = "stratvm"
@@ -91,17 +95,17 @@ tailnet = "replace-with-tailnet"
 name = "dev"
 ```
 
-Only `tailscale.tailnet` and each VM's `name` are required. Everything else has a default. With no `[hosts]` section, the lab runs on whichever machine runs the command, so the same file works on macOS and Linux.
+Only `schema_version`, `tailscale.tailnet`, and each VM's `name` are required. Everything else has a default. With no `[hosts]` section, the lab runs on whichever machine runs the command, so the same file works on macOS and Linux.
 
 Tailscale hostnames are `{name_prefix}-{vm}`. Tags are `tag:{name_prefix}-{role}`, one tag per role. VM names, roles, host names, and `name_prefix` use lowercase letters, digits, and hyphens.
 
-`stratvm validate` checks the file without writing anything or using the network. It exits 1 on errors and 0 when there are only warnings. Version 2 rejects unknown keys and reports every problem at once.
+`stratvm validate` checks the file without writing anything or using the network. It exits 1 on errors and 0 when there are only warnings. stratvm rejects unknown keys and reports every problem at once.
 
 ### Inventory reference
 
 | Key | Default | Meaning |
 |---|---|---|
-| `schema_version` | `1` | `2` selects the schema described here |
+| `schema_version` | required | Must be `0` |
 | `lab.title` | `"stratvm"` | Name shown by `stratvm status` and Komodo |
 | `lab.core_vm` | none | VM that runs Komodo and Dozzle |
 | `lab.registry_vm` | none | VM that runs the private registry |
@@ -110,9 +114,6 @@ Tailscale hostnames are `{name_prefix}-{vm}`. Tags are `tag:{name_prefix}-{role}
 | `tailscale.provision_tag` | `"tag:cli-provisioned"` | Tag that owns the guest tags created by `stratvm tailscale-client` |
 | `registry.source` | `"public"` | Where `[[images]]` come from: `public` or `registry` |
 | `registry.namespace` | `"stratvm"` | Path for images on the private registry |
-| `registry.stratvm_source` | `"public"` | Where the guest's stratvm image comes from: `public`, `registry`, or `mount` |
-| `registry.stratvm_image` | `"pyt3r/stratvm:latest"` | Public stratvm image for guests |
-| `registry.stratvm_registry_image` | none | stratvm image on the private registry. Required for `stratvm_source = "registry"`, and a fallback for `public` |
 | `registry.ghcr_domain` | `"ghcr.io"` | Registry for the authenticated login |
 | `registry.ghcr_user` | none | Username for that login. Required when a token exists |
 | `registry.ghcr_token` | `"secrets/ghcr-token"` | Path to the token file |
@@ -150,14 +151,9 @@ Tailscale hostnames are `{name_prefix}-{vm}`. Tags are `tag:{name_prefix}-{role}
 | `images.ghcr` | none | Public image repository. Required when `registry.source` is `public` |
 | `images.refresh` | `false` | Include this image in `host refresh` |
 
-### Image sources
+### Image source
 
-The two source settings are independent, and `ghcr` is accepted as another spelling of `public`.
-
-- `registry.source` controls the app images in `[[images]]`. `public` pulls each image's `ghcr` reference. `registry` pulls `<registry host>/<namespace>/<name>:latest` from the private registry, where `stratvm host publish image` pushes it.
-- `registry.stratvm_source` controls the image that runs stratvm inside each guest. `public` pulls `stratvm_image`. `registry` pulls `stratvm_registry_image`, except on the registry VM itself, which still pulls `stratvm_image`. `mount` builds the image from a local stratvm checkout.
-
-Either setting needs `lab.registry_vm` when it is `registry`. `host release` and `host refresh` publish locally unless both are `public`.
+`registry.source` controls the app images in `[[images]]`. `public` pulls each image's `ghcr` reference. `registry` pulls `<registry host>/<namespace>/<name>:latest` from the private registry, where `stratvm host publish image` pushes it. `registry` needs `lab.registry_vm`. `host release` and `host refresh` publish locally only when the source is `registry`.
 
 ### VM URLs
 
@@ -173,20 +169,16 @@ A lab can add Komodo actions in `vm/komodo/actions.json`. `stratvm render` merge
 
 `[[python]]` and `[[images]]` name the packages and images that `host publish`, `release`, and `refresh` build. Set `refresh = true` on the images that `host refresh` rebuilds.
 
-### Legacy inventories
+### Older inventories
 
-A file with no `schema_version`, or with `1`, uses the original schema and keeps its required keys and defaults. To migrate, add `schema_version = 2` and move these keys. Old keys still load in version 2, and `stratvm validate` reports them as deprecated.
+stratvm reads only `schema_version = 0`. To move an older file, set that version, delete `stratvm_source`, `stratvm_image`, and `stratvm_registry_image`, and change a `ghcr` source to `public`. A file from the original layout also needs these keys moved:
 
-| Legacy key | Version 2 key |
+| Old key | New key |
 |---|---|
 | `lab.tailnet` | `tailscale.tailnet` |
 | `lab.name_prefix` | `tailscale.name_prefix` |
 | `lab.image_source` | `registry.source` |
 | `lab.image_namespace` | `registry.namespace` |
-| `lab.stratvm_source` | `registry.stratvm_source` |
-| `lab.stratvm_image` | `registry.stratvm_image` |
-| `lab.stratvm_registry_image` | `registry.stratvm_registry_image` |
-| `lab.ghcr_domain` | `registry.ghcr_domain` |
 | `lab.ghcr_user` | `registry.ghcr_user` |
 | `lab.ghcr_token` | `registry.ghcr_token` |
 | `lab.box` | `boxes.default` |
@@ -195,7 +187,7 @@ A file with no `schema_version`, or with `1`, uses the original schema and keeps
 | `lab.public_boxes` | `boxes.catalog` |
 | `lab.box_namespace` | `boxes.namespace` |
 
-All other keys keep their names. In the legacy schema `image_source` defaults to `registry`, there is no default catalog, and URLs are not derived. Every machine that reads the file, including the guest image on the core VM, needs a stratvm release that supports version 2.
+All other keys keep their names. The original layout defaulted to the `registry` source and had no public catalog, so set `registry.source = "registry"` and `boxes.catalog = ""` to keep that behavior. Recreate VMs that were created by a release that used the stratvm image.
 
 ## Secrets
 
@@ -205,13 +197,13 @@ Each guest needs `secrets/vms/<vm>/tailscale.env` with `TS_AUTHKEY=tskey-client-
 
 `stratvm tailscale-client <vm>` adds the guest tag to the tailnet policy and writes that secret. It reads a provisioning client from `secrets/tailscale.env` (`TS_APIKEY`, or `TS_CLIENTID` and `TS_AUTHKEY`). `--dry-run` prints the policy diff and stops.
 
-`secrets/ghcr-token` is only for private GHCR images. Without it, guests pull public images and skip the GHCR login. With it, set `registry.ghcr_user` too, or `create` and `update` stop.
+`secrets/ghcr-token` is only for private GHCR images. Without it, guests pull public images and skip the GHCR login. With it, set `registry.ghcr_user` too, or `create` and `update` stop. The host copies the token to every guest, and the guest logs in whenever it has both the token and the user.
 
 ## Compatibility
 
 macOS uses Vagrant, QEMU, and `vagrant-qemu` 0.8.0. Debian or Ubuntu uses Vagrant, QEMU, libvirt, the `libvirt` group, and `vagrant-libvirt` 0.12.2. Guests are amd64 Debian. They run at full speed on Intel or AMD. On Apple Silicon, QEMU emulates that amd64 guest, so boot and app start are slower. The same box still boots. arm64 boxes are not supported.
 
-Pull-request CI runs the Python unit tests and a guest-image `--help` check. Box boot tests run in the release workflow, and only when the runner has `/dev/kvm`.
+Pull-request CI runs the Python unit tests and runs the guest bundle's `--help` on the system Python of a Debian 13 container. Box boot tests run in the release workflow, and only when the runner has `/dev/kvm`.
 
 ## Commands
 
@@ -238,6 +230,8 @@ Pull-request CI runs the Python unit tests and a guest-image `--help` check. Box
 
 ## Boxes
 
-`stratvm host box package <base|agent>` downloads the parent, builds a box with the same path as the public release, and publishes it on the lab's registry VM as `MAJOR.MINOR.<stamp>.dev`. `stratvm host box build <base|agent> --version MAJOR.MINOR.STAMP --output FILE` only writes the file and needs no registry. `mirror-base` and `package base` need a pinned `boxes.version`. The agent also needs `--parent` with the base box file. `--image` picks the stratvm image to pull into the box.
+`stratvm host box package <base|agent>` downloads the parent, builds a box with the same path as the public release, and publishes it on the lab's registry VM as `MAJOR.MINOR.<stamp>.dev`. `stratvm host box build <base|agent> --version MAJOR.MINOR.STAMP --output FILE` only writes the file and needs no registry. `mirror-base` and `package base` need a pinned `boxes.version`. The agent also needs `--parent` with the base box file. Boxes do not contain stratvm, because `create` installs it.
 
-When `boxes.catalog` is set, Vagrant prefers that catalog and falls back to the registry catalog. `stratvm host registry backup` copies the last 3 public box, image, and wheel releases onto the registry and leaves `.dev` builds in place.
+When `boxes.catalog` is set, Vagrant prefers that catalog and falls back to the registry catalog. `stratvm host registry backup` copies the last 3 public box and wheel releases onto the registry and leaves `.dev` builds in place. A host can reinstall stratvm from those wheels.
+
+`stratvm host artifacts` compares the stratvm installed in each guest with the one on its host. When they differ, the report names the update action for that VM.

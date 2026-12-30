@@ -129,16 +129,28 @@ def test_catalog_main_writes_both_files(tmp_path, monkeypatch):
     assert parent_data["name"] == "debian/trixie64"
 
 
-def facts(suffix, *images):
+def facts(suffix, *images, python="3.13", docker="29.10.0"):
     text = f"machine m{suffix}\nhost h{suffix}\nuser u{suffix}\n"
+    text += f"python {python}\ndocker {docker}\n"
     return boot_test.parse_facts(text + "".join(f"image {name}\n" for name in images))
 
 
-GOOD = ("ghcr.io/x/stratvm", "ghcr.io/moghtech/komodo-periphery")
+GOOD = ("ghcr.io/moghtech/komodo-periphery",)
 
 
 def test_boot_test_accepts_distinct_vms():
     assert boot_test.problems("agent", facts(1, *GOOD), facts(2, *GOOD)) == []
+
+
+def test_boot_test_requires_docker_and_a_recent_python():
+    assert boot_test.problems("base", facts(1), facts(2)) == []
+    old = facts(1, python="3.11", docker="")
+    assert boot_test.problems("base", old, facts(2)) == [
+        "The box has no running Docker.",
+        "The box has Python 3.11. stratvm needs 3.12 or newer.",
+    ]
+    missing = facts(1, python="")
+    assert boot_test.problems("base", missing, facts(2)) == ["The box has no Python."]
 
 
 def test_boot_test_reports_shared_identity_and_extra_images():
